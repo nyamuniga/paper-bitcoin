@@ -13,7 +13,13 @@ const checkStatus = createTransactionStatusReader(id =>
 );
 const activeQuoteId = () => activeInFlightQuoteId(useTransactionStore.getState().activeTransaction);
 const reconcileSpark = createSparkReconciler(async preferredMint => {
-  const mint = preferredMint ?? pendingOnchainMint(await getTransactions(), activeQuoteId());
+  let storedMint: string | undefined;
+  try {
+    storedMint = localStorage.getItem('preferred_mint_url') || undefined;
+  } catch {
+    storedMint = undefined;
+  }
+  const mint = preferredMint ?? pendingOnchainMint(await getTransactions(), activeQuoteId()) ?? storedMint;
   return syncAndSweepSpark(mint);
 });
 

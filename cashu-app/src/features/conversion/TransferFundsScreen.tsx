@@ -427,7 +427,9 @@ export function TransferFundsScreen({
               </div>
               <p className="transfer-receipt-label">
                 {operation.stage === 'refunded'
-                  ? 'Your money has been returned'
+                  ? toDollars
+                    ? 'Returning funds to your Bitcoin balance'
+                    : 'Your money has been returned'
                   : done
                     ? isReturn
                       ? 'Returned to Bitcoin'

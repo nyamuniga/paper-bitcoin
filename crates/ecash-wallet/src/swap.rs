@@ -24,10 +24,62 @@ pub async fn swap_proofs(
     wallet_path: &PathBuf,
     passphrase: &str,
     mint_url: &str,
+    inputs: Vec<Proof>,
+    desired_amounts: Vec<u64>,
+    change_amounts: Vec<u64>,
+    target_pubkey: Option<String>,
+) -> Result<Vec<Proof>> {
+    swap_proofs_inner(
+        state,
+        wallet_path,
+        passphrase,
+        mint_url,
+        inputs,
+        desired_amounts,
+        change_amounts,
+        target_pubkey,
+        true,
+    )
+    .await
+}
+
+/// Same as `swap_proofs`, but leaves the final encrypted wallet save to the caller
+/// so input removal, change proofs, and the caller's outgoing/melt transaction are
+/// committed in one single atomic disk write.
+pub async fn swap_proofs_uncommitted(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    mint_url: &str,
+    inputs: Vec<Proof>,
+    desired_amounts: Vec<u64>,
+    change_amounts: Vec<u64>,
+    target_pubkey: Option<String>,
+) -> Result<Vec<Proof>> {
+    swap_proofs_inner(
+        state,
+        wallet_path,
+        passphrase,
+        mint_url,
+        inputs,
+        desired_amounts,
+        change_amounts,
+        target_pubkey,
+        false,
+    )
+    .await
+}
+
+async fn swap_proofs_inner(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    mint_url: &str,
     mut inputs: Vec<Proof>,
     mut desired_amounts: Vec<u64>,
     mut change_amounts: Vec<u64>,
     target_pubkey: Option<String>,
+    persist_after_swap: bool,
 ) -> Result<Vec<Proof>> {
     let client = MintClient::new(mint_url);
     let keyset = client.fetch_keyset().await?;
@@ -72,7 +124,7 @@ pub async fn swap_proofs(
             if is_p2pk {
                 let nostr_key = state.get_nostr_privkey();
                 if let Some(privkey_hex) = nostr_key {
-                    use k256::schnorr::signature::Signer;
+                    use k256::schnorr::signature::hazmat::PrehashSigner;
 
                     let privkey_bytes = hex::decode(privkey_hex)
                         .map_err(|e| anyhow::anyhow!("Invalid hex in nostr private key: {}", e))?;
@@ -161,10 +213,14 @@ pub async fn swap_proofs(
                         ));
                     }
 
-                    // Compute BIP-340 Schnorr signature on SHA-256 hash (NUT-11 specification)
+                    // Compute BIP-340 Schnorr signature on SHA-256(secret) per Cashu NUT-11.
+                    // Note: k256::schnorr::SigningKey::sign() hashes its input with SHA-256 internally,
+                    // so we use sign_prehash(&msg_hash) to avoid double-hashing (SHA256(SHA256(secret))).
                     use k256::sha2::{Sha256, Digest};
                     let msg_hash = Sha256::digest(p.secret.as_bytes());
-                    let sig_hash: k256::schnorr::Signature = signing_key.sign(&msg_hash);
+                    let sig_hash: k256::schnorr::Signature = signing_key
+                        .sign_prehash(&msg_hash)
+                        .map_err(|e| anyhow::anyhow!("Failed to sign P2PK proof: {}", e))?;
                     let sig_hash_hex = hex::encode(sig_hash.to_bytes());
 
                     // Preserve existing signatures from witness if present, and append our signature
@@ -274,8 +330,7 @@ pub async fn swap_proofs(
             let r_bytes = deriv.blinding_factor_at(index);
             let mut secret = deriv.next_secret();
             if let Some(ref pubkey) = target_pubkey {
-                let mut nonce = [0u8; 16];
-                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+                let nonce_hex = deriv.p2pk_nonce_at(index);
                 
                 let normalized_pubkey = if pubkey.len() == 64 {
                     format!("02{}", pubkey)
@@ -286,7 +341,7 @@ pub async fn swap_proofs(
                 secret = serde_json::json!([
                     "P2PK",
                     {
-                        "nonce": hex::encode(nonce),
+                        "nonce": nonce_hex,
                         "data": normalized_pubkey,
                         "tags": []
                     }
@@ -364,7 +419,7 @@ pub async fn swap_proofs(
                         let spent_secrets: std::collections::HashSet<String> = inputs.iter().filter_map(|p| {
                             let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
                             match states.get(&y).map(|s| s.as_str()) {
-                                Some("SPENT") | Some("PENDING") => Some(p.secret.clone()),
+                                Some("SPENT") => Some(p.secret.clone()),
                                 _ => None,
                             }
                         }).collect();
@@ -374,7 +429,11 @@ pub async fn swap_proofs(
                                 mint_proofs.retain(|p| !spent_secrets.contains(&p.secret));
                             }
                             state.normalize_proofs_for_persistence();
-                            state.save_encrypted(wallet_path, passphrase).ok();
+                            if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+                                eprintln!(
+                                    "[swap_tokens] Failed to persist purged spent proofs: {save_err:#}"
+                                );
+                            }
                             eprintln!("[swap_tokens] Automatically purged {} dead/spent proof(s) from wallet.", spent_secrets.len());
                         }
                     }
@@ -429,8 +488,10 @@ pub async fn swap_proofs(
         state.proofs.insert(mint_url.to_string(), change_proofs);
     }
 
-    state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase)?;
+    if persist_after_swap {
+        state.normalize_proofs_for_persistence();
+        state.save_encrypted(wallet_path, passphrase)?;
+    }
 
     Ok(desired_proofs)
 }
@@ -488,11 +549,13 @@ async fn isolate_and_purge_unverified_inputs(
                             continue;
                         }
                         if let Some(ref deriv) = deriv_opt {
-                            let seeded_c = deriv.session_at(p.derivation_index).unblind(&c_p, &mint_pk, p.amount, &p.id, None).c;
-                            let legacy_c = BlindingSession::new_legacy(&p.secret).unblind(&c_p, &mint_pk, p.amount, &p.id, None).c;
-                            if p.c != seeded_c && p.c != legacy_c {
-                                eprintln!("[isolate_unverified] Proof unblinded signature C mismatches both seeded and legacy derivation");
-                                bad_secrets.insert(p.secret.clone());
+                            if p.derivation_index > 0 {
+                                let seeded_c = deriv.session_at(p.derivation_index).unblind(&c_p, &mint_pk, p.amount, &p.id, None).c;
+                                let legacy_c = BlindingSession::new_legacy(&p.secret).unblind(&c_p, &mint_pk, p.amount, &p.id, None).c;
+                                if p.c != seeded_c && p.c != legacy_c {
+                                    eprintln!("[isolate_unverified] Proof unblinded signature C mismatches both seeded and legacy derivation");
+                                    bad_secrets.insert(p.secret.clone());
+                                }
                             }
                         }
                     }

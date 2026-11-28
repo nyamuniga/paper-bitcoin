@@ -74,6 +74,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   const [showAddressBook, setShowAddressBook] = useState(false);
   const [stampDismissed, setStampDismissed] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
 
   const savedTransfers = history.filter(
     (tx) =>
@@ -85,8 +86,25 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   );
 
   useEffect(() => {
-    useTransactionStore.getState().saveActiveTransaction();
-  }, []);
+    const active = useTransactionStore.getState().activeTransaction;
+    if (!active) return;
+    const expectedDirection = initialTab === 'receive' ? 'RWF_TO_SATS' : 'SATS_TO_RWF';
+    const isTerminal =
+      active.status === 'COMPLETED' ||
+      active.status === 'FAILED' ||
+      active.status === 'EXPIRED' ||
+      [
+        AppPhase.IDLE,
+        AppPhase.READY_TO_CLAIM,
+        AppPhase.PAYOUT_COMPLETE,
+        AppPhase.PAYMENT_FAILED,
+        AppPhase.PAYOUT_FAILED,
+        AppPhase.EXPIRED,
+      ].includes(active.currentPhase!);
+    if (isTerminal || active.direction !== expectedDirection) {
+      useTransactionStore.getState().saveActiveTransaction();
+    }
+  }, [initialTab]);
 
   const [mintUrl, setMintUrl] = useState(initialMintUrl);
   const mintBalances = useWalletStore((s) => s.mintBalances);
@@ -99,26 +117,39 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
     }
   }, [mintUrl, mintUrls]);
 
-  const startNewTopup = () => {
+  const startNewTransfer = () => {
+    const isCashout = activeTransaction?.direction === 'SATS_TO_RWF' || activeTab === 'send';
     if (!saveActiveTransaction()) return;
     setReview(null);
-    setActiveTab('receive');
+    setActiveTab(isCashout ? 'send' : 'receive');
     setAmount('');
     setPhoneNumber('');
     setStampDismissed(false);
-    if (page) navigate('/top-up', { replace: true, state: { mintUrl } });
+    setLastCheckedAt(null);
+    if (page) navigate(isCashout ? '/cash-out' : '/top-up', { replace: true, state: { mintUrl } });
   };
 
   const needsRecovery = phase === AppPhase.RECOVERY_REQUIRED || phase === AppPhase.RETRYABLE_ERROR;
+  const autoCheckedId = useRef<string | null>(null);
   const handleCheckStatus = async () => {
     setCheckingStatus(true);
     setError(null);
     try {
       await checkMomoRecovery();
+      setLastCheckedAt(
+        new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }),
+      );
     } finally {
       setCheckingStatus(false);
     }
   };
+
+  useEffect(() => {
+    if (!needsRecovery || !activeTransaction?.id) return;
+    if (autoCheckedId.current === activeTransaction.id) return;
+    autoCheckedId.current = activeTransaction.id;
+    void handleCheckStatus();
+  }, [needsRecovery, activeTransaction?.id]);
 
   const [currentRate, setCurrentRate] = useState<number | null>(null);
   const [proxyBalance, setProxyBalance] = useState<ProxyBlinkBalanceResult | null>(null);
@@ -419,6 +450,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
           availableBalance={availableBalance}
           needsRecovery={needsRecovery}
           checkingStatus={checkingStatus}
+          lastCheckedAt={lastCheckedAt}
           isProcessPhase={isProcessPhase}
           phoneNumber={phoneNumber}
           phoneError={phoneError}
@@ -442,7 +474,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
             updateTransaction({ momoSubmission: 'not_started', currentPhase: AppPhase.INITIATING_PAYOUT });
           }}
           onCheckStatus={handleCheckStatus}
-          onStartNewTopup={startNewTopup}
+          onStartNewTopup={startNewTransfer}
           onClose={closeAction}
           onPhoneChange={setPhoneNumber}
           onAmountChange={setAmount}

@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import './Scan.css';
-import { CheckCircle } from 'lucide-react';
 import { ScanNoteForm } from '../components/scan/ScanNoteForm';
 import { NoteVerificationResult } from '../components/scan/NoteVerificationResult';
 import { RedeemNoteForm } from '../components/scan/RedeemNoteForm';
@@ -51,7 +50,12 @@ export const Scan = () => {
     }
   };
 
-  const noteAmount = noteInfo?.amount ?? verifyResult?.proof_total_sats ?? 0;
+  const noteAmount =
+    typeof noteInfo?.amount_sats === 'number'
+      ? noteInfo.amount_sats
+      : typeof noteInfo?.amount === 'number'
+        ? noteInfo.amount
+        : verifyResult?.proof_total_sats ?? 0;
 
   return (
     <main className="scan-page">
@@ -90,21 +94,12 @@ export const Scan = () => {
                   setInvoice={setInvoice}
                   redeeming={redeeming}
                   onRedeem={handleRedeem}
-                  noteAmount={noteInfo.amount}
+                  noteAmount={noteAmount}
                   redeemMethod={redeemMethod}
                   setRedeemMethod={setRedeemMethod}
                   hasExtraProofs={verifyResult ? verifyResult.proof_total_sats > verifyResult.face_value_sats : false}
                   isSpent={verifyResult?.spend_state === 'spent'}
                 />
-              )}
-
-              {redeemSuccess && (
-                <div className="pt-6 border-t border-outline-variant/20 mt-4">
-                  <div className="text-center text-emerald-400 py-6 bg-emerald-500/10 rounded-xl border border-emerald-500/20">
-                    <CheckCircle className="w-12 h-12 mx-auto mb-3" />
-                    <div className="font-bold text-lg">Successfully Redeemed!</div>
-                  </div>
-                </div>
               )}
 
             </div>

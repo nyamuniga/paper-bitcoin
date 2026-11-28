@@ -5,6 +5,7 @@ import { useBitcoin } from '../../hooks/useBitcoin';
 import { SovereignStampOverlay, StampPaymentStatus } from '../shared/SovereignStampOverlay';
 import { FullScreenLoader } from '../shared/FullScreenLoader';
 import { formatMintUrl } from '../../utils/format';
+import { getInvoiceAmountSats } from '../../utils/bitcoinValidation';
 import { MintIcon } from '../shared/MintIcon';
 import { createPortal } from 'react-dom';
 
@@ -20,28 +21,6 @@ export const PayInvoiceModal: React.FC<PayInvoiceModalProps> = ({ mintUrl, onClo
   const { paying, payInvoice } = useBitcoin(mintUrl);
   const mintBalances = useWalletStore((s) => s.mintBalances);
   const availableBalance = mintBalances[mintUrl] || 0;
-
-  const getInvoiceAmountSats = (inv: string): number | null => {
-    try {
-      const hrp = inv.toLowerCase().split('1')[0];
-      if (!hrp) return null;
-      // match prefix (e.g., lnbc), amount (digits), optional multiplier (m, u, n, p)
-      const match = hrp.match(/^ln[a-z]+(\d+)([munp]?)$/);
-      if (match) {
-        let val = parseInt(match[1], 10);
-        const mult = match[2];
-        if (mult === 'm') val *= 100000;
-        else if (mult === 'u') val *= 100;
-        else if (mult === 'n') val *= 0.1;
-        else if (mult === 'p') val *= 0.0001;
-        else val *= 100000000; // No multiplier means full BTC
-        return Math.floor(val);
-      }
-    } catch (e) {
-      return null;
-    }
-    return null;
-  };
 
   const invoiceAmount = getInvoiceAmountSats(invoice);
   const isInsufficient = invoiceAmount !== null && invoiceAmount > availableBalance;

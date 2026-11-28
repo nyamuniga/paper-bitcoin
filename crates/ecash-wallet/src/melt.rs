@@ -8,12 +8,15 @@ use crate::client::{MintClient, KeysetInfo};
 
 // ─── NUT-08 Change Output Generation ────────────────────────────────────────────
 
-/// Generate standard blank output denominations to receive change.
-fn generate_change_denoms(max_change: u64) -> Vec<u64> {
+/// Generate spec-compliant NUT-08 blank output denominations (`amount: 0`) to receive change.
+/// Emits `ceil(log2(max_change)) + 1` blank outputs (at least 1 when `max_change > 0`) so any
+/// change value in `0..=max_change` — including `max_change - 1` for powers of two — can be returned.
+pub fn generate_change_denoms(max_change: u64) -> Vec<u64> {
     if max_change == 0 {
         Vec::new()
     } else {
-        ecash_core::types::split_into_powers_of_2(max_change)
+        let count = ((max_change as f64).log2().ceil() as usize).saturating_add(1).max(1);
+        vec![0u64; count]
     }
 }
 
@@ -750,6 +753,8 @@ async fn redeem_note_legacy(
         tx_type: TransactionType::Melt(MeltTransactionData {
             quote_id: quote_id.clone(),
             proofs: melt_proofs.clone(),
+            change_outputs: Vec::new(),
+            change_blinding_sessions_hex: Vec::new(),
         }),
         amount: required_amt,
         fee: fee_reserve,
@@ -820,13 +825,39 @@ async fn redeem_note_legacy(
                     state.save_encrypted(wallet_path, passphrase).ok();
                     return Err(anyhow!("Mint rejected the proofs as invalid/corrupt. The transaction was marked as FailedMintError."));
                 }
-                // Re-insert melt_proofs on other errors so funds aren't lost
-                state.proofs.entry(hub_mint.clone()).or_default().extend(melt_proofs);
+                // Verify spend state with the mint before returning proofs so spent/pending proofs aren't duplicated
+                let ys: Vec<String> = melt_proofs
+                    .iter()
+                    .map(|p| ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes())))
+                    .collect();
+                let total_melt_proofs = melt_proofs.len();
+                let mut verified_unspent = Vec::new();
+                if let Ok(states) = hub_client.check_state(&ys).await {
+                    for p in melt_proofs {
+                        let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
+                        if states.get(&y).map(String::as_str) == Some("UNSPENT") {
+                            verified_unspent.push(p);
+                        }
+                    }
+                }
+                let all_refunded = total_melt_proofs > 0 && verified_unspent.len() == total_melt_proofs;
+                if !verified_unspent.is_empty() {
+                    state.proofs.entry(hub_mint.clone()).or_default().extend(verified_unspent);
+                }
                 if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
-                    tx.status = TransactionStatus::Failed;
+                    tx.status = if all_refunded {
+                        TransactionStatus::Failed
+                    } else {
+                        TransactionStatus::Pending
+                    };
                 }
                 state.normalize_proofs_for_persistence();
-                state.save_encrypted(wallet_path, passphrase).ok();
+                if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+                    return Err(anyhow!(
+                        "Payment failed: {}. Recovery state could not be saved: {save_err:#}",
+                        e
+                    ));
+                }
                 return Err(anyhow!("Payment failed: {}", e));
             }
         }
@@ -1145,7 +1176,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
             let change_amounts = ecash_core::types::split_into_powers_of_2(change_amount);
 
-            crate::swap::swap_proofs(
+            crate::swap::swap_proofs_uncommitted(
                 state,
                 wallet_path,
                 passphrase,
@@ -1157,7 +1188,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             ).await
         } else if selected_total == total_melt_needed + swap_fee && swap_fee > 0 {
             let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
-            crate::swap::swap_proofs(
+            crate::swap::swap_proofs_uncommitted(
                 state,
                 wallet_path,
                 passphrase,
@@ -1168,14 +1199,13 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 None,
             ).await
         } else {
-            // Exact match with zero swap fee: only remove selected_for_melt from wallet state
+            // Exact match with zero swap fee: remove selected_for_melt in memory;
+            // persisted atomically together with the Pending Melt transaction below.
             let selected_secrets: std::collections::HashSet<String> =
                 selected_for_melt.iter().map(|p| p.secret.clone()).collect();
             if let Some(mint_proofs) = state.proofs.get_mut(&hub_mint) {
                 mint_proofs.retain(|p| !selected_secrets.contains(&p.secret));
             }
-            state.normalize_proofs_for_persistence();
-            state.save_encrypted(wallet_path, passphrase)?;
             Ok(selected_for_melt)
         };
 
@@ -1186,10 +1216,13 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             }
             Err(e) => {
                 let err_lower = e.to_string().to_lowercase();
-                if (err_lower.contains("token not verified") || err_lower.contains("not verified") || err_lower.contains("purged"))
+                if (err_lower.contains("token not verified")
+                    || err_lower.contains("not verified")
+                    || err_lower.contains("already spent")
+                    || err_lower.contains("purged"))
                     && swap_attempt < 2
                 {
-                    println!("[pay_invoice] Unverified proof detected and purged. Retrying coin selection with remaining proofs (attempt {}/3)...", swap_attempt + 1);
+                    println!("[pay_invoice] Invalid/spent proof detected and purged. Retrying coin selection with remaining proofs (attempt {}/3)...", swap_attempt + 1);
                     continue;
                 }
                 return Err(e);
@@ -1224,8 +1257,11 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
     }
 
     state.derivation_index = deriv.index;
-    state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase)?;
+
+    let change_sessions_hex: Vec<String> = sessions
+        .iter()
+        .map(|(_, s, _)| s.secret.clone())
+        .collect();
 
     let tx_id = recovery_id.unwrap_or_else(|| format!("tx_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()));
     let pending_tx = Transaction {
@@ -1233,6 +1269,8 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         tx_type: TransactionType::Melt(MeltTransactionData {
             quote_id: quote_id.clone(),
             proofs: melt_proofs.clone(),
+            change_outputs: outputs.clone(),
+            change_blinding_sessions_hex: change_sessions_hex,
         }),
         amount: required_amt,
         fee: fee_reserve,
@@ -1241,6 +1279,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         mint_url: hub_mint.clone(),
     };
     state.transactions.push(pending_tx);
+    // Single atomic save commits removed inputs, swap change, updated derivation_index, and Pending Melt tx.
     state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, passphrase)?;
 
@@ -1269,12 +1308,14 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             
             let mut valid_proofs = Vec::new();
             let mut is_pending_at_mint = false;
+            let mut check_state_succeeded = false;
 
             for attempt in 1..=4 {
                 if attempt > 1 {
                     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                 }
                 if let Ok(states) = hub_client.check_state(&ys).await {
+                    check_state_succeeded = true;
                     let mut unspent_found = Vec::new();
                     let mut any_pending = false;
                     for p in &melt_proofs {
@@ -1301,7 +1342,11 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             }
 
             let err_lower = e.to_string().to_lowercase();
-            if err_lower.contains("token not verified") || err_lower.contains("not verified") {
+            let rejected_unverified =
+                err_lower.contains("token not verified") || err_lower.contains("not verified");
+            let all_refunded = check_state_succeeded && valid_proofs.len() == melt_proofs.len();
+
+            if rejected_unverified {
                 println!("[pay_invoice] Melt rejected with 'Token not verified'. Purging unverified proofs instead of returning to wallet balance.");
             } else if !valid_proofs.is_empty() {
                 println!("[pay_invoice] Safely returning {} verified UNSPENT proof(s) back to wallet.", valid_proofs.len());
@@ -1309,7 +1354,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             } else if is_pending_at_mint {
                 println!("[pay_invoice] Proofs are still PENDING at {}. Not re-adding locked proofs to spendable balance.", hub_mint);
             } else {
-                println!("[pay_invoice] Proofs were reported as SPENT or unverified by {}. Not adding to wallet balance.", hub_mint);
+                println!("[pay_invoice] Proofs were reported as SPENT or unreachable at {}. Keeping transaction pending for reconciliation.", hub_mint);
             }
 
             // Always deduplicate to ensure no duplicate ghost proofs exist
@@ -1318,14 +1363,20 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 proofs.retain(|p| seen.insert(p.secret.clone()));
             }
             if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
-                if is_pending_at_mint {
-                    tx.status = TransactionStatus::Pending;
-                } else {
+                if rejected_unverified || all_refunded {
                     tx.status = TransactionStatus::Failed;
+                } else {
+                    // Proofs may still be PENDING, SPENT, or unreachable: keep Pending so reconciliation can settle/refund.
+                    tx.status = TransactionStatus::Pending;
                 }
             }
             state.normalize_proofs_for_persistence();
-            state.save_encrypted(wallet_path, passphrase).ok();
+            if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+                return Err(anyhow!(
+                    "Payment failed: {}. Recovery state could not be saved: {save_err:#}",
+                    e
+                ));
+            }
             return Err(anyhow!("Payment failed: {}", e));
         }
     };
@@ -1360,6 +1411,8 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         }
     }
 
+    let change_total: u64 = new_proofs.iter().map(|p| p.amount).sum();
+    let mut all_unpaid_refunded = false;
     if paid {
         if !new_proofs.is_empty() {
             state.proofs.entry(hub_mint.clone()).or_default().extend(new_proofs);
@@ -1368,6 +1421,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         let ys: Vec<String> = melt_proofs.iter().map(|p| {
             ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
         }).collect();
+        let total_melt_proofs = melt_proofs.len();
         let mut unspent_proofs = Vec::new();
         if let Ok(states) = hub_client.check_state(&ys).await {
             for p in melt_proofs {
@@ -1377,29 +1431,41 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 }
             }
         }
+        all_unpaid_refunded = total_melt_proofs > 0 && unspent_proofs.len() == total_melt_proofs;
         if !unspent_proofs.is_empty() {
             println!("[pay_invoice] Safely returning {} verified UNSPENT proof(s) back to wallet.", unspent_proofs.len());
             state.proofs.entry(hub_mint.clone()).or_default().extend(unspent_proofs);
         } else {
-            println!("[pay_invoice] Proofs were reported as SPENT or PENDING by {}. Not adding unverified tokens to spendable balance.", hub_mint);
+            println!("[pay_invoice] Proofs were reported as SPENT, PENDING, or unreachable by {}. Keeping transaction pending for reconciliation.", hub_mint);
         }
     }
 
     if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
         if paid {
+            tx.fee = fee_reserve.saturating_sub(change_total);
             tx.status = TransactionStatus::Success;
-        } else {
+        } else if all_unpaid_refunded {
             tx.status = TransactionStatus::Failed;
+        } else {
+            tx.status = TransactionStatus::Pending;
         }
     }
 
     state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase).ok();
+    let save_res = state.save_encrypted(wallet_path, passphrase);
 
     if !paid {
-        println!("[pay_invoice] Lightning payment failed on {}: mint could not find a route to invoice or payment expired. Proofs refunded.", hub_mint);
-        return Err(anyhow!("Lightning Network payment failed. The mint could not find a route or the invoice expired. Your funds have been refunded."));
+        let base_msg = if all_unpaid_refunded {
+            "Lightning Network payment failed. The mint could not find a route or the invoice expired. Your funds have been refunded."
+        } else {
+            "Lightning Network payment is still pending or unconfirmed at the mint. Check History shortly; do not pay the invoice again."
+        };
+        if let Err(save_err) = save_res {
+            return Err(anyhow!("{base_msg} Recovery state could not be saved: {save_err:#}"));
+        }
+        return Err(anyhow!("{base_msg}"));
     }
+    save_res?;
 
     Ok((required_amt, preimage.unwrap_or_default()))
 }
@@ -1417,5 +1483,15 @@ mod capped_payment_tests {
         assert!(super::enforce_melt_cap(100, 2, Some(102)).is_ok());
         assert!(super::enforce_melt_cap(100, 3, Some(102)).is_err());
         assert!(super::enforce_melt_cap(u64::MAX, 1, Some(u64::MAX)).is_err());
+    }
+
+    #[test]
+    fn nut08_blank_change_outputs_cover_powers_of_two() {
+        assert!(super::generate_change_denoms(0).is_empty());
+        assert_eq!(super::generate_change_denoms(1), vec![0]);
+        // 16 sats reserve needs 5 blank outputs (1+2+4+8 = 15 or 16)
+        assert_eq!(super::generate_change_denoms(16), vec![0; 5]);
+        // 1024 sats reserve needs 11 blank outputs (covers 1023 = 1+2+...+512 or 1024)
+        assert_eq!(super::generate_change_denoms(1024), vec![0; 11]);
     }
 }

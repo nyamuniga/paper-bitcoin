@@ -21,6 +21,38 @@ pub fn temp_wallet_path(path: &Path) -> PathBuf {
     path.with_extension("json.tmp")
 }
 
+/// Backup file path preserving the previous known-good encrypted wallet.
+pub fn backup_wallet_path(path: &Path) -> PathBuf {
+    path.with_extension("json.bak")
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
+fn load_encrypted_wallet_single(path: &Path, passphrase: &str) -> Result<WalletState> {
+    let data =
+        std::fs::read_to_string(path).context("Wallet not found — run `ecash init` first")?;
+    // Support both encrypted and legacy plaintext wallets for migration
+    if let Ok(enc) = serde_json::from_str::<EncryptedWallet>(&data) {
+        if enc.version == 1 {
+            let mut plaintext = decrypt_wallet(&enc, passphrase)?;
+            let state = serde_json::from_slice::<WalletState>(&plaintext);
+            plaintext.fill(0);
+            return Ok(state?);
+        }
+    }
+    // Fallback: legacy plaintext wallet
+    Err(anyhow!(
+        "Wallet appears to be unencrypted. Run `ecash migrate` to encrypt it."
+    ))
+}
+
 /// Persistence boundary for wallet operations that save updated wallet state.
 pub trait WalletStorage {
     fn save(&mut self, state: &WalletState) -> Result<()>;
@@ -45,8 +77,11 @@ impl WalletStorage for EncryptedFileStorage<'_> {
 }
 
 /// Save wallet state as AES-256-GCM encrypted JSON (Argon2id key derivation).
-/// Uses an atomic write-to-temp-and-rename so crashes mid-write never corrupt the wallet file.
+/// Uses an atomic write-to-temp, `sync_all`, rename, and parent-dir sync so
+/// crashes or power loss mid-write never corrupt the wallet file.
 pub fn save_encrypted_wallet(state: &WalletState, path: &Path, passphrase: &str) -> Result<()> {
+    use std::io::Write;
+
     let mut plaintext = serde_json::to_vec(state)?;
     let encrypted = encrypt_wallet(&plaintext, passphrase);
     plaintext.fill(0);
@@ -56,28 +91,59 @@ pub fn save_encrypted_wallet(state: &WalletState, path: &Path, passphrase: &str)
     }
     let serialized = serde_json::to_string_pretty(&encrypted)?;
     let tmp_path = temp_wallet_path(path);
-    std::fs::write(&tmp_path, &serialized)?;
+    {
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        tmp_file.write_all(serialized.as_bytes())?;
+        tmp_file.sync_all()?;
+    }
+
+    // Best-effort backup of the previous valid encrypted wallet before replacing it.
+    if path.exists() {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > 0 {
+                let bak_path = backup_wallet_path(path);
+                let _ = std::fs::copy(path, &bak_path);
+            }
+        }
+    }
+
     std::fs::rename(&tmp_path, path)?;
+    sync_parent_dir(path);
     Ok(())
 }
 
 /// Read and decrypt a v1 encrypted wallet file without applying post-load mutations.
+/// Falls back to the `.json.bak` copy if the primary file is truncated/corrupted on disk.
 pub fn load_encrypted_wallet(path: &Path, passphrase: &str) -> Result<WalletState> {
-    let data =
-        std::fs::read_to_string(path).context("Wallet not found — run `ecash init` first")?;
-    // Support both encrypted and legacy plaintext wallets for migration
-    if let Ok(enc) = serde_json::from_str::<EncryptedWallet>(&data) {
-        if enc.version == 1 {
-            let mut plaintext = decrypt_wallet(&enc, passphrase)?;
-            let state = serde_json::from_slice::<WalletState>(&plaintext);
-            plaintext.fill(0);
-            return Ok(state?);
+    match load_encrypted_wallet_single(path, passphrase) {
+        Ok(state) => Ok(state),
+        Err(primary_err) => {
+            let primary_is_corrupt = match std::fs::read_to_string(path) {
+                Ok(raw) => {
+                    raw.trim().is_empty() || serde_json::from_str::<EncryptedWallet>(&raw).is_err()
+                }
+                Err(_) => false,
+            };
+            if primary_is_corrupt {
+                let bak_path = backup_wallet_path(path);
+                if bak_path.exists() {
+                    if let Ok(recovered) = load_encrypted_wallet_single(&bak_path, passphrase) {
+                        tracing::warn!(
+                            "Primary wallet file {} was corrupt/truncated; recovered from backup {}",
+                            path.display(),
+                            bak_path.display()
+                        );
+                        return Ok(recovered);
+                    }
+                }
+            }
+            Err(primary_err)
         }
     }
-    // Fallback: legacy plaintext wallet
-    Err(anyhow!(
-        "Wallet appears to be unencrypted. Run `ecash migrate` to encrypt it."
-    ))
 }
 
 /// Read a legacy plaintext wallet file without applying post-load mutations.

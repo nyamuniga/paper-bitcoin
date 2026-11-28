@@ -9,6 +9,145 @@ use crate::{
 };
 use std::path::PathBuf;
 
+async fn collect_sat_keyset_ids(client: &MintClient, active_keyset_id: &str) -> Vec<String> {
+    let mut ids = vec![active_keyset_id.to_string()];
+    if let Ok(summaries) = client.fetch_keysets().await {
+        for ks in summaries {
+            if ks.unit.eq_ignore_ascii_case("sat") && !ids.contains(&ks.id) {
+                ids.push(ks.id);
+            }
+        }
+    }
+    ids
+}
+
+/// Restore unspent proofs for an arbitrary `seed_hex` strictly in memory without
+/// ever writing to or overwriting the user's encrypted wallet file on disk.
+pub async fn restore_proofs_for_seed_in_memory(
+    seed_hex: &str,
+    mint_urls: Vec<String>,
+    start_idx: u64,
+    end_idx: u64,
+) -> Result<std::collections::HashMap<String, Vec<ecash_core::types::Proof>>> {
+    let mut restored_by_mint: std::collections::HashMap<String, Vec<ecash_core::types::Proof>> =
+        std::collections::HashMap::new();
+    let deriv = TokenDerivation::from_hex(seed_hex)?;
+
+    for raw_url in mint_urls {
+        let mint_url = crate::state::normalize_mint_url(&raw_url);
+        if mint_url.is_empty() {
+            continue;
+        }
+        let client = MintClient::new(&mint_url);
+        let keyset = match client.fetch_keyset().await {
+            Ok(ks) => ks,
+            Err(_) => continue,
+        };
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
+
+        let mut output_json = Vec::new();
+        let mut session_map = std::collections::HashMap::new();
+        for idx in start_idx..=end_idx {
+            for sess in [deriv.session_at(idx), deriv.session_at_legacy(idx)] {
+                let b_hex = sess.b_prime_hex();
+                let sess_hex = sess.to_session_hex();
+                if session_map.contains_key(&b_hex) {
+                    continue;
+                }
+                for ks_id in &sat_keyset_ids {
+                    output_json.push(serde_json::json!({
+                        "amount": 1,
+                        "id": ks_id,
+                        "B_": b_hex.clone()
+                    }));
+                }
+                session_map.insert(b_hex, (sess_hex, idx));
+            }
+        }
+
+        let mut out_arr = Vec::new();
+        let mut sig_arr = Vec::new();
+        for chunk in output_json.chunks(200) {
+            if let Ok((o, s)) = client.restore_tokens(chunk.to_vec()).await {
+                out_arr.extend(o);
+                sig_arr.extend(s);
+            }
+        }
+        if sig_arr.is_empty() {
+            continue;
+        }
+
+        let mut keyset_cache: std::collections::HashMap<String, KeysetInfo> =
+            std::collections::HashMap::new();
+        keyset_cache.insert(keyset.id.clone(), keyset.clone());
+        let mut candidates = Vec::new();
+        let mut ys = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for (out_val, sig_val) in out_arr.iter().zip(sig_arr.iter()) {
+            if let (Some(amt), Some(sig_id), Some(b_hex), Some(c_hex)) = (
+                sig_val.get("amount").and_then(|a| a.as_u64()),
+                sig_val.get("id").and_then(|i| i.as_str()),
+                out_val.get("B_").and_then(|b| b.as_str()),
+                sig_val.get("C_").and_then(|c| c.as_str()),
+            ) {
+                let sig_ks = match keyset_cache.get(sig_id) {
+                    Some(ks) => ks.clone(),
+                    None => match client.fetch_keyset_by_id(sig_id).await {
+                        Ok(ks) => {
+                            keyset_cache.insert(sig_id.to_string(), ks.clone());
+                            ks
+                        }
+                        Err(_) => keyset.clone(),
+                    },
+                };
+                if let Some(pk_str) = sig_ks.keys.get(&amt) {
+                    if let (Ok(mint_pk), Ok(c_prime), Some((sess_hex, idx))) = (
+                        point_from_hex(pk_str),
+                        point_from_hex(c_hex),
+                        session_map.get(b_hex),
+                    ) {
+                        let dleq = crate::melt::parse_dleq(sig_val);
+                        let sess = BlindingSession::new(sess_hex);
+                        let mut proof = sess.unblind(&c_prime, &mint_pk, amt, sig_id, dleq);
+                        proof.derivation_index = *idx;
+                        if seen.insert(proof.secret.clone()) {
+                            ys.push(ecash_core::dhke::point_to_hex(
+                                &ecash_core::dhke::hash_to_curve(proof.secret.as_bytes()),
+                            ));
+                            candidates.push(proof);
+                        }
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut states = std::collections::HashMap::new();
+        for chunk in ys.chunks(100) {
+            if let Ok(st) = client.check_state(chunk).await {
+                states.extend(st);
+            }
+        }
+        let unspent: Vec<_> = candidates
+            .into_iter()
+            .filter(|p| {
+                let y = ecash_core::dhke::point_to_hex(
+                    &ecash_core::dhke::hash_to_curve(p.secret.as_bytes()),
+                );
+                states.get(&y).map(String::as_str) == Some("UNSPENT")
+            })
+            .collect();
+        if !unspent.is_empty() {
+            restored_by_mint.entry(mint_url).or_default().extend(unspent);
+        }
+    }
+
+    Ok(restored_by_mint)
+}
+
 pub async fn restore_from_mints(
     state: &mut WalletState,
     wallet_path: &PathBuf,
@@ -57,13 +196,15 @@ pub async fn restore_from_mints_range(
             );
         }
 
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
+
         let mut output_json = Vec::new();
         // Keep track of session info to unblind later.
         let mut session_map = std::collections::HashMap::new();
         let deriv = TokenDerivation::from_hex(&state.seed_hex)?;
 
         // Generate secrets for indices start_idx..=end_idx (both seed-derived r and legacy fallback).
-        // Send exactly ONE BlindedMessage per unique B_ so outputs and signatures stay 1-to-1.
+        // Query across all sat keysets (active + inactive rotated keysets).
         for idx in start_idx..=end_idx {
             for sess in [deriv.session_at(idx), deriv.session_at_legacy(idx)] {
                 let b_hex = sess.b_prime_hex();
@@ -72,11 +213,13 @@ pub async fn restore_from_mints_range(
                 if session_map.contains_key(&b_hex) {
                     continue;
                 }
-                output_json.push(serde_json::json!({
-                    "amount": 1,
-                    "id": keyset.id,
-                    "B_": b_hex.clone()
-                }));
+                for ks_id in &sat_keyset_ids {
+                    output_json.push(serde_json::json!({
+                        "amount": 1,
+                        "id": ks_id,
+                        "B_": b_hex.clone()
+                    }));
+                }
                 session_map.insert(b_hex, (sess_hex, idx));
             }
         }
@@ -325,7 +468,7 @@ pub async fn restore_from_mints_adaptive(
 ) -> Result<u64> {
     const BATCH_SIZE: u64 = 100;
     const GAP_EXTENSION: u64 = 100;
-    const MAX_SCAN_INDEX: u64 = 5000;
+    const MAX_SCAN_INDEX: u64 = 100_000;
 
     let mut total_restored = 0;
     let mut max_used_index = -1_i64;
@@ -357,6 +500,8 @@ pub async fn restore_from_mints_adaptive(
                 continue;
             }
         };
+
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
 
         let max_known_proof_idx = state.proofs.get(&mint_url)
             .map(|ps| ps.iter().map(|p| p.derivation_index).max().unwrap_or(0))
@@ -393,11 +538,13 @@ pub async fn restore_from_mints_adaptive(
                     if session_map.contains_key(&b_hex) {
                         continue;
                     }
-                    output_json.push(serde_json::json!({
-                        "amount": 1,
-                        "id": keyset.id,
-                        "B_": b_hex.clone()
-                    }));
+                    for ks_id in &sat_keyset_ids {
+                        output_json.push(serde_json::json!({
+                            "amount": 1,
+                            "id": ks_id,
+                            "B_": b_hex.clone()
+                        }));
+                    }
                     session_map.insert(b_hex, (sess_hex, idx));
                 }
             }
@@ -718,10 +865,10 @@ pub async fn clean_wallet_proofs(
             }
         }
 
-        // Find spent or stuck pending secrets
+        // Find confirmed SPENT secrets (never purge transiently PENDING proofs)
         let mut spent_secrets = std::collections::HashSet::new();
         for (y, s) in states {
-            if s == "SPENT" || s == "PENDING" {
+            if s == "SPENT" {
                 if let Some(secret) = y_to_secret.get(&y) {
                     spent_secrets.insert(secret.clone());
                 }
@@ -852,7 +999,7 @@ pub async fn clean_wallet_proofs(
         }
         let mut newly_found_spent = std::collections::HashSet::new();
         for (y, s) in states {
-            if s == "SPENT" || s == "PENDING" {
+            if s == "SPENT" {
                 if let Some(secret) = y_to_secret.get(&y) {
                     newly_found_spent.insert(secret.clone());
                 }

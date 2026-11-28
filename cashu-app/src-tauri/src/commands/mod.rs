@@ -14,3 +14,4 @@ pub mod payment_request;
 pub mod stable;
 
 pub mod ecash_invoice;
+pub mod momo;

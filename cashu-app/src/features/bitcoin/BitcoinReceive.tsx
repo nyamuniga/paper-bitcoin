@@ -37,26 +37,10 @@ export interface BitcoinReceiveProps {
 export function BitcoinReceive({
   success, invoice, address, mode, amount, amountSats, mintUrl,
   depositSats, feeEstimateSats, copied, copiedType, requesting, requestDisabled,
-  minOnchainSats, maxOnchainSats, onDone, onCopy, onInvoiceBack, onAddressBack,
+  minOnchainSats, maxOnchainSats, onCopy, onInvoiceBack, onAddressBack,
   onTrackAddress, onModeChange, onAmountChange, onRequest,
 }: BitcoinReceiveProps) {
-  if (success) return (
-    <div className="flex flex-col items-center gap-5">
-      <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center">
-        <Check size={32} className="text-emerald-400" />
-      </div>
-      <div className="text-center">
-        <p className="text-label-caps font-label-caps text-on-surface-variant mb-1">RECEIVED</p>
-        <p className="text-[28px] font-display-lg text-emerald-400">₿{amountSats.toLocaleString()}</p>
-      </div>
-      <button
-        onClick={onDone}
-        className="w-full py-3.5 sm:py-4 rounded-2xl bg-primary/15 text-primary font-bold text-[15px] hover:bg-primary/25 transition-colors border border-primary/20 cursor-pointer"
-      >
-        Done
-      </button>
-    </div>
-  );
+  if (success) return null;
 
   if (invoice) return (
     /* Show invoice QR */

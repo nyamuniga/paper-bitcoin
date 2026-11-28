@@ -1,5 +1,8 @@
 import { fetch } from '@tauri-apps/plugin-http';
 import { bech32 } from 'bech32';
+import { getInvoiceAmountSats } from '../utils/bitcoinValidation';
+
+export { getInvoiceAmountSats };
 
 export interface LnurlPayParams {
   callback: string;
@@ -124,36 +127,20 @@ export const fetchLnurlPayInvoice = async (
     throw new Error(data.reason || 'Failed to get invoice from LNURL service');
   }
 
-  if (!data.pr) {
+  if (!data.pr || typeof data.pr !== 'string') {
     throw new Error('LNURL service did not return a payment request');
+  }
+
+  const expectedSats = Math.floor(amountMsat / 1000);
+  const returnedSats = getInvoiceAmountSats(data.pr);
+  if (returnedSats === null || returnedSats !== expectedSats) {
+    throw new Error(
+      `LNURL service returned an invoice for ${returnedSats ?? 'an unspecified amount of'} sats (expected ${expectedSats} sats).`
+    );
   }
 
   return {
     pr: data.pr,
     routes: data.routes || [],
   };
-};
-
-/**
- * Extract the amount in satoshis from a BOLT11 invoice human-readable part (HRP).
- */
-export const getInvoiceAmountSats = (inv: string): number | null => {
-  try {
-    const hrp = inv.trim().toLowerCase().split('1')[0];
-    if (!hrp) return null;
-    const match = hrp.match(/^ln[a-z]+(\d+)([munp]?)$/);
-    if (match) {
-      let val = parseInt(match[1], 10);
-      const mult = match[2];
-      if (mult === 'm') val *= 100000;
-      else if (mult === 'u') val *= 100;
-      else if (mult === 'n') val *= 0.1;
-      else if (mult === 'p') val *= 0.0001;
-      else val *= 100000000;
-      return Math.floor(val);
-    }
-  } catch {
-    return null;
-  }
-  return null;
 };

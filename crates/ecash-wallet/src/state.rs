@@ -24,6 +24,10 @@ pub struct WalletState {
     pub ecash_invoices: Vec<crate::ecash_invoice::SavedEcashInvoice>,
     #[serde(default)]
     pub stable_operations: Vec<crate::stable::StableOperation>,
+    #[serde(default)]
+    pub momo_operations: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub note_seed_counter: u64,
     pub seed_hex: String,
     /// BIP39 mnemonic phrase (24 words). Stored so `info` can display it.
     pub mnemonic: Option<String>,
@@ -103,8 +107,24 @@ impl WalletState {
         }
     }
 
+    /// Deterministically derive the next printable note master seed from the wallet seed
+    /// and advance `note_seed_counter`.
+    pub fn next_note_seed_hex(&mut self) -> Result<String> {
+        let deriv = ecash_core::derivation::TokenDerivation::from_hex(&self.seed_hex)
+            .map_err(|e| anyhow!("Invalid wallet seed: {}", e))?;
+        let idx = self.note_seed_counter;
+        self.note_seed_counter = self.note_seed_counter.saturating_add(1);
+        Ok(deriv.derive_note_seed_hex(idx))
+    }
+
+    /// Replace the persisted Mobile Money transfer journal (bounded to the 100 most recent entries).
+    pub fn set_momo_operations(&mut self, mut operations: Vec<serde_json::Value>) {
+        operations.truncate(100);
+        self.momo_operations = operations;
+    }
+
     pub fn new(seed_hex: String, mnemonic: Option<String>) -> Self {
-        Self { ecash_invoices: Vec::new(), stable_operations: Vec::new(), seed_hex, mnemonic, derivation_index: 0, proofs: HashMap::new(), mints: Vec::new(), trusted_keys: HashMap::new(), transactions: Vec::new(), custom_nostr_key: None, default_nostr_key: None }
+        Self { ecash_invoices: Vec::new(), stable_operations: Vec::new(), momo_operations: Vec::new(), note_seed_counter: 0, seed_hex, mnemonic, derivation_index: 0, proofs: HashMap::new(), mints: Vec::new(), trusted_keys: HashMap::new(), transactions: Vec::new(), custom_nostr_key: None, default_nostr_key: None }
     }
 
     pub fn default_path() -> PathBuf {

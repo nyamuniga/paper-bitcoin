@@ -40,6 +40,9 @@ export default defineConfig(async () => ({
           if (id.includes("/crypto-js/")) {
             return "vendor-cryptojs";
           }
+          if (id.includes("/@ngraveio/")) {
+            return "vendor-ur";
+          }
           if (id.includes("/@breeztech/")) {
             return undefined;
           }

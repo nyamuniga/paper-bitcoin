@@ -37,6 +37,7 @@ pub async fn ecash_save_invoice(
         .map_err(|_| CommandError("Invalid invoice receiving key".into()))?;
     let mint = reqwest::Url::parse(&invoice.mint)
         .map_err(|_| CommandError("Invalid invoice mint".into()))?;
+    invoice.mint = ecash_wallet::state::normalize_mint_url(&invoice.mint);
     if invoice.id.is_empty()
         || invoice.id.len() > 64
         || invoice.amount == 0
@@ -108,7 +109,89 @@ pub async fn ecash_invoice_payment(
     if token.len() > 100000 {
         return Err(CommandError("Invoice payment is too large".into()));
     }
-    let (mint, _, amount) = ecash_wallet::decode_token_string(&token)?;
+    let (mint, proofs, amount) = ecash_wallet::decode_token_string(&token)?;
+
+    // Snapshot invoice metadata and check basic constraints before network verification.
+    let (invoice_mint, invoice_amount, existing_pending_token) = {
+        let (wallet, _, _) = state.lock_and_get_wallet().await?;
+        let wallet = wallet.as_ref().unwrap();
+        let invoice = wallet
+            .ecash_invoices
+            .iter()
+            .find(|invoice| invoice.id == id)
+            .ok_or_else(|| CommandError("Request not found".into()))?;
+        if invoice.summary(&wallet.transactions).status == "paid" {
+            return Err(CommandError("This request is already paid".into()));
+        }
+        (
+            invoice.mint.clone(),
+            invoice.amount,
+            invoice.pending_token.clone(),
+        )
+    };
+
+    // Verify net-of-fee amount and unspent state at the mint before locking pending_token
+    // so an underfunded or already-spent token can never wedge the invoice.
+    let client = ecash_wallet::client::MintClient::new(&mint);
+    let fee = if let Ok(keysets) = client.fetch_keysets().await {
+        ecash_wallet::client::calculate_input_fee(&proofs, &keysets)
+    } else {
+        0
+    };
+    ecash_wallet::payment_request::validate_invoice_payment(
+        &mint,
+        amount,
+        fee,
+        &invoice_mint,
+        invoice_amount,
+    )?;
+
+    let ys: Vec<String> = proofs
+        .iter()
+        .map(|p| {
+            ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
+        })
+        .collect();
+    if !ys.is_empty() {
+        if let Ok(states) = client.check_state(&ys).await {
+            if ys
+                .iter()
+                .any(|y| states.get(y).map(String::as_str) == Some("SPENT"))
+            {
+                return Err(CommandError(
+                    "Incoming invoice token is already spent and was rejected.".into(),
+                ));
+            }
+        }
+    }
+
+    // If an older pending_token exists and differs, check whether it is provably SPENT so we can replace it.
+    let mut existing_is_spent = false;
+    if let Some(ref saved) = existing_pending_token {
+        if saved != &token {
+            if let Ok((saved_mint, saved_proofs, _)) = ecash_wallet::decode_token_string(saved) {
+                let saved_ys: Vec<String> = saved_proofs
+                    .iter()
+                    .map(|p| {
+                        ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
+                            p.secret.as_bytes(),
+                        ))
+                    })
+                    .collect();
+                if !saved_ys.is_empty() {
+                    if let Ok(states) = ecash_wallet::client::MintClient::new(&saved_mint)
+                        .check_state(&saved_ys)
+                        .await
+                    {
+                        existing_is_spent = saved_ys
+                            .iter()
+                            .any(|y| states.get(y).map(String::as_str) == Some("SPENT"));
+                    }
+                }
+            }
+        }
+    }
+
     let (mut wallet, path, passphrase) = state.lock_and_get_wallet().await?;
     let wallet = wallet.as_mut().unwrap();
     let invoice = wallet
@@ -116,20 +199,14 @@ pub async fn ecash_invoice_payment(
         .iter()
         .find(|invoice| invoice.id == id)
         .ok_or_else(|| CommandError("Request not found".into()))?;
-    ecash_wallet::payment_request::validate_invoice_payment(
-        &mint,
-        amount,
-        0,
-        &invoice.mint,
-        invoice.amount,
-    )?;
     if invoice.summary(&wallet.transactions).status == "paid" {
         return Err(CommandError("This request is already paid".into()));
     }
-    if invoice
-        .pending_token
-        .as_ref()
-        .is_some_and(|saved| saved != &token)
+    if !existing_is_spent
+        && invoice
+            .pending_token
+            .as_ref()
+            .is_some_and(|saved| saved != &token)
     {
         return Err(CommandError(
             "A payment is already saved for this request. Claim it first.".into(),

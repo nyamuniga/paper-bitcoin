@@ -66,6 +66,8 @@ function setupClaimLoop(npub: string, relays: string[]) {
 
         const toastId = toast.loading(`Claiming ${claimResult.count} token${claimResult.count > 1 ? 's' : ''}...`);
         try {
+          // Persist fetched token to encrypted wallet before claiming so a crash mid-claim never loses it.
+          await invoke<void>('save_ecash_for_later', { tokenString: claimResult.token }).catch(() => undefined);
           await invoke<void>('receive_ecash', {tokenString: claimResult.token, nostrKey: globalPrivateKey });
           lastClaimedToken = claimResult.token;
           await refreshWallet();

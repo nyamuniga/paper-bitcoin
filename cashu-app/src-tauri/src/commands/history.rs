@@ -302,7 +302,7 @@ pub async fn check_token_spend_status(
             }
 
             let client = ecash_wallet::client::MintClient::new(mint_url);
-            let state_results = client.check_state(&ys).await.unwrap_or_default();
+            let state_results = client.check_state(&ys).await?;
 
             total_tokens += ys.len();
             for y in ys {
@@ -322,7 +322,7 @@ pub async fn check_token_spend_status(
 
                     if !ys.is_empty() {
                         let client = ecash_wallet::client::MintClient::new(mint_url);
-                        let state_results = client.check_state(&ys).await.unwrap_or_default();
+                        let state_results = client.check_state(&ys).await?;
 
                         total_tokens += ys.len();
                         for y in ys {

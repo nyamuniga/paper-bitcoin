@@ -7,6 +7,8 @@ export interface Transaction extends WalletTransactionSummary {
   fee: number;
   mint_url: string;
   momo_direction?: string;
+  momo_tx_id?: string;
+  momo_recovery_message?: string;
 }
 
 interface TransactionCardProps {

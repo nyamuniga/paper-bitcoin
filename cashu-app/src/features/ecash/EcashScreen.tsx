@@ -586,46 +586,48 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
               />
             )}
             {activeTab === 'send' ? (
-              <EcashSendView
-                page={page}
-                mintUrl={mintUrl}
-                amount={amount}
-                parsedAmount={parsedAmount}
-                isInsufficient={isInsufficient}
-                isValid={isValid}
-                sending={sending}
-                requestBusy={requestBusy}
-                showScanner={showScanner}
-                token={token}
-                tokenV3={tokenV3}
-                tokenV4={tokenV4}
-                formatVersion={formatVersion}
-                isClaimed={isClaimed}
-                copied={copied}
-                currentFrame={currentFrame}
-                isAnimated={isAnimated}
-                currentFrameIndex={currentFrameIndex}
-                totalFrames={totalFrames}
-                pubkeyField={pubkeyField}
-                onAmountChange={(val) => {
-                  setAmount(val);
-                  setOfflineHint(null);
-                  setToken(null);
-                }}
-                onSend={() => handleSend()}
-                onCopy={handleCopy}
-                onFormatChange={(val) => {
-                  setFormatVersion(val);
-                  if (val === 'v3' && tokenV3) setToken(tokenV3);
-                  if (val === 'v4' && tokenV4) setToken(tokenV4);
-                }}
-                onScanText={handleSendScanText}
-                onScanError={(msg) => toast.error(msg)}
-                onCancelScanner={() => {
-                  setShowScanner(false);
-                  urDecoder.reset();
-                }}
-              />
+              !requestBusy && (
+                <EcashSendView
+                  page={page}
+                  mintUrl={mintUrl}
+                  amount={amount}
+                  parsedAmount={parsedAmount}
+                  isInsufficient={isInsufficient}
+                  isValid={isValid}
+                  sending={sending}
+                  requestBusy={requestBusy}
+                  showScanner={showScanner}
+                  token={token}
+                  tokenV3={tokenV3}
+                  tokenV4={tokenV4}
+                  formatVersion={formatVersion}
+                  isClaimed={isClaimed}
+                  copied={copied}
+                  currentFrame={currentFrame}
+                  isAnimated={isAnimated}
+                  currentFrameIndex={currentFrameIndex}
+                  totalFrames={totalFrames}
+                  pubkeyField={pubkeyField}
+                  onAmountChange={(val) => {
+                    setAmount(val);
+                    setOfflineHint(null);
+                    setToken(null);
+                  }}
+                  onSend={() => handleSend()}
+                  onCopy={handleCopy}
+                  onFormatChange={(val) => {
+                    setFormatVersion(val);
+                    if (val === 'v3' && tokenV3) setToken(tokenV3);
+                    if (val === 'v4' && tokenV4) setToken(tokenV4);
+                  }}
+                  onScanText={handleSendScanText}
+                  onScanError={(msg) => toast.error(msg)}
+                  onCancelScanner={() => {
+                    setShowScanner(false);
+                    urDecoder.reset();
+                  }}
+                />
+              )
             ) : (
               <EcashReceiveView
                 page={page}

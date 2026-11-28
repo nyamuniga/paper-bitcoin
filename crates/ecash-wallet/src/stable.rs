@@ -150,7 +150,9 @@ impl StableOperation {
             (self.stage, next),
             (Quoted, Cancelled)
                 | (Quoted, Converting)
+                | (Funding, Cancelled)
                 | (Funded, Converting)
+                | (Converting, Funded)
                 | (Converting, Settling)
                 | (Converting, Refunded)
                 | (Converting, Complete)
@@ -158,6 +160,7 @@ impl StableOperation {
                 | (Funded, ReturnQuoted)
                 | (ReturnQuoted, Funded)
                 | (ReturnQuoted, Returning)
+                | (Returning, Funded)
                 | (Returning, Complete)
         )
     }
@@ -377,11 +380,16 @@ mod tests {
     }
     #[test]
     fn irreversible_stages_cannot_be_cancelled_or_retried() {
-        for stage in [Funding, Funded, Converting, Settling] {
+        for stage in [Funded, Converting, Settling] {
             assert!(!op(stage).can_transition(Cancelled));
             assert!(!op(stage).can_transition(Quoted));
             assert!(op(stage).active());
         }
+        assert!(op(Funding).can_transition(Cancelled));
+        assert!(!op(Funding).can_transition(Quoted));
+        assert!(op(Funding).active());
+        assert!(op(Returning).can_transition(Funded));
+        assert!(op(Converting).can_transition(Funded));
         assert!(op(Quoted).can_transition(Cancelled));
         assert!(!op(Complete).active());
         assert!(!op(Cancelled).active());

@@ -122,6 +122,62 @@ pub async fn receive_ecash_validated(
     }
 
     let decoded = decode_receive_token(&token_string)?;
+    let incoming_secrets: std::collections::BTreeSet<&str> = decoded
+        .input_proofs
+        .iter()
+        .map(|p| p.secret.as_str())
+        .collect();
+
+    // Also detect idempotent re-claims when the same proofs arrive in a different encoding (e.g. cashuA vs cashuB).
+    if !incoming_secrets.is_empty() {
+        for tx in &w_state.transactions {
+            if tx.status == TransactionStatus::Success {
+                if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
+                    if data.token_string != token_string {
+                        if let Ok(prev) = decode_receive_token(&data.token_string) {
+                            let prev_secrets: std::collections::BTreeSet<&str> = prev
+                                .input_proofs
+                                .iter()
+                                .map(|p| p.secret.as_str())
+                                .collect();
+                            if prev_secrets == incoming_secrets {
+                                if let Some(id) = expected_invoice_id.as_deref() {
+                                    crate::payment_request::validate_invoice_receipt(
+                                        data.invoice_id.as_deref(),
+                                        id,
+                                    )?;
+                                }
+                                if let Some((mint, amount)) = invoice {
+                                    crate::payment_request::validate_invoice_payment(
+                                        &tx.mint_url,
+                                        tx.amount,
+                                        0,
+                                        mint,
+                                        amount,
+                                    )?;
+                                }
+                                return Ok(tx.amount);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Track whether a prior Pending claim attempt already existed for this exact invoice + token
+    // (indicating a retry after a crash mid-swap, where scoped NUT-13 restore is safe).
+    let had_prior_pending_invoice_attempt = expected_invoice_id.as_deref().is_some_and(|inv_id| {
+        w_state.transactions.iter().any(|tx| {
+            tx.status == TransactionStatus::Pending
+                && matches!(
+                    &tx.tx_type,
+                    TransactionType::ReceiveEcash(data)
+                        if data.invoice_id.as_deref() == Some(inv_id)
+                            && data.token_string == token_string
+                )
+        })
+    });
 
     // Fetch mint metadata at the same point, retaining strict invoice failures.
     let client = crate::client::MintClient::new(&decoded.mint_url);
@@ -181,7 +237,7 @@ pub async fn receive_ecash_validated(
                 || err_str.contains("already signed")
                 || err_str.contains("already issued");
 
-            if is_spent && invoice.is_none() {
+            if is_spent && (invoice.is_none() || had_prior_pending_invoice_attempt) {
                 // The input proofs were already swapped (likely by a previous attempt whose
                 // response was lost). Try to recover the output proofs via restore.
                 println!(
@@ -202,8 +258,11 @@ pub async fn receive_ecash_validated(
                 .await;
 
                 let total_restored = restore_result.unwrap_or(0);
+                let covers_invoice = invoice
+                    .map(|(_, req_amt)| total_restored >= req_amt)
+                    .unwrap_or(total_restored > 0);
                 if let Some(tx) = w_state.transactions.iter_mut().find(|t| t.id == tx_id) {
-                    if total_restored > 0 {
+                    if total_restored > 0 && covers_invoice {
                         tx.status = TransactionStatus::Success;
                         tx.amount = total_restored;
                         w_state.normalize_proofs_for_persistence();

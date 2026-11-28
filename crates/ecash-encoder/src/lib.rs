@@ -23,8 +23,8 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
     let public_bin = ecash_core::compact::encode_public_data(&note.public_data, note.amount_sats, note.block_height)?;
     let full_note_bin = ecash_core::compact::encode_full_note(note)?;
 
-    let pub_qr = qr_bin(&public_bin);
-    let priv_qr = qr_bin(&full_note_bin);
+    let pub_qr = qr_bin(&public_bin)?;
+    let priv_qr = qr_bin(&full_note_bin)?;
 
     let bg_b64 = base64::engine::general_purpose::STANDARD.encode(BLANK_NOTE_JPG);
     //legacy large notes
@@ -96,7 +96,7 @@ use std::io::Write;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
-fn qr_bin(data: &[u8]) -> String {
+fn qr_bin(data: &[u8]) -> Result<String, ecash_core::compact::EncodeError> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(data).expect("compression failed");
     let compressed_data = encoder.finish().expect("compression finish failed");
@@ -105,14 +105,17 @@ fn qr_bin(data: &[u8]) -> String {
     let final_payload = format!("ECASHZ:{}", b45);
 
     let code = QrCode::with_error_correction_level(final_payload.as_bytes(), qrcode::EcLevel::M)
-        .unwrap_or_else(|_| QrCode::with_error_correction_level(b"Payload too large.", qrcode::EcLevel::L).unwrap());
+        .or_else(|_| {
+            QrCode::with_error_correction_level(final_payload.as_bytes(), qrcode::EcLevel::L)
+        })
+        .map_err(|_| ecash_core::compact::EncodeError::PayloadTooLarge)?;
 
     let svg_str = code
         .render::<svg::Color<'_>>()
         .quiet_zone(true)
         .min_dimensions(144, 144)
         .build();
-    base64::engine::general_purpose::STANDARD.encode(svg_str.as_bytes())
+    Ok(base64::engine::general_purpose::STANDARD.encode(svg_str.as_bytes()))
 }
 
 fn fmt_amount(sats: u64) -> (String, String) {

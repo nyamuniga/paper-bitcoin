@@ -311,7 +311,16 @@ async function checkCashuReceipt(op: StableOperation, txId: string, nextStage: '
 }
 async function settle(op: StableOperation, payment: Payment): Promise<StableOperation> {
   if (payment.conversionDetails?.status === 'refunded') return advance(op, 'refunded', payment.id);
-  if (payment.status === 'failed' || ['failed', 'refundNeeded'].includes(payment.conversionDetails?.status ?? '')) throw new TransferFailedError('The conversion payment failed or needs recovery. Keep this transfer saved.');
+  if (payment.conversionDetails?.status === 'refundNeeded') {
+    throw new TransferFailedError('The conversion payment needs a refund. Tap Recover transfer to reclaim your funds.');
+  }
+  if (payment.status === 'failed' || payment.conversionDetails?.status === 'failed') {
+    if (op.direction === 'toUsd') {
+      // Conversion failed cleanly before spending Spark BTC; roll back to Funded so user can retry or return BTC.
+      return advance(op, 'funded', payment.id);
+    }
+    throw new TransferFailedError('The conversion payment failed or needs recovery. Keep this transfer saved.');
+  }
   if (payment.status !== 'completed' || payment.conversionDetails?.status === 'pending') return op;
   if (op.direction === 'toUsd') {
     if (payment.details?.type !== 'token' || !isUsdb(payment.details.metadata.identifier) || payment.amount < BigInt(op.output_amount)) throw new TransferPendingError('The Dollar conversion receipt is not confirmed yet.', op);
@@ -378,10 +387,38 @@ export async function checkStableConversion(id: string): Promise<StableOperation
   // In particular, a completed return must remain discoverable if Spark is offline.
   const saved = (await getStableOperations()).find(o => o.id === id);
   if (!saved) throw new Error('Conversion not found.');
-  if (saved.stage === 'returning') return checkCashuReceipt(saved, saved.return_quote_id);
   if (saved.stage === 'settling') return checkCashuReceipt(saved, saved.mint_quote_id);
-  if (saved.stage === 'funding') return checkCashuReceipt(saved, `stable-fund-${saved.id}`, 'funded');
   if (['complete', 'cancelled', 'refunded'].includes(saved.stage)) return saved;
+  if (saved.stage === 'funding') {
+    const status = await invoke<string>('check_transaction_status', { txId: `stable-fund-${saved.id}` });
+    if (status === 'Success') return advance(saved, 'funded');
+    if (status === 'Pending') return saved;
+    // Funding melt failed & proofs were refunded: verify Spark did not receive the funding invoice before cancelling.
+    return withSparkBalanceLock(async () => {
+      const sdk = await checkedSdk();
+      await sdk.syncWallet({});
+      const info = await sdk.getInfo({ ensureSynced: true });
+      if (info.balanceSats >= saved.funding_sats && saved.funding_sats > 0) {
+        return advance(saved, 'funded');
+      }
+      return advance(saved, 'cancelled');
+    });
+  }
+  if (saved.stage === 'returning') {
+    const status = await invoke<string>('check_transaction_status', { txId: saved.return_quote_id });
+    if (status === 'Success') return advance(saved, 'complete');
+    if (status === 'Pending') return saved;
+    // Return invoice expired unpaid: verify Spark did not complete a payment for this return before rolling back to Funded.
+    return withSparkBalanceLock(async () => {
+      const sdk = await checkedSdk();
+      await sdk.syncWallet({});
+      const info = await sdk.getInfo({ ensureSynced: true });
+      if (info.balanceSats > 0) {
+        return advance(saved, 'funded');
+      }
+      throw new TransferFailedError(`The return settlement returned ${status}. Keep this transfer saved and review its recovery options.`);
+    });
+  }
   return withSparkBalanceLock(async () => {
     let op = (await getStableOperations()).find(o => o.id === id);
     if (!op) throw new Error('Conversion not found.');
@@ -407,9 +444,9 @@ export async function checkStableConversion(id: string): Promise<StableOperation
       const status = await invoke<string>('check_transaction_status', {txId: op.mint_quote_id});
       if (status === 'Success') return advance(op, 'complete');
     }
-    const payments = (await sdk.listPayments({fromTimestamp: op.created_at - 5, limit: 1000})).payments;
-    const refunded = payments.filter(p => !op!.prior_payment_ids.includes(p.id) && p.conversionDetails?.status === 'refunded' && (p.details?.type === 'spark' || p.details?.type === 'token') && p.details.conversionInfo?.type === 'amm' && p.details.conversionInfo.purpose?.type === 'selfTransfer');
-    if (op.direction === 'toUsd' && refunded.length === 1) return advance(op, 'refunded', refunded[0].id);
+    const payments = (await sdk.listPayments({fromTimestamp: Math.max(0, op.created_at - 3600), limit: 1000})).payments;
+    const refunded = payments.filter(p => !op!.prior_payment_ids.includes(p.id) && p.conversionDetails?.status === 'refunded' && (p.details?.type === 'spark' || p.details?.type === 'token' || p.details?.type === 'lightning'));
+    if (refunded.length === 1) return advance(op, 'refunded', refunded[0].id);
     const candidates = payments.filter(p => {
       if (op!.prior_payment_ids.includes(p.id) || p.paymentType !== 'receive' || p.status !== 'completed') return false;
       const details = p.details;
@@ -444,10 +481,20 @@ export async function executeFundingReturn(id: string): Promise<StableOperation>
     if (!op || op.stage !== 'returnQuoted') throw new Error('Review the return quote first.');
     const sdk = await checkedSdk();
     const prep = decodeQuote<PrepareSendPaymentResponse>(op.return_quote_json);
+    const quoteStatus = await invoke<string>('check_transaction_status', { txId: op.return_quote_id }).catch(() => 'Pending');
+    if (quoteStatus === 'Failed') {
+      await advance(op, 'funded');
+      throw new Error('Return quote expired. Request a fresh return quote.');
+    }
     op = await advance(op, 'returning');
-    const result = await sdk.sendPayment({prepareResponse: prep, idempotencyKey: op.id});
-    op = await advance(op, 'returning', result.payment.id);
-    return checkCashuReceipt(op, op.return_quote_id);
+    try {
+      const result = await sdk.sendPayment({prepareResponse: prep, idempotencyKey: op.id});
+      op = await advance(op, 'returning', result.payment.id);
+      return await checkCashuReceipt(op, op.return_quote_id);
+    } catch (error) {
+      if (error instanceof TransferFailedError) throw error;
+      throw new TransferPendingError(transferErrorDetails(error), op);
+    }
   });
 }
 

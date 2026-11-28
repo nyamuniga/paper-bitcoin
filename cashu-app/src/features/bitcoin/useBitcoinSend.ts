@@ -239,6 +239,18 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
         if (isCurrent(token)) latest.current.onError(describe(error, 'Estimation failed'));
       } finally { release(token); }
     } else if (params.current?.destination === parsed.addressOrInvoice) {
+      const { minSendable, maxSendable } = params.current.value;
+      const amountMsat = amount * 1000;
+      const minSats = Math.ceil(minSendable / 1000);
+      const maxSats = Math.floor(maxSendable / 1000);
+      if (amountMsat < minSendable) {
+        latest.current.onError(`Minimum Lightning payment is ${minSats.toLocaleString()} sats`);
+        return;
+      }
+      if (amountMsat > maxSendable) {
+        latest.current.onError(`Maximum Lightning payment is ${maxSats.toLocaleString()} sats`);
+        return;
+      }
       await runPayment({ kind: 'lnurl', destination: parsed.addressOrInvoice, amountSats: amount, params: { ...params.current.value } });
     }
   }, [canStartOperation, acquire, isCurrent, release, runPayment, updateEntry]);

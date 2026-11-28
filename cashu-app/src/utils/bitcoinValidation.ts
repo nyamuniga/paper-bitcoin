@@ -93,8 +93,10 @@ export const parseBitcoinInput = (input: string): ParsedBitcoinInput => {
 
 export const getInvoiceAmountSats = (inv: string): number | null => {
   try {
-    const hrp = inv.toLowerCase().split('1')[0];
-    if (!hrp) return null;
+    const lower = inv.trim().toLowerCase().replace(/^lightning:/, '');
+    const sep = lower.lastIndexOf('1');
+    if (sep <= 0) return null;
+    const hrp = lower.slice(0, sep);
     const match = hrp.match(/^ln[a-z]+(\d+)([munp]?)$/);
     if (match) {
       let val = parseInt(match[1], 10);
@@ -106,7 +108,7 @@ export const getInvoiceAmountSats = (inv: string): number | null => {
       else val *= 100000000;
       return Math.floor(val);
     }
-  } catch (e) {
+  } catch {
     return null;
   }
   return null;

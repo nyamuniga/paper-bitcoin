@@ -152,3 +152,24 @@ test('a claimed quote can complete an older record even when its invoice is miss
   const f=fixture();f.active.invoice='';f.operations.checkMintStatus=async()=> 'Success';await f.run();
   assert.equal(f.active.status,'COMPLETED');assert.deepEqual(f.payments,[]);
 });
+
+test('an expired mint quote on a paid cash-in creates and persists a replacement quote before paying',async()=>{
+  const f=fixture();
+  f.active={...f.active,mintUrl:'https://mint.example'};
+  f.operations.checkMintStatus=async id=>{
+    f.checks.push(id);
+    if(id==='selected-quote')return 'Failed';
+    return 'Success';
+  };
+  f.operations.createReplacementMintQuote=async (mintUrl,sats)=>{
+    assert.equal(mintUrl,'https://mint.example');
+    assert.equal(sats,700);
+    return {quoteId:'fresh-quote',invoice:'fresh-invoice'};
+  };
+  await f.run();
+  assert.equal(f.active.status,'COMPLETED');
+  assert.equal(f.active.mintQuoteId,'fresh-quote');
+  assert.equal(f.active.invoice,'fresh-invoice');
+  assert.deepEqual(f.payments,['fresh-invoice']);
+  assert.deepEqual(f.checks,['selected-quote','fresh-quote']);
+});

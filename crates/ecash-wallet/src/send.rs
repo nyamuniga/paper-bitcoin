@@ -5,7 +5,6 @@ use crate::{
     proof_selection::{select_exact_proofs, split_for_pocket_change},
     send_error::{SendEcashError, SendEcashErrorCode},
     storage::{EncryptedFileStorage, WalletStorage},
-    swap::swap_proofs,
     WalletState,
 };
 use ecash_core::types::{
@@ -144,18 +143,22 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
         if let Ok(Ok(states)) =
             tokio::time::timeout(Duration::from_secs(3), client.check_state(&ys)).await
         {
-            let spent_secrets: std::collections::HashSet<String> = candidate_proofs
-                .iter()
-                .filter_map(|p| {
-                    let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
-                        p.secret.as_bytes(),
-                    ));
-                    match states.get(&y).map(|s| s.as_str()) {
-                        Some("SPENT") | Some("PENDING") => Some(p.secret.clone()),
-                        _ => None,
+            let mut spent_secrets = std::collections::HashSet::new();
+            let mut pending_secrets = std::collections::HashSet::new();
+            for p in candidate_proofs {
+                let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
+                    p.secret.as_bytes(),
+                ));
+                match states.get(&y).map(|s| s.as_str()) {
+                    Some("SPENT") => {
+                        spent_secrets.insert(p.secret.clone());
                     }
-                })
-                .collect();
+                    Some("PENDING") => {
+                        pending_secrets.insert(p.secret.clone());
+                    }
+                    _ => {}
+                }
+            }
 
             if !spent_secrets.is_empty() {
                 if let Some(mint_proofs) = w_state.proofs.get_mut(&mint_url) {
@@ -165,6 +168,10 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
                     SendEcashError::new(SendEcashErrorCode::OutcomeUnknown, error.to_string(), None)
                 })?;
                 proofs.retain(|p| !spent_secrets.contains(&p.secret));
+            }
+            if !spent_secrets.is_empty() || !pending_secrets.is_empty() {
+                // Exclude transiently PENDING proofs from selection without purging them from the wallet.
+                proofs.retain(|p| !pending_secrets.contains(&p.secret));
                 exact_match = select_exact_proofs(&proofs, amount);
             }
         }
@@ -231,13 +238,7 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
             ensure_approved_total(amount.saturating_add(swap_fee), cap)?;
         }
         // Record pending transaction before swap
-        let tx_id = format!(
-            "tx_send_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-        );
+        let tx_id = format!("tx_send_{}", uuid::Uuid::new_v4());
         pending_tx_id = Some(tx_id.clone());
 
         let pending_tx = PendingSend {
@@ -271,8 +272,9 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
             .collect();
         let change_denoms = split_for_pocket_change(change_amount, &remaining_proofs);
 
-        // perform_swap handles updating the wallet state with the change
-        let swap_result = swap_proofs(
+        // Leave the final encrypted save to this function so input removal, change proofs,
+        // and the encoded outgoing send token are committed in one single atomic save.
+        let swap_result = crate::swap::swap_proofs_uncommitted(
             w_state,
             path,
             passphrase,
@@ -330,13 +332,7 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
         tx.status = TransactionStatus::Success;
         tx.id.clone()
     } else {
-        let tx_id = format!(
-            "tx_send_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-        );
+        let tx_id = format!("tx_send_{}", uuid::Uuid::new_v4());
         let tx = Transaction {
             id: tx_id.clone(),
             tx_type: TransactionType::Send(SendTransactionData {

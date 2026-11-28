@@ -16,7 +16,18 @@ pub async fn issue_direct_note(
     passphrase: &str,
     allocations: &[(&str, u64)],
 ) -> Result<PhysicalNote> {
-    // 1. Check total balance
+    // 1. Pre-flight QR capacity & balance checks before mutating any wallet state
+    let estimated_proof_count: usize = allocations
+        .iter()
+        .map(|(_, amt)| ecash_core::types::split_into_powers_of_2(*amt).len())
+        .sum();
+    if estimated_proof_count > 12 {
+        return Err(anyhow!(
+            "This note would require {} proofs, which exceeds printable QR code capacity (max 12). Please choose a rounder amount or fewer mints.",
+            estimated_proof_count
+        ));
+    }
+
     for (mint_url, amt) in allocations {
         let balance: u64 = state.proofs.get(*mint_url).map(|v| v.iter().map(|p| p.amount).sum()).unwrap_or(0);
         if balance < *amt {
@@ -24,11 +35,8 @@ pub async fn issue_direct_note(
         }
     }
 
-    // 2. Generate random master seed for the new note
-    use rand::RngCore;
-    let mut seed_bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut seed_bytes);
-    let note_seed_hex = hex::encode(seed_bytes);
+    // 2. Deterministically derive note master seed from wallet seed so mnemonic recovery covers notes
+    let note_seed_hex = state.next_note_seed_hex()?;
     let mut note_deriv = TokenDerivation::from_hex(&note_seed_hex)?;
     let total_sats = allocations.iter().map(|a| a.1).sum();
 
@@ -62,14 +70,19 @@ pub async fn issue_direct_note(
 
     let mut entries = Vec::new();
     let mut public_entries = Vec::new();
+    let mut total_swap_fee: u64 = 0;
 
     // 3. For each mint allocation, perform a swap to get fresh tokens
     for (mint_url, amt) in allocations {
         let client = MintClient::new(*mint_url);
         let keyset = client.fetch_keyset().await.map_err(|e| {
-            if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) { tx.status = TransactionStatus::Failed; }
-            state.normalize_proofs_for_persistence();
-            state.save_encrypted(wallet_path, passphrase).ok();
+            if entries.is_empty() {
+                if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) { tx.status = TransactionStatus::Failed; }
+                state.normalize_proofs_for_persistence();
+                if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+                    return anyhow!("Failed to fetch keyset: {}. Also failed to save status: {save_err:#}", e);
+                }
+            }
             anyhow!("Failed to fetch keyset: {}", e)
         })?;
         
@@ -90,8 +103,16 @@ pub async fn issue_direct_note(
 
         let fee = crate::client::calculate_input_fee(&selected_for_swap, &all_keysets);
         if swap_total < *amt + fee {
+            if entries.is_empty() {
+                if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
+                    tx.status = TransactionStatus::Failed;
+                }
+                state.normalize_proofs_for_persistence();
+                let _ = state.save_encrypted(wallet_path, passphrase);
+            }
             return Err(anyhow!("Insufficient balance on {}. Need {} sats (including {} sats mint fee), have {} sats", mint_url, *amt + fee, fee, swap_total));
         }
+        total_swap_fee = total_swap_fee.saturating_add(fee);
 
         let change_amount = swap_total - amt - fee;
         let desired_denoms = ecash_core::types::split_into_powers_of_2(*amt);
@@ -213,6 +234,7 @@ pub async fn issue_direct_note(
         if let TransactionType::Issue(data) = &mut tx.tx_type {
             data.note = Some(note.clone());
         }
+        tx.fee = total_swap_fee;
         tx.status = TransactionStatus::Success;
     }
     state.normalize_proofs_for_persistence();
@@ -250,6 +272,31 @@ pub async fn redeem_direct_note(
         return Err(anyhow!("Empty token"));
     }
 
+    // 1b. Register all note mints AND persist a Pending Redeem transaction BEFORE swapping
+    // so crashes mid-swap are visible in History and recoverable via Clean Wallet / NUT-13 restore.
+    let mut expected_total: u64 = 0;
+    for entry in &token.token {
+        state.ensure_mint(&entry.mint);
+        expected_total = expected_total.saturating_add(entry.proofs.iter().map(|p| p.amount).sum::<u64>());
+    }
+    let tx_id = format!("tx_redeem_{}", uuid::Uuid::new_v4());
+    let pending_tx = Transaction {
+        id: tx_id.clone(),
+        tx_type: TransactionType::Redeem(ecash_core::types::RedeemTransactionData {
+            public_data: public_data.clone(),
+            master_seed_hex: master_seed_hex.to_string(),
+            external_invoice: "Direct Wallet Redeem".to_string(),
+        }),
+        amount: expected_total,
+        fee: 0,
+        status: TransactionStatus::Pending,
+        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+        mint_url: "Local Wallet".to_string(),
+    };
+    state.transactions.push(pending_tx);
+    state.normalize_proofs_for_persistence();
+    state.save_encrypted(wallet_path, passphrase)?;
+
     let mut total_amount = 0;
 
     // 2. For each mint in the token, perform swap to receive the proofs
@@ -260,6 +307,7 @@ pub async fn redeem_direct_note(
         if proofs.is_empty() { continue; }
         
         let mint_amt: u64 = proofs.iter().map(|p| p.amount).sum();
+        let pre_swap_idx = state.derivation_index;
 
         // Perform swap
         let desired_amounts = ecash_core::types::split_into_powers_of_2(mint_amt);
@@ -283,6 +331,24 @@ pub async fn redeem_direct_note(
             Err(e) => {
                 let err_msg = e.to_string();
                 if err_msg.to_lowercase().contains("already spent") {
+                    // If a previous crash occurred right after the mint signed our swap,
+                    // scoped NUT-13 restore recovers the proofs automatically.
+                    let start_idx = pre_swap_idx.saturating_sub(30);
+                    let end_idx = state.derivation_index + 10;
+                    if let Ok(restored) = crate::restore::restore_from_mints_range(
+                        state,
+                        wallet_path,
+                        passphrase,
+                        vec![mint_url.clone()],
+                        start_idx,
+                        end_idx,
+                        None,
+                    ).await {
+                        if restored > 0 {
+                            total_amount += restored;
+                            continue;
+                        }
+                    }
                     tracing::warn!("The tokens on {} are already spent. Skipping.", mint_url);
                     continue;
                 }
@@ -292,34 +358,25 @@ pub async fn redeem_direct_note(
 
         // Add to wallet
         state.proofs.entry(mint_url.clone()).or_default().extend(new_proofs);
-        if !state.mints.contains(mint_url) {
-            state.mints.push(mint_url.clone());
-        }
+        state.ensure_mint(mint_url);
         state.normalize_proofs_for_persistence();
         state.save_encrypted(wallet_path, passphrase)?;
     }
 
     if total_amount == 0 {
+        if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
+            tx.status = TransactionStatus::Failed;
+        }
+        state.normalize_proofs_for_persistence();
+        state.save_encrypted(wallet_path, passphrase)?;
         return Err(anyhow!("This note has already been redeemed. The tokens are already spent."));
     }
 
-    // 3. Record transaction
-    let tx_id = format!("tx_redeem_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
-    let tx = Transaction {
-        id: tx_id,
-        tx_type: TransactionType::Redeem(ecash_core::types::RedeemTransactionData {
-            public_data: public_data.clone(),
-            master_seed_hex: master_seed_hex.to_string(),
-            external_invoice: "Direct Wallet Redeem".to_string(),
-        }),
-        amount: total_amount,
-        fee: 0,
-        status: TransactionStatus::Success,
-        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
-        mint_url: "Local Wallet".to_string(),
-    };
-    
-    state.transactions.push(tx);
+    // 3. Finalize transaction
+    if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
+        tx.amount = total_amount;
+        tx.status = TransactionStatus::Success;
+    }
     state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, passphrase)?;
 

@@ -152,10 +152,10 @@ export const payLightningInvoice = async (invoice: string): Promise<BlinkPayment
             }
         }
 
-        if (paymentStatus === 'SUCCESS' || paymentStatus === 'PENDING' || paymentStatus === 'ALREADY_PAID' || !paymentStatus) {
-            return { success: true, message: `Payment is ${paymentStatus || 'ALREADY_PAID'}.` };
+        if (paymentStatus === 'SUCCESS' || paymentStatus === 'PENDING' || paymentStatus === 'ALREADY_PAID') {
+            return { success: true, message: `Payment is ${paymentStatus}.` };
         } else {
-            throw new Error(`Payment status returned: ${paymentStatus}`);
+            throw new Error(`Payment status returned: ${paymentStatus ?? 'MISSING'}`);
         }
 
     } catch (error: unknown) {

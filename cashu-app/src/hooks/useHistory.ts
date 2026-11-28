@@ -43,6 +43,8 @@ export const useHistory = () => {
     return mergeEcashRequests(rawTransactions, requests).map((tx) => {
       let status = tx.status;
       let momo_direction: string | undefined = undefined;
+      let momo_tx_id: string | undefined = undefined;
+      let momo_recovery_message: string | undefined = undefined;
 
       const isMint = 'Mint' in tx.tx_type;
       const isMelt = 'Melt' in tx.tx_type;
@@ -57,7 +59,7 @@ export const useHistory = () => {
 
       if (tx.status === 'Pending' || quoteId || isMelt || isReceiveLightning || isMint) {
         const momoTx = allMomoTxs.find((t) => {
-          if (t.id === tx.id) return true;
+          if (t.id === tx.id || tx.id === `momo-cashout-${t.id}`) return true;
           if (t.mintQuoteId && (t.mintQuoteId === tx.id || (quoteId && t.mintQuoteId === quoteId))) {
             return true;
           }
@@ -82,7 +84,25 @@ export const useHistory = () => {
 
         if (momoTx) {
           momo_direction = momoTx.direction;
-          if (
+          momo_tx_id = momoTx.id;
+          momo_recovery_message = momoTx.recoveryMessage;
+          if (momoTx.direction === 'SATS_TO_RWF') {
+            const payoutDone =
+              momoTx.status === 'COMPLETED' ||
+              momoTx.currentPhase === AppPhase.PAYOUT_COMPLETE ||
+              momoTx.currentPhase === AppPhase.READY_TO_CLAIM;
+            const payoutFailed =
+              momoTx.currentPhase === AppPhase.PAYMENT_FAILED ||
+              momoTx.currentPhase === AppPhase.PAYOUT_FAILED;
+            if (payoutDone) {
+              status = tx.status;
+            } else if (payoutFailed) {
+              status = 'Failed' as const;
+            } else {
+              // Never display green Success for a MoMo Cash Out while the RWF payout is not completed.
+              status = 'Pending' as const;
+            }
+          } else if (
             tx.status === 'Pending' &&
             (momoTx.currentPhase === AppPhase.PAYMENT_FAILED ||
               momoTx.currentPhase === AppPhase.PAYOUT_FAILED)
@@ -91,7 +111,7 @@ export const useHistory = () => {
           }
         }
       }
-      return { ...tx, status, momo_direction };
+      return { ...tx, status, momo_direction, momo_tx_id, momo_recovery_message };
     });
   }, [rawTransactions, requests, momoHistory, activeTransaction]);
 
@@ -137,9 +157,9 @@ export const useHistory = () => {
   const handleCheckIssue = async (txId: string, navigate: (to: string, options?: { state?: Record<string, unknown> }) => void) => {
     try {
       toast.loading('Checking issue status...', { id: txId });
-      const success = await invoke<boolean>('check_issue_status', { txId });
-      if (success) {
-        toast.success('Note issued successfully!', { id: txId });
+      const issued = await invoke<unknown>('check_issue_status', { txId });
+      if (issued) {
+        toast.success('Note issued successfully! You can now download its PDF from History.', { id: txId });
         navigate('/history');
       } else {
         toast.error('Issue is still pending.', { id: txId });

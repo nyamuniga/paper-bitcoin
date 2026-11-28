@@ -11,9 +11,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SPARK_TX_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_spark_unique_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SPARK_TX_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos}_{seq}")
+}
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_store::StoreExt;
 
@@ -354,6 +365,21 @@ pub async fn spark_quote_cashu_melt(
     })
 }
 
+fn remove_bridge_melt_by_id(transactions: &mut Vec<Transaction>, bridge_id: &str) -> u64 {
+    if let Some(pos) = transactions.iter().position(|t| t.id == bridge_id) {
+        let fee = transactions[pos].fee;
+        transactions.remove(pos);
+        fee
+    } else {
+        0
+    }
+}
+
+#[tauri::command]
+pub fn spark_clear_sending(spark_state: State<'_, SparkState>) {
+    spark_state.is_sending.store(false, Ordering::SeqCst);
+}
+
 #[tauri::command]
 pub async fn spark_melt_to_spark(
     bridging_invoice: String,
@@ -382,12 +408,17 @@ pub async fn spark_melt_to_spark(
         return Err(CommandError("Finish the stable balance conversion first.".into()));
     }
 
-    let (sats_paid, _preimage) = match ecash_wallet::pay_invoice(
+    let tx_id = next_spark_unique_id("tx_onchain");
+    let bridge_id = format!("spark-bridge-{}", tx_id);
+
+    let (sats_paid, _preimage) = match ecash_wallet::pay_invoice_capped(
         w_state,
         &path,
         &passphrase,
         &bridging_invoice,
         Some(normalized_mint.clone()),
+        None,
+        Some(bridge_id.clone()),
     )
     .await
     {
@@ -406,23 +437,7 @@ pub async fn spark_melt_to_spark(
         .unwrap_or_default()
         .as_secs();
 
-    let mut cashu_fee = 0;
-    if let Some(pos) = w_state
-        .transactions
-        .iter()
-        .position(|t| matches!(t.tx_type, TransactionType::Melt(_)))
-    {
-        cashu_fee = w_state.transactions[pos].fee;
-        w_state.transactions.remove(pos);
-    }
-
-    let tx_id = format!(
-        "tx_onchain_{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-    );
+    let cashu_fee = remove_bridge_melt_by_id(&mut w_state.transactions, &bridge_id);
 
     let pending_onchain_tx = Transaction {
         id: tx_id.clone(),
@@ -460,31 +475,29 @@ pub async fn spark_melt_to_spark(
 pub async fn spark_topup_for_send(
     topup_invoice: String,
     mint_url: String,
+    max_topup_sats: Option<u64>,
     state: State<'_, AppState>,
 ) -> CommandResult<MeltToSparkResponse> {
     let normalized_mint = ecash_wallet::state::normalize_mint_url(&mint_url);
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
 
-    let (sats_paid, _preimage) = ecash_wallet::pay_invoice(
+    let topup_cap = max_topup_sats.unwrap_or(5_000).max(200);
+    let topup_id = next_spark_unique_id("spark-topup");
+
+    let (sats_paid, _preimage) = ecash_wallet::pay_invoice_capped(
         w_state,
         &path,
         &passphrase,
         &topup_invoice,
         Some(normalized_mint),
+        Some(topup_cap),
+        Some(topup_id.clone()),
     )
     .await
     .map_err(|e| CommandError(format!("Failed to top up Spark fee buffer from Cashu: {}", e)))?;
 
-    let mut cashu_fee = 0;
-    if let Some(pos) = w_state
-        .transactions
-        .iter()
-        .position(|t| matches!(t.tx_type, TransactionType::Melt(_)))
-    {
-        cashu_fee = w_state.transactions[pos].fee;
-        w_state.transactions.remove(pos);
-    }
+    let cashu_fee = remove_bridge_melt_by_id(&mut w_state.transactions, &topup_id);
 
     w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
@@ -1056,5 +1069,44 @@ mod tests {
         let buffer = txs.iter().find(|t| t.id == "quote_buffer").expect("buffer quote inserted");
         assert_eq!(buffer.amount, 314);
         assert_eq!(buffer.fee, 362);
+    }
+
+    #[test]
+    fn remove_bridge_melt_preserves_unrelated_older_melts() {
+        let mut txs = vec![
+            Transaction {
+                id: "tx_older_lightning".to_string(),
+                tx_type: TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                    quote_id: "q_old".to_string(),
+                    proofs: vec![],
+                    change_outputs: vec![],
+                    change_blinding_sessions_hex: vec![],
+                }),
+                amount: 5_000,
+                fee: 10,
+                status: TransactionStatus::Success,
+                timestamp: 100,
+                mint_url: "https://mint.example".to_string(),
+            },
+            Transaction {
+                id: "spark-bridge-tx_onchain_1".to_string(),
+                tx_type: TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                    quote_id: "q_bridge".to_string(),
+                    proofs: vec![],
+                    change_outputs: vec![],
+                    change_blinding_sessions_hex: vec![],
+                }),
+                amount: 20_000,
+                fee: 42,
+                status: TransactionStatus::Success,
+                timestamp: 200,
+                mint_url: "https://mint.example".to_string(),
+            },
+        ];
+
+        let fee = remove_bridge_melt_by_id(&mut txs, "spark-bridge-tx_onchain_1");
+        assert_eq!(fee, 42);
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].id, "tx_older_lightning");
     }
 }

@@ -191,3 +191,24 @@ fn default_wallet_path_matches_wallet_state_default_path() {
         Some(".ecash")
     );
 }
+
+#[test]
+fn truncated_primary_wallet_recovers_from_encrypted_backup() {
+    let dir = TempDir::new("bitnotes-storage-backup");
+    let wallet_path = dir.path.join("wallet.json");
+
+    let first = synthetic_wallet(64);
+    save_encrypted_wallet(&first, &wallet_path, PASSWORD).unwrap();
+
+    let second = synthetic_wallet(128);
+    save_encrypted_wallet(&second, &wallet_path, PASSWORD).unwrap();
+
+    let bak_path = ecash_wallet::storage::backup_wallet_path(&wallet_path);
+    assert!(bak_path.exists());
+
+    // Simulate power loss leaving a 0-byte primary wallet file
+    std::fs::write(&wallet_path, "").unwrap();
+
+    let recovered = load_encrypted_wallet(&wallet_path, PASSWORD).unwrap();
+    assert_eq!(recovered.total_balance(), 64);
+}

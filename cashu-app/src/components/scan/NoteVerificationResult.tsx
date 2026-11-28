@@ -109,6 +109,11 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
               🔴 SPENT - WARNING: This note has already been redeemed!
             </div>
           )}
+          {verifyResult.spend_state === 'partially_spent' && (
+            <div className="flex items-center text-amber-400 font-bold mt-4 pt-4 border-t border-outline-variant/20 border-dashed">
+              🟠 PARTIALLY SPENT - Some mint tokens on this note were already redeemed!
+            </div>
+          )}
           {verifyResult.spend_state === 'unknown' && (
             <div className="flex items-center text-on-surface-variant font-bold mt-4 pt-4 border-t border-outline-variant/20 border-dashed">
               ⚠️ UNKNOWN SPEND STATE - Could not verify online.

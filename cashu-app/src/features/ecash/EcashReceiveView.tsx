@@ -1,5 +1,4 @@
 import React from 'react';
-import { Check } from 'lucide-react';
 import { LazyQrScanner as Scanner } from '../../components/shared/LazyQrScanner';
 import { ReceivedTokenPreview } from '../../components/home/ReceivedTokenPreview';
 import type { ReceivedTokenPreview as ReceivedTokenPreviewData } from '../../services/receivedTokenPreview';
@@ -31,7 +30,6 @@ export const EcashReceiveView: React.FC<EcashReceiveViewProps> = ({
   urProgress,
   urIsSuccess,
   receiveAction,
-  onDone,
   onTokenChange,
   onClearToken,
   onPasteToken,
@@ -40,23 +38,7 @@ export const EcashReceiveView: React.FC<EcashReceiveViewProps> = ({
   onCancelScanner,
 }) => {
   if (receivedAmount !== null) {
-    return (
-      <div className="flex flex-col items-center gap-5">
-        <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center">
-          <Check size={32} className="text-emerald-400" />
-        </div>
-        <div className="text-center">
-          <p className="text-label-caps font-label-caps text-on-surface-variant mb-1">RECEIVED</p>
-          <p className="text-[28px] font-display-lg text-emerald-400">₿{receivedAmount.toLocaleString()}</p>
-        </div>
-        <button
-          onClick={onDone}
-          className="w-full py-3.5 sm:py-4 rounded-2xl bg-primary/15 text-primary font-bold text-[15px] hover:bg-primary/25 transition-colors border border-primary/20 cursor-pointer"
-        >
-          Done
-        </button>
-      </div>
-    );
+    return null;
   }
 
   if (receivePreview && !showScanner) {

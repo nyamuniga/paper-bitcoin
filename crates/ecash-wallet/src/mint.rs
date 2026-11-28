@@ -48,6 +48,19 @@ pub async fn prepare_issue_multimint_note(
 
     let actual_allocations = futures::future::join_all(fee_futures).await;
 
+    // Pre-flight QR capacity check before requesting quotes or spending funds:
+    // Each proof adds ~212 high-entropy bytes (~318 Base45 chars); QR v40 EcLevel::L holds ~4,296 alphanumeric chars (~12 proofs max).
+    let estimated_proof_count: usize = actual_allocations
+        .iter()
+        .map(|(_, amt)| ecash_core::types::split_into_powers_of_2(*amt).len())
+        .sum();
+    if estimated_proof_count > 12 {
+        return Err(anyhow!(
+            "This note would require {} proofs, which exceeds printable QR code capacity (max 12). Please choose a rounder amount or fewer mints.",
+            estimated_proof_count
+        ));
+    }
+
     let mut quote_futures = Vec::new();
     let hub_mint_str = hub_mint.to_string();
 
@@ -80,7 +93,8 @@ pub async fn prepare_issue_multimint_note(
 
     let hub_keyset = hub_client.fetch_keyset().await?;
     
-    let (mut note_deriv, note_seed_hex) = TokenDerivation::generate();
+    let note_seed_hex = state.next_note_seed_hex()?;
+    let mut note_deriv = TokenDerivation::from_hex(&note_seed_hex)?;
 
     let mut hub_denoms = ecash_core::types::split_into_powers_of_2(actual_allocations[0].1);
     for (_, amt, _, _, fee) in &other_quotes {
@@ -162,10 +176,13 @@ pub async fn resume_issue_note(
     let hub_client = MintClient::new(&issue_data.hub_mint);
     
     let check_url = format!("{}/v1/mint/quote/bolt11/{}", hub_client.url, issue_data.quote_id);
+    let mut is_issued = false;
     let is_paid = match hub_client.http.get(&check_url).send().await {
         Ok(resp) => {
             if let Ok(check) = resp.json::<serde_json::Value>().await {
-                check.get("state").and_then(|s| s.as_str()) == Some("PAID")
+                let state_str = check.get("state").and_then(|s| s.as_str()).unwrap_or("").to_uppercase();
+                is_issued = state_str == "ISSUED";
+                state_str == "PAID" || is_issued || check.get("paid").and_then(|p| p.as_bool()) == Some(true)
             } else { false }
         },
         Err(_) => false,
@@ -182,7 +199,26 @@ pub async fn resume_issue_note(
     );
     let sigs = match hub_client.mint_tokens(&issue_data.quote_id, issue_data.hub_outputs.clone()).await {
         Ok(s) => s,
-        Err(e) => return Err(anyhow!("Mint error on Hub, but your payment is safe. Go to History to retry minting. Error: {}", e)),
+        Err(e) => {
+            let err_lower = e.to_string().to_lowercase();
+            let already_minted = is_issued
+                || err_lower.contains("already signed")
+                || err_lower.contains("already issued")
+                || err_lower.contains("already minted")
+                || err_lower.contains("outputs already");
+            if already_minted {
+                let (_restored_out, restored_sigs) = hub_client
+                    .restore_tokens(issue_data.hub_outputs.clone())
+                    .await
+                    .map_err(|re| anyhow!("Hub quote already issued, but NUT-09 restore failed: {}", re))?;
+                if restored_sigs.is_empty() {
+                    return Err(anyhow!("Hub quote already issued, and restore returned no signatures."));
+                }
+                restored_sigs
+            } else {
+                return Err(anyhow!("Mint error on Hub, but your payment is safe. Go to History to retry minting. Error: {}", e));
+            }
+        }
     };
 
     let mut hub_all_proofs = Vec::new();
@@ -245,12 +281,14 @@ pub async fn resume_issue_note(
         let melt_proofs = hub_all_proofs[proofs_idx..proofs_idx + subset_len].to_vec();
         proofs_idx += subset_len;
 
-        let tx_id_melt = format!("tx_melt_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+        let tx_id_melt = format!("tx_melt_{}", uuid::Uuid::new_v4());
         let pending_melt_tx = Transaction {
             id: tx_id_melt.clone(),
             tx_type: TransactionType::Melt(MeltTransactionData {
                 quote_id: inv.clone(),
                 proofs: melt_proofs.clone(),
+                change_outputs: Vec::new(),
+                change_blinding_sessions_hex: Vec::new(),
             }),
             amount: *amt,
             fee: *fee,
@@ -336,34 +374,41 @@ pub async fn resume_issue_note(
     state.save_encrypted(wallet_path, passphrase)?;
 
     let child_results = futures::future::join_all(child_futures).await;
+    let mut first_child_error: Option<anyhow::Error> = None;
     for res in child_results {
         match res {
             Ok((tx_id_melt, mint, keys, b_proofs)) => {
                 if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id_melt) {
-                        tx.status = TransactionStatus::Success;
-                    }
-                    state.cache_mint_keys(&mint, keys);
-                    state.proofs.entry(mint.clone()).or_default().extend(b_proofs.clone());
-                    entries.push(TokenEntry { mint, proofs: b_proofs });
+                    tx.status = TransactionStatus::Success;
+                }
+                state.cache_mint_keys(&mint, keys);
+                state.proofs.entry(mint.clone()).or_default().extend(b_proofs.clone());
+                entries.push(TokenEntry { mint, proofs: b_proofs });
             }
             Err((_tx_id_melt, e)) => {
-                return Err(anyhow!("Concurrent issuance failed: {}", e));
+                if first_child_error.is_none() {
+                    first_child_error = Some(e);
+                }
             }
         }
     }
-
-    for entry in &entries {
-        if let Some(state_proofs) = state.proofs.get_mut(&entry.mint) {
-            state_proofs.retain(|p| !entry.proofs.iter().any(|ep| ep.id == p.id && ep.secret == p.secret));
+    if let Some(err) = first_child_error {
+        // Persist all succeeded child proofs before surfacing the sibling failure.
+        state.normalize_proofs_for_persistence();
+        if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+            return Err(anyhow!(
+                "Concurrent issuance failed: {}. Also failed to save succeeded child proofs: {save_err:#}",
+                err
+            ));
         }
+        return Err(anyhow!("Concurrent issuance failed: {}", err));
     }
-    state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase)?;
 
+    // Fetch block height BEFORE removing note proofs from state.proofs so a crash during
+    // external block-height lookup cannot leave proofs deleted with data.note == None.
     let public_entries: Vec<_> = entries.iter().map(|e| e.to_public()).collect();
     let validation_hash = compute_validation_hash(&public_entries);
     let serial = serial_from_hash(&validation_hash);
-
     let block_height = crate::get_block_height().await;
 
     let note = PhysicalNote {
@@ -381,6 +426,12 @@ pub async fn resume_issue_note(
         private_data: PrivateNoteData { master_seed_hex: issue_data.master_seed_hex.clone() },
     };
 
+    // Single atomic save: remove note proofs from spendable balance AND persist data.note + Success.
+    for entry in &entries {
+        if let Some(state_proofs) = state.proofs.get_mut(&entry.mint) {
+            state_proofs.retain(|p| !entry.proofs.iter().any(|ep| ep.id == p.id && ep.secret == p.secret));
+        }
+    }
     if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
         tx.status = TransactionStatus::Success;
         if let TransactionType::Issue(data) = &mut tx.tx_type {

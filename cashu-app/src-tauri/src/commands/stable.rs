@@ -303,8 +303,34 @@ pub async fn stable_advance(
             "Conversion payment has not been confirmed.".into(),
         ));
     }
+    if op.stage == StableStage::Funding
+        && next_stage == StableStage::Cancelled
+        && !wallet.transactions.iter().any(|t| {
+            t.id == format!("stable-fund-{}", id) && t.status == TransactionStatus::Failed
+        })
+    {
+        return Err(CommandError(
+            "Funding cannot be cancelled while the funding payment is still pending or succeeded."
+                .into(),
+        ));
+    }
+    if op.stage == StableStage::Returning
+        && next_stage == StableStage::Funded
+        && !wallet
+            .transactions
+            .iter()
+            .any(|t| t.id == op.return_quote_id && t.status == TransactionStatus::Failed)
+    {
+        return Err(CommandError(
+            "Return cannot be reset until the return invoice is confirmed expired/unpaid.".into(),
+        ));
+    }
     let previous = wallet.stable_operations[pos].clone();
-    if previous.stage == StableStage::ReturnQuoted && next_stage == StableStage::Funded {
+    if matches!(
+        previous.stage,
+        StableStage::ReturnQuoted | StableStage::Returning
+    ) && next_stage == StableStage::Funded
+    {
         wallet.stable_operations[pos].return_quote_id.clear();
         wallet.stable_operations[pos].return_quote_json.clear();
         wallet.stable_operations[pos].return_amount = 0;

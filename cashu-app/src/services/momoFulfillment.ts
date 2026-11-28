@@ -5,6 +5,7 @@ import { MOMO_RECOVERY_MESSAGE } from './momoRecovery';
 export interface MomoFulfillmentOperations {
   payInvoice(invoice: string): Promise<{ success: boolean; message?: string }>;
   checkMintStatus(quoteId: string): Promise<string>;
+  createReplacementMintQuote?: (mintUrl: string, satsAmount: number) => Promise<{ quoteId: string; invoice: string }>;
   wait(milliseconds: number): Promise<void>;
   now(): number;
 }
@@ -22,25 +23,39 @@ export const fulfillMomoTransaction = async ({ transactionId, transactions, oper
     || transaction.status !== 'PENDING' || fulfillmentChecks.has(transactionId)) return;
   fulfillmentChecks.add(transactionId);
   let phase = AppPhase.PAYING_INVOICE;
+  let activeInvoice = transaction.invoice;
+  let activeMintQuoteId = transaction.mintQuoteId;
   const target = () => {
     const saved = transactions.findById(transactionId);
     return saved?.id === transactionId && saved.direction === 'RWF_TO_SATS' && saved.status === 'PENDING'
-      && saved.invoice === transaction.invoice && saved.mintQuoteId === transaction.mintQuoteId ? saved : undefined;
+      && saved.invoice === activeInvoice && saved.mintQuoteId === activeMintQuoteId ? saved : undefined;
   };
   const current = () => target()?.currentPhase === phase;
 
   try {
     transactions.updateById(transactionId, { currentPhase: phase });
     if (!current()) return;
-    const { invoice, mintQuoteId } = transaction;
-    if (!mintQuoteId) throw new Error('The saved mint quote is missing. Contact support before retrying.');
+    if (!activeMintQuoteId) throw new Error('The saved mint quote is missing. Contact support before retrying.');
 
     // Recovery checks the exact quote before asking the gateway to pay again.
-    const existing = await operations.checkMintStatus(mintQuoteId);
+    let existing = await operations.checkMintStatus(activeMintQuoteId);
     if (!current()) return;
+    if (existing === 'Failed' && operations.createReplacementMintQuote && transaction.mintUrl && transaction.satsAmount > 0) {
+      // Original Cashu mint quote expired before the gateway paid it; mint a fresh quote once.
+      const replacement = await operations.createReplacementMintQuote(transaction.mintUrl, transaction.satsAmount);
+      if (!current()) return;
+      activeMintQuoteId = replacement.quoteId;
+      activeInvoice = replacement.invoice;
+      transactions.updateById(transactionId, {
+        mintQuoteId: replacement.quoteId,
+        invoice: replacement.invoice,
+      });
+      if (!current()) return;
+      existing = 'Pending';
+    }
     if (existing !== 'Success') {
-      if (!invoice) throw new Error('The saved invoice is missing. Contact support before retrying.');
-      const { success, message } = await operations.payInvoice(invoice);
+      if (!activeInvoice) throw new Error('The saved invoice is missing. Contact support before retrying.');
+      const { success, message } = await operations.payInvoice(activeInvoice);
       if (!current()) return;
       if (!success) throw new Error(message || 'Gateway failed to pay the Lightning invoice.');
     }
@@ -55,7 +70,7 @@ export const fulfillMomoTransaction = async ({ transactionId, transactions, oper
       try {
         await operations.wait(2000);
         if (!current()) return;
-        const status = await operations.checkMintStatus(mintQuoteId);
+        const status = await operations.checkMintStatus(activeMintQuoteId);
         if (!current()) return;
         if (status === 'Success') {
           mintSuccess = true;

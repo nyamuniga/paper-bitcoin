@@ -3,7 +3,7 @@ import type { BitcoinReceiveMode } from './BitcoinReceive';
 
 interface LightningResult { quoteId: string; receiveInvoice: string }
 interface OnchainResult { boardingAddress: string; amountSats?: number; estimatedFeeSats?: number; quoteId?: string }
-interface ReceiveTransaction { id: string; status: string; amount?: number }
+interface ReceiveTransaction { id: string; status: string; amount?: number; tx_type?: unknown }
 
 export interface BitcoinReceiveOptions {
   active: boolean;
@@ -166,7 +166,16 @@ export function useBitcoinReceive(options: BitcoinReceiveOptions) {
   }, [clearCopy, isCurrent]);
 
   const visibleOutput = output && isCurrent(output) ? output : null;
-  const transaction = visibleOutput?.quoteId ? options.transactions.find(tx => tx.id === visibleOutput.quoteId) : undefined;
+  const transaction = visibleOutput
+    ? options.transactions.find(tx => {
+        if (visibleOutput.quoteId && tx.id === visibleOutput.quoteId) return true;
+        if (visibleOutput.address && typeof tx.tx_type === 'object' && tx.tx_type !== null && 'ReceiveOnchain' in tx.tx_type) {
+          const onchain = (tx.tx_type as { ReceiveOnchain?: { address?: string } }).ReceiveOnchain;
+          if (onchain?.address === visibleOutput.address && tx.status === 'Success') return true;
+        }
+        return false;
+      })
+    : undefined;
   const success = transaction?.status === 'Success';
   useEffect(() => {
     if (visibleOutput && success && notified.current !== visibleOutput && isCurrent(visibleOutput)) {

@@ -7,7 +7,7 @@
   {
     "stage": "funding",
     "active": true,
-    "next": []
+    "next": ["cancelled"]
   },
   {
     "stage": "funded",
@@ -17,7 +17,7 @@
   {
     "stage": "converting",
     "active": true,
-    "next": ["settling", "refunded", "complete"]
+    "next": ["funded", "settling", "refunded", "complete"]
   },
   {
     "stage": "settling",
@@ -32,7 +32,7 @@
   {
     "stage": "returning",
     "active": true,
-    "next": ["complete"]
+    "next": ["funded", "complete"]
   },
   {
     "stage": "complete",

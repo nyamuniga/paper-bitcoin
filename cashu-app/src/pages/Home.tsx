@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Zap } from 'lucide-react';
 import { isHorizontalSwipe } from '../utils/balanceCardGesture';
 import { WalletBalanceCard } from '../components/home/WalletBalanceCard';
 import { LightningAddressCard } from '../components/home/LightningAddressCard';
@@ -11,7 +11,6 @@ import { useWalletStore } from '../store/wallet';
 import { useNwcStore } from '../store/nwcStore';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'react-hot-toast';
-import { Zap } from 'lucide-react';
 
 export const Home = () => {
   const { balance, mintBalances, isLoading } = useHome();

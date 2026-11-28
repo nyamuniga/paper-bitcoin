@@ -41,6 +41,7 @@ const VERSION: u8 = 0x03;
 pub enum EncodeError {
     InvalidHex,
     InvalidLength,
+    PayloadTooLarge,
 }
 
 impl std::fmt::Display for EncodeError {
@@ -48,6 +49,10 @@ impl std::fmt::Display for EncodeError {
         match self {
             EncodeError::InvalidHex => write!(f, "invalid hex string"),
             EncodeError::InvalidLength => write!(f, "hex string has invalid length"),
+            EncodeError::PayloadTooLarge => write!(
+                f,
+                "note payload exceeds maximum QR code capacity; use fewer mints or a rounder amount"
+            ),
         }
     }
 }

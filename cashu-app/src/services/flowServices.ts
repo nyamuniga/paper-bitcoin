@@ -5,6 +5,7 @@ import {
 } from "./momoService";
 import {
   createLightningInvoice,
+  checkInvoiceStatus,
 } from "./lightningService";
 import {
   AppPhase,
@@ -62,10 +63,48 @@ export const checkMomoRecovery = async (id?: string) => {
     } else if (result.status === 'FAILED' && tx.direction === 'RWF_TO_SATS') {
       store.updateTransactionById(tx.id, {status:'FAILED', currentPhase:AppPhase.PAYMENT_FAILED, recoveryMessage:result.message});
     } else {
-      store.updateTransactionById(tx.id, {currentPhase:AppPhase.RECOVERY_REQUIRED,
-        recoveryMessage:tx.direction === 'SATS_TO_RWF' && result.status === 'FAILED'
-          ? 'The Mobile Money payout failed. Your Bitcoin may already have funded this cashout. Contact support with this transaction ID to resolve it; do not pay again.'
-          : result.message || MOMO_RECOVERY_MESSAGE});
+      let confirmedInvoicePaid = Boolean(current.invoicePaid);
+      if (tx.direction === 'SATS_TO_RWF' && !confirmedInvoicePaid && current.momoSubmission === 'not_started') {
+        let meltStatus = await invoke<string>('check_transaction_status', { txId: `momo-cashout-${tx.id}` }).catch(() => null);
+        // Fallback for transfers whose Melt record used a legacy tx_... ID instead of momo-cashout-{id}
+        if (!meltStatus) {
+          const rawTxs = await invoke<Array<{ id: string; status: string; amount: number; timestamp: number; tx_type: Record<string, unknown> }>>('get_transactions').catch(() => []);
+          const matchedMelt = rawTxs.find((t) => {
+            if (!('Melt' in t.tx_type)) return false;
+            const timeDiff = Math.abs((tx.timestamp || Date.now()) - t.timestamp * 1000);
+            return timeDiff < 120000 && Math.abs(tx.satsAmount - t.amount) <= t.amount * 0.05 + 100;
+          });
+          if (matchedMelt) {
+            meltStatus = matchedMelt.status === 'Pending'
+              ? await invoke<string>('check_transaction_status', { txId: matchedMelt.id }).catch(() => matchedMelt.status)
+              : matchedMelt.status;
+          }
+        }
+        const blinkStatus = tx.invoice ? await checkInvoiceStatus(tx.invoice).catch(() => ({ isPaid: false })) : { isPaid: false };
+        if (meltStatus === 'Success' || blinkStatus.isPaid) {
+          confirmedInvoicePaid = true;
+        } else if (meltStatus === 'Failed' && !blinkStatus.isPaid) {
+          store.updateTransactionById(tx.id, {
+            status: 'FAILED',
+            currentPhase: AppPhase.PAYMENT_FAILED,
+            recoveryMessage: 'The Bitcoin funding payment failed and was refunded. You can safely start a new cashout.',
+          });
+          return;
+        }
+      }
+      const canRetryUnstartedPayout =
+        tx.direction === 'SATS_TO_RWF' &&
+        confirmedInvoicePaid &&
+        (current.momoSubmission === 'not_started' || current.momoSubmission === 'rejected');
+      store.updateTransactionById(tx.id, {
+        invoicePaid: confirmedInvoicePaid || current.invoicePaid,
+        currentPhase: AppPhase.RECOVERY_REQUIRED,
+        recoveryMessage: canRetryUnstartedPayout
+          ? `Your ₿${tx.satsAmount.toLocaleString()} was sent, but the Mobile Money payout wasn't sent yet. Tap below to send your ${tx.rwfAmount.toLocaleString()} RWF without paying again.`
+          : tx.direction === 'SATS_TO_RWF' && result.status === 'FAILED'
+          ? 'The Mobile Money payout failed after Bitcoin funding was sent. Contact support with your reference ID; do not pay again.'
+          : result.message || MOMO_RECOVERY_MESSAGE,
+      });
     }
   } finally {
     recoveryChecks.delete(tx.id);
@@ -417,27 +456,56 @@ export const executeSendPayment = async () => {
 
     if (!currentTx.invoicePaid) {
       try {
+        const recoveryId = `momo-cashout-${currentTx.id}`;
         if (currentTx.mintUrl) {
-          await withDeadline(() => invoke<void>('pay_invoice', { invoice: currentTx!.invoice!, mintUrl: currentTx!.mintUrl }));
+          await withDeadline(() =>
+            invoke<void>('pay_invoice', {
+              invoice: currentTx!.invoice!,
+              mintUrl: currentTx!.mintUrl,
+              recoveryId,
+            }),
+          );
         } else {
-          await withDeadline(() => invoke<void>('pay_invoice', { invoice: currentTx!.invoice! }));
+          await withDeadline(() =>
+            invoke<void>('pay_invoice', {
+              invoice: currentTx!.invoice!,
+              recoveryId,
+            }),
+          );
         }
-        store.updateTransaction({ invoicePaid: true });
       } catch (e: unknown) {
         throw new Error(`Failed to pay invoice from wallet: ${e}`);
       }
-
-      await new Promise(resolve => setTimeout(resolve, 3000));
     }
 
     store.updateTransaction({
-      currentPhase: AppPhase.INITIATING_PAYOUT
+      invoicePaid: true,
+      currentPhase: AppPhase.INITIATING_PAYOUT,
     });
 
   } catch (err: unknown) {
     console.error("Payment error:", err);
-    store.setError((err instanceof Error ? err.message : String(err)) || "Failed to pay invoice. Please try again.");
-    store.updateTransaction({ currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage:'We could not confirm whether the Bitcoin funding payment completed. Check status before trying again. Do not pay the invoice again.' });
+    const errMsg = (err instanceof Error ? err.message : String(err)) || "Failed to pay invoice. Please try again.";
+    const errLower = errMsg.toLowerCase();
+    const failedBeforeMelt =
+      errLower.includes('insufficient balance') ||
+      errLower.includes('no proofs') ||
+      errLower.includes('already spent') ||
+      errLower.includes('not verified');
+    store.setError(errMsg);
+    if (failedBeforeMelt) {
+      store.updateTransaction({
+        status: 'FAILED',
+        currentPhase: AppPhase.PAYMENT_FAILED,
+        recoveryMessage: errMsg,
+      });
+      void useWalletStore.getState().refreshWallet();
+    } else {
+      store.updateTransaction({
+        currentPhase: AppPhase.RECOVERY_REQUIRED,
+        recoveryMessage: 'We could not confirm whether the Bitcoin funding payment completed. Check status before trying again. Do not pay the invoice again.',
+      });
+    }
   }
 };
 

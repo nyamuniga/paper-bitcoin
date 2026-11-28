@@ -20,7 +20,7 @@ registerHooks({resolve(specifier, context, next) {
       export const initiateMomoPayout=(...a)=>globalThis.__momo.payout(...a);
       export const checkMomoPaymentStatus=(...a)=>globalThis.__momo.status(...a);
       export const checkMomoPayoutStatus=()=>globalThis.__momo.status();`);
-    if (specifier === './lightningService') return stub(`export const payLightningInvoice=()=>{globalThis.__momo.lightning++; return {success:true}}; export const createLightningInvoice=(...a)=>globalThis.__momo.createInvoice(...a);`);
+    if (specifier === './lightningService') return stub(`export const payLightningInvoice=()=>{globalThis.__momo.lightning++; return {success:true}}; export const createLightningInvoice=(...a)=>globalThis.__momo.createInvoice(...a); export const checkInvoiceStatus=(...a)=>globalThis.__momo.checkInvoiceStatus ? globalThis.__momo.checkInvoiceStatus(...a) : Promise.resolve({isPaid:false});`);
     if (specifier === '../store/transactionStore') return stub('export const useTransactionStore={getState:()=>globalThis.__momo.store};');
     if (specifier === '../store/wallet') return stub('export const useWalletStore={getState:()=>({refreshWallet:async()=>{}})};');
     if (specifier === '../store/addressBookStore') return stub('export const useAddressBookStore={getState:()=>({recordSuccessfulUse:()=>{}})};');
@@ -191,6 +191,17 @@ test('recovery status checks never re-fund or re-submit an uncertain cashout',as
   await flow.checkMomoRecovery();
   assert.equal(f.store.activeTransaction.currentPhase,AppPhase.RECOVERY_REQUIRED);
   assert.equal(f.posts,0);assert.equal(f.lightning,0);assert.deepEqual(f.invocations,[]);
+});
+test('recovery confirms funding for an interrupted unsubmitted cashout so payout can be retried',async()=>{
+  const f=fixture({...base,invoicePaid:false,momoSubmission:'not_started'});
+  f.invoke=async (cmd,args)=>{f.invocations.push(cmd);f.callArgs.push(args);return cmd==='check_transaction_status'?'Success':undefined;};
+  await flow.checkMomoRecovery();
+  assert.equal(f.store.activeTransaction.currentPhase,AppPhase.RECOVERY_REQUIRED);
+  assert.equal(f.store.activeTransaction.invoicePaid,true);
+  assert.equal(f.store.activeTransaction.momoSubmission,'not_started');
+  assert.match(f.store.activeTransaction.recoveryMessage,/without paying again/);
+  assert.equal(f.posts,0);
+  assert.deepEqual(f.invocations,['check_transaction_status']);
 });
 test('provider success completes a saved cashout without sending again',async()=>{
   const f=fixture({...base});f.status=async()=>({status:'SUCCESSFUL'});

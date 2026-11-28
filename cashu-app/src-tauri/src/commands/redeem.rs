@@ -71,3 +71,42 @@ pub async fn redeem_note_direct(
 
     Ok(true)
 }
+
+#[tauri::command]
+pub async fn reclaim_issued_note(tx_id: String, state: State<'_, AppState>) -> CommandResult<u64> {
+    let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
+    let w_state = wallet_guard.as_mut().unwrap();
+
+    let note = w_state
+        .transactions
+        .iter()
+        .find(|t| t.id == tx_id)
+        .and_then(|t| match &t.tx_type {
+            ecash_core::types::TransactionType::Issue(data) => data.note.clone(),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            crate::error::CommandError("Issued note not found or not yet finalized.".to_string())
+        })?;
+
+    let reclaimed = ecash_wallet::direct::redeem_direct_note(
+        w_state,
+        &path,
+        &passphrase,
+        &note.public_data,
+        &note.private_data.master_seed_hex,
+    )
+    .await
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.to_lowercase().contains("already spent")
+            || msg.to_lowercase().contains("already redeemed")
+        {
+            crate::error::CommandError("This note has already been claimed or spent.".to_string())
+        } else {
+            crate::error::CommandError(format!("Failed to reclaim note: {}", e))
+        }
+    })?;
+
+    Ok(reclaimed)
+}

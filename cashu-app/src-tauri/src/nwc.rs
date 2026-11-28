@@ -14,8 +14,85 @@ use crate::commands::auth::AppState;
 use ecash_wallet::WalletState;
 
 use lightning_invoice::Bolt11Invoice as Invoice;
+use std::collections::{HashSet, VecDeque};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::State;
+
+static NWC_LISTENER_GEN: AtomicU64 = AtomicU64::new(0);
+const MAX_PROCESSED_NWC_EVENTS: usize = 500;
+
+#[derive(Default)]
+struct ProcessedEventLog {
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+impl ProcessedEventLog {
+    fn from_vec(ids: Vec<String>) -> Self {
+        let mut log = Self::default();
+        for id in ids {
+            log.insert(id);
+        }
+        log
+    }
+
+    fn insert(&mut self, id: String) -> bool {
+        if !self.set.insert(id.clone()) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.order.len() > MAX_PROCESSED_NWC_EVENTS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        true
+    }
+
+    fn to_vec(&self) -> Vec<String> {
+        self.order.iter().cloned().collect()
+    }
+}
+
+fn load_processed_nwc_events(app: &AppHandle) -> ProcessedEventLog {
+    let ids = app
+        .store("settings.bin")
+        .ok()
+        .and_then(|store| store.get("nwc_processed_event_ids"))
+        .and_then(|val| serde_json::from_value::<Vec<String>>(val).ok())
+        .unwrap_or_default();
+    ProcessedEventLog::from_vec(ids)
+}
+
+fn save_processed_nwc_events(app: &AppHandle, log: &ProcessedEventLog) {
+    if let Ok(store) = app.store("settings.bin") {
+        store.set("nwc_processed_event_ids", serde_json::json!(log.to_vec()));
+        let _ = store.save();
+    }
+}
+
+fn load_pending_nwc_requests(app: &AppHandle) -> Vec<PendingNwcRequest> {
+    app.store("settings.bin")
+        .ok()
+        .and_then(|store| store.get("nwc_pending_requests"))
+        .and_then(|val| serde_json::from_value::<Vec<PendingNwcRequest>>(val).ok())
+        .unwrap_or_default()
+}
+
+fn save_pending_nwc_requests(app: &AppHandle, queue: &[PendingNwcRequest]) {
+    if let Ok(store) = app.store("settings.bin") {
+        store.set("nwc_pending_requests", serde_json::json!(queue));
+        let _ = store.save();
+    }
+}
+
+fn nwc_settled_at(tx: &ecash_core::types::Transaction) -> Option<u64> {
+    match tx.status {
+        ecash_core::types::TransactionStatus::Success => Some(tx.timestamp),
+        _ => None,
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct PendingNwcRequest {
@@ -156,6 +233,7 @@ pub fn disable_nwc(app: tauri::AppHandle) -> Result<bool, String> {
         .store(false, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut queue) = state.pending_nwc_requests.lock() {
         queue.clear();
+        save_pending_nwc_requests(&app, &queue);
     }
     if let Ok(settings) = app.store("settings.bin") {
         settings.set("nwc_enabled", serde_json::json!(false));
@@ -170,6 +248,7 @@ pub fn reset_nwc_keys(app: tauri::AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     if let Ok(mut queue) = state.pending_nwc_requests.lock() {
         queue.clear();
+        save_pending_nwc_requests(&app, &queue);
     }
     
     // Generate new provider keys
@@ -181,8 +260,17 @@ pub fn reset_nwc_keys(app: tauri::AppHandle) -> Result<String, String> {
     let new_client_secret = SecretKey::generate();
     let new_client_hex = new_client_secret.to_secret_hex();
     store.set("nwc_client_secret", serde_json::json!(new_client_hex));
+    store.set("nwc_processed_event_ids", serde_json::json!(Vec::<String>::new()));
     
     store.save().map_err(|e| e.to_string())?;
+
+    // Respawn NWC listener on the newly rotated keypair so the old listener retires immediately.
+    let respawn_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = spawn_nwc_listener(respawn_handle).await {
+            eprintln!("Failed to respawn NWC listener after key reset: {}", e);
+        }
+    });
     
     let pubkey = Keys::new(new_secret_key).public_key();
     let mut uri = format!("nostr+walletconnect://{}?", pubkey.to_string());
@@ -223,7 +311,9 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
     let pending_req = {
         let mut queue = state.pending_nwc_requests.lock().unwrap();
         let idx = queue.iter().position(|r| r.event_id == event_id).ok_or_else(|| "Request not found".to_string())?;
-        queue.remove(idx)
+        let removed = queue.remove(idx);
+        save_pending_nwc_requests(&app, &queue);
+        removed
     };
 
     if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
@@ -233,8 +323,8 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
     }
     
     // Pay the invoice
-    match handle_pay_invoice(&app, &pending_req.invoice).await {
-        Ok(preimage) => {
+    match handle_pay_invoice(&app, &pending_req.invoice, &pending_req.event_id).await {
+        Ok((preimage, fees_paid_msats)) => {
             // Send NIP-47 response
             if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
                 if let Ok((client, keys)) = create_temp_nwc_client(&app).await {
@@ -243,7 +333,7 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
                         error: None,
                         result: Some(ResponseResult::PayInvoice(PayInvoiceResponse {
                             preimage,
-                            fees_paid: Some(0),
+                            fees_paid: Some(fees_paid_msats),
                         })),
                     };
                     let _ = send_nip47_response(&client, &keys, &event, resp).await;
@@ -269,7 +359,9 @@ pub async fn reject_nwc_request(event_id: String, app: tauri::AppHandle, state: 
     let pending_req = {
         let mut queue = state.pending_nwc_requests.lock().unwrap();
         let idx = queue.iter().position(|r| r.event_id == event_id).ok_or_else(|| "Request not found".to_string())?;
-        queue.remove(idx)
+        let removed = queue.remove(idx);
+        save_pending_nwc_requests(&app, &queue);
+        removed
     };
     
     if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
@@ -329,12 +421,43 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
     println!("NWC Listener started on pubkey {}", pubkey.to_bech32()?);
 
     let app_handle = app.clone();
+    let listener_gen = NWC_LISTENER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+
+    // Hydrate any persisted pending manual-approval NWC requests across restarts.
+    {
+        let persisted = load_pending_nwc_requests(&app_handle);
+        if !persisted.is_empty() {
+            let state = app_handle.state::<AppState>();
+            let mut queue = state.pending_nwc_requests.lock().unwrap();
+            for req in persisted {
+                if !queue.iter().any(|existing| existing.event_id == req.event_id) {
+                    queue.push(req);
+                }
+            }
+        }
+    }
     
     tokio::spawn(async move {
-        let mut processed_events = std::collections::HashSet::new();
+        let mut processed_events = load_processed_nwc_events(&app_handle);
         let mut notifications = client.notifications();
         
-        while let Ok(notification) = notifications.recv().await {
+        loop {
+            if NWC_LISTENER_GEN.load(Ordering::SeqCst) != listener_gen {
+                let _ = client.disconnect().await;
+                break;
+            }
+            let notification = match notifications.recv().await {
+                Ok(n) => n,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!("NWC notification stream lagged by {} event(s); continuing", skipped);
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if NWC_LISTENER_GEN.load(Ordering::SeqCst) != listener_gen {
+                let _ = client.disconnect().await;
+                break;
+            }
             if let RelayPoolNotification::Event { event, .. } = notification {
                 if event.kind == Kind::WalletConnectRequest {
                     let state = app_handle.state::<AppState>();
@@ -359,9 +482,11 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                         continue;
                     }
 
-                    if !processed_events.insert(event.id.to_hex()) {
+                    let event_id_hex = event.id.to_hex();
+                    if !processed_events.insert(event_id_hex.clone()) {
                         continue;
                     }
+                    save_processed_nwc_events(&app_handle, &processed_events);
                     
                     if event.created_at.as_secs() > last_sync {
                         last_sync = event.created_at.as_secs();
@@ -395,7 +520,7 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                 };
                                 
                                 let pending = PendingNwcRequest {
-                                    event_id: event.id.to_hex(),
+                                    event_id: event_id_hex.clone(),
                                     invoice: invoice.clone(),
                                     amount_msats,
                                     created_at: created_at_secs,
@@ -406,6 +531,7 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                 {
                                     let mut queue = state.pending_nwc_requests.lock().unwrap();
                                     queue.push(pending);
+                                    save_pending_nwc_requests(&app_handle, &queue);
                                 }
                                 
                                 use tauri::Emitter;
@@ -413,25 +539,31 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                 continue;
                             }
                             
-                            match handle_pay_invoice(&app_handle, &invoice).await {
-                                Ok(preimage) => {
-                                    // Send success response
-                                    let resp = Response {
-                                        result_type: Method::PayInvoice,
-                                        error: None,
-                                        result: Some(ResponseResult::PayInvoice(PayInvoiceResponse {
-                                            preimage,
-                                            fees_paid: Some(0),
-                                        })),
-                                    };
-                                    let _ = send_nip47_response(&client, &keys, &event, resp).await;
+                            // Decouple Lightning payment execution from the broadcast receive loop
+                            // so slow payments never cause RecvError::Lagged.
+                            let app_for_pay = app_handle.clone();
+                            let client_for_pay = client.clone();
+                            let keys_for_pay = keys.clone();
+                            let event_for_pay = event.clone();
+                            tokio::spawn(async move {
+                                match handle_pay_invoice(&app_for_pay, &invoice, &event_id_hex).await {
+                                    Ok((preimage, fees_paid_msats)) => {
+                                        let resp = Response {
+                                            result_type: Method::PayInvoice,
+                                            error: None,
+                                            result: Some(ResponseResult::PayInvoice(PayInvoiceResponse {
+                                                preimage,
+                                                fees_paid: Some(fees_paid_msats),
+                                            })),
+                                        };
+                                        let _ = send_nip47_response(&client_for_pay, &keys_for_pay, &event_for_pay, resp).await;
+                                    }
+                                    Err(e) => {
+                                        eprintln!("NWC PayInvoice error: {}", e);
+                                        let _ = send_nip47_error(&client_for_pay, &keys_for_pay, &event_for_pay, Method::PayInvoice, "PAYMENT_FAILED", &e.to_string()).await;
+                                    }
                                 }
-                                Err(e) => {
-                                    eprintln!("NWC PayInvoice error: {}", e);
-                                    // Send error response
-                                    let _ = send_nip47_error(&client, &keys, &event, Method::PayInvoice, "PAYMENT_FAILED", &e.to_string()).await;
-                                }
-                            }
+                            });
                         }
                     } else if req.method == Method::GetInfo {
                         let resp = Response {
@@ -516,7 +648,7 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                     "fees_paid": tx.fee * 1000,
                                     "created_at": tx.timestamp,
                                     "expires_at": null,
-                                    "settled_at": tx.timestamp,
+                                    "settled_at": nwc_settled_at(tx),
                                     "metadata": {}
                                 }));
                             }
@@ -589,7 +721,7 @@ async fn send_nip47_error(client: &Client, keys: &Keys, req_event: &Event, metho
     send_nip47_response(client, keys, req_event, resp).await
 }
 
-async fn handle_pay_invoice(app: &AppHandle, invoice: &str) -> Result<String> {
+async fn handle_pay_invoice(app: &AppHandle, invoice: &str, event_id: &str) -> Result<(String, u64)> {
     let parsed_invoice = Invoice::from_str(invoice).map_err(|e| anyhow::anyhow!("Invalid invoice: {}", e))?;
     let amount_msats = parsed_invoice.amount_milli_satoshis().ok_or_else(|| anyhow::anyhow!("Invoice has no amount"))?;
     let amount_sats = amount_msats / 1000;
@@ -641,10 +773,27 @@ async fn handle_pay_invoice(app: &AppHandle, invoice: &str) -> Result<String> {
     }
     let wallet = wallet_guard.as_mut().unwrap();
 
+    let recovery_id = format!("nwc-{}", event_id);
     // Execute payment holding the synchronized in-memory wallet lock
-    let (_sats, preimage) = ecash_wallet::pay_invoice(wallet, &path, &passphrase, invoice, selected_mint).await?;
+    let (_sats, preimage) = ecash_wallet::pay_invoice_capped(
+        wallet,
+        &path,
+        &passphrase,
+        invoice,
+        selected_mint,
+        None,
+        Some(recovery_id.clone()),
+    )
+    .await?;
 
-    Ok(preimage)
+    let fees_paid_msats = wallet
+        .transactions
+        .iter()
+        .find(|t| t.id == recovery_id)
+        .map(|t| t.fee.saturating_mul(1000))
+        .unwrap_or(0);
+
+    Ok((preimage, fees_paid_msats))
 }
 
 async fn get_wallet_state(app: &tauri::AppHandle) -> Result<WalletState> {
@@ -667,4 +816,49 @@ async fn get_wallet_state(app: &tauri::AppHandle) -> Result<WalletState> {
         *wallet_guard = Some(loaded);
     }
     Ok(wallet_guard.as_ref().unwrap().clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processed_event_log_deduplicates_across_restart_and_evicts_oldest() {
+        let mut log = ProcessedEventLog::default();
+        assert!(log.insert("evt_1".to_string()));
+        assert!(!log.insert("evt_1".to_string()));
+
+        // Simulate restart roundtrip
+        let persisted = log.to_vec();
+        let mut reloaded = ProcessedEventLog::from_vec(persisted);
+        assert!(!reloaded.insert("evt_1".to_string()));
+
+        for i in 2..=(MAX_PROCESSED_NWC_EVENTS + 10) {
+            assert!(reloaded.insert(format!("evt_{i}")));
+        }
+        assert_eq!(reloaded.to_vec().len(), MAX_PROCESSED_NWC_EVENTS);
+        // Oldest event was evicted while most recent remains deduplicated
+        assert!(!reloaded.insert(format!("evt_{}", MAX_PROCESSED_NWC_EVENTS + 10)));
+    }
+
+    #[test]
+    fn nwc_settled_at_only_populated_for_success() {
+        let make_tx = |status: ecash_core::types::TransactionStatus| ecash_core::types::Transaction {
+            id: "tx_1".to_string(),
+            tx_type: ecash_core::types::TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                quote_id: "q".to_string(),
+                proofs: vec![],
+                change_outputs: vec![],
+                change_blinding_sessions_hex: vec![],
+            }),
+            amount: 100,
+            fee: 1,
+            status,
+            timestamp: 1_700_000_000,
+            mint_url: "https://mint.example".to_string(),
+        };
+        assert_eq!(nwc_settled_at(&make_tx(ecash_core::types::TransactionStatus::Success)), Some(1_700_000_000));
+        assert_eq!(nwc_settled_at(&make_tx(ecash_core::types::TransactionStatus::Pending)), None);
+        assert_eq!(nwc_settled_at(&make_tx(ecash_core::types::TransactionStatus::Failed)), None);
+    }
 }

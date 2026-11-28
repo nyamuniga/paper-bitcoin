@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { X, ArrowDownLeft, ArrowUpRight, Banknote, CheckCircle, AlertCircle, XCircle, Copy, Check, Clock, Download, ExternalLink } from 'lucide-react';
 import { Transaction } from './TransactionCard';
 import { toast } from 'react-hot-toast';
@@ -11,6 +12,10 @@ import { MintIcon } from '../shared/MintIcon';
 import { IconButton } from '../shared/IconButton';
 import { openMempoolTx, openMempoolAddress } from '../../utils/mempool';
 import { writeClipboardText } from '../../utils/clipboard';
+import { useTransactionStore } from '../../store/transactionStore';
+import { useWalletStore } from '../../store/wallet';
+import { getGlobalNostrPrivateKey } from '../../hooks/useNostr';
+import { invoke } from '@tauri-apps/api/core';
 
 interface TransactionDetailsModalProps {
   tx: Transaction;
@@ -23,16 +28,17 @@ interface TransactionDetailsModalProps {
   onDownloadNote?: (txId: string, amount: number, serial?: string) => void;
 }
 
-export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = ({ 
-  tx, 
-  onClose, 
-  onRecover, 
-  onCheckClaimed, 
+export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = ({
+  tx,
+  onClose,
+  onRecover,
+  onCheckClaimed,
   onRetryReceiveEcash,
   onRetryMint,
   onCheckIssue,
   onDownloadNote
 }) => {
+  const navigate = useNavigate();
   const isRequest = 'EcashRequest' in tx.tx_type;
   const [invoiceActionsContainer, setInvoiceActionsContainer] = useState<HTMLDivElement | null>(null);
   const [requestStatus, setRequestStatus] = useState<'pending' | 'received' | 'paid'>(tx.tx_type.EcashRequest?.status ?? 'pending');
@@ -45,6 +51,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   const isReceiveEcash = 'ReceiveEcash' in tx.tx_type;
   const isDeferredReceive = isReceiveEcash && status === 'Pending' && Boolean(tx.tx_type.ReceiveEcash.claim_deferred);
   const [claimingSaved, setClaimingSaved] = useState(false);
+  const [reclaimingNote, setReclaimingNote] = useState(false);
   const isReceiveLightning = 'ReceiveLightning' in tx.tx_type;
   const isSendOnchain = 'SendOnchain' in tx.tx_type;
   const isReceiveOnchain = 'ReceiveOnchain' in tx.tx_type;
@@ -54,29 +61,29 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   const onchainTxid = isSendOnchain
     ? tx.tx_type.SendOnchain.txid
     : isReceiveOnchain
-    ? tx.tx_type.ReceiveOnchain.txid
-    : null;
+      ? tx.tx_type.ReceiveOnchain.txid
+      : null;
 
   const onchainAddress = isSendOnchain
     ? tx.tx_type.SendOnchain.address
     : isReceiveOnchain
-    ? tx.tx_type.ReceiveOnchain.address || tx.tx_type.ReceiveOnchain.boarding_address
-    : null;
+      ? tx.tx_type.ReceiveOnchain.address || tx.tx_type.ReceiveOnchain.boarding_address
+      : null;
 
-  const quoteId = isMint 
-    ? tx.tx_type.Mint.quote_id 
-    : (isMelt 
-      ? tx.tx_type.Melt.quote_id 
-      : (isIssue 
-        ? tx.tx_type.Issue.quote_id 
+  const quoteId = isMint
+    ? tx.tx_type.Mint.quote_id
+    : (isMelt
+      ? tx.tx_type.Melt.quote_id
+      : (isIssue
+        ? tx.tx_type.Issue.quote_id
         : (isReceiveLightning ? tx.tx_type.ReceiveLightning.quote_id : '')));
 
-  const tokenString = isSend 
-    ? tx.tx_type.Send.token_string 
+  const tokenString = isSend
+    ? tx.tx_type.Send.token_string
     : (isReceiveEcash ? tx.tx_type.ReceiveEcash.token_string : null);
 
   const [copied, setCopied] = useState(false);
-  
+
   const { currentFrame, isAnimated, currentFrameIndex, totalFrames } = useUrEncoder(tokenString, 150, 400);
 
   const getTxLabel = () => {
@@ -133,6 +140,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
     isRequest || (isDeferredReceive && onRetryReceiveEcash) ||
     (!isRequest && status === 'Pending' && (onRecover || (isMint && onRetryMint) || (isIssue && onCheckIssue))) ||
     (isIssue && status === 'Success' && onDownloadNote) ||
+    (isSend && status === 'Success' && Boolean(tokenString)) ||
     (status !== 'Pending' && (isSend || isIssue || isRedeem) && onCheckClaimed) ||
     (status === 'Failed' && isReceiveEcash && onRetryReceiveEcash)
   );
@@ -168,382 +176,474 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
             </button>
           </div>
 
-        {/* Scrollable Content */}
-        <div className={`px-6 pt-1 flex-1 flex flex-col gap-5 relative z-10 overflow-y-auto ${hasActions ? 'pb-4' : 'pb-6 sm:pb-5'}`}>
-          {/* Hero Section: Icon + Amount + Status Label */}
-          <div className="flex flex-col items-center text-center">
-            {/* Visual Icon Badge */}
-            <div className={`w-14 h-14 rounded-full flex items-center justify-center border mb-3 shadow-md ${
-              status === 'Pending'
-                ? 'bg-[#f2a93b]/10 border-[#f2a93b]/25 text-[#f2a93b]'
-                : status === 'Failed' || status === 'FailedMintError'
-                ? 'bg-[#f87171]/10 border-[#f87171]/25 text-[#f87171]'
-                : isInflow 
-                ? 'bg-[#0e291d] border-[#1c442f] text-[#34d399]' 
-                : isIssue 
-                ? 'bg-[#10241b] border-[#1b3829] text-primary' 
-                : 'bg-[#10241b] border-[#1b3829] text-on-surface-variant'
-            }`}>
-              {status === 'Pending' ? (
-                <Clock className="w-7 h-7 stroke-[2.25]" />
-              ) : status === 'Failed' || status === 'FailedMintError' ? (
-                <X className="w-7 h-7 stroke-[2.5]" />
-              ) : isInflow ? (
-                <ArrowDownLeft className="w-7 h-7 stroke-[2.25]" />
-              ) : isIssue ? (
-                <Banknote className="w-7 h-7 stroke-[2]" />
-              ) : (
-                <ArrowUpRight className="w-7 h-7 stroke-[2.25]" />
+          {/* Scrollable Content */}
+          <div className={`px-6 pt-1 flex-1 flex flex-col gap-5 relative z-10 overflow-y-auto ${hasActions ? 'pb-4' : 'pb-6 sm:pb-5'}`}>
+            {/* Hero Section: Icon + Amount + Status Label */}
+            <div className="flex flex-col items-center text-center">
+              {/* Visual Icon Badge */}
+              <div className={`w-14 h-14 rounded-full flex items-center justify-center border mb-3 shadow-md ${status === 'Pending'
+                  ? 'bg-[#f2a93b]/10 border-[#f2a93b]/25 text-[#f2a93b]'
+                  : status === 'Failed' || status === 'FailedMintError'
+                    ? 'bg-[#f87171]/10 border-[#f87171]/25 text-[#f87171]'
+                    : isInflow
+                      ? 'bg-[#0e291d] border-[#1c442f] text-[#34d399]'
+                      : isIssue
+                        ? 'bg-[#10241b] border-[#1b3829] text-primary'
+                        : 'bg-[#10241b] border-[#1b3829] text-on-surface-variant'
+                }`}>
+                {status === 'Pending' ? (
+                  <Clock className="w-7 h-7 stroke-[2.25]" />
+                ) : status === 'Failed' || status === 'FailedMintError' ? (
+                  <X className="w-7 h-7 stroke-[2.5]" />
+                ) : isInflow ? (
+                  <ArrowDownLeft className="w-7 h-7 stroke-[2.25]" />
+                ) : isIssue ? (
+                  <Banknote className="w-7 h-7 stroke-[2]" />
+                ) : (
+                  <ArrowUpRight className="w-7 h-7 stroke-[2.25]" />
+                )}
+              </div>
+
+              {/* Hero Amount */}
+              <div className="flex items-baseline justify-center">
+                <span className="font-display-hero text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+                  {isRequest && status === 'Pending' ? '' : isInflow ? '+' : isIssue ? '' : '-'}₿{tx.amount.toLocaleString()}
+                </span>
+              </div>
+
+              {/* Status Label Pill (right below amount) */}
+              <div className="mt-2.5">
+                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold tracking-wide border shadow-sm ${status === 'Success'
+                    ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-400'
+                    : status === 'Pending'
+                      ? 'bg-amber-950/60 border-amber-500/30 text-amber-400'
+                      : 'bg-rose-950/60 border-rose-500/30 text-rose-400'
+                  }`}>
+                  {status === 'Success' && <CheckCircle size={13} className="stroke-[2.5]" />}
+                  {status === 'Pending' && <AlertCircle size={13} className="stroke-[2.5]" />}
+                  {status === 'Failed' && <XCircle size={13} className="stroke-[2.5]" />}
+                  {status === 'FailedMintError' && <AlertCircle size={13} className="stroke-[2.5]" />}
+                  <span>{isRequest ? requestStatus === 'paid' ? 'Paid' : requestStatus === 'received' ? 'Claim needed' : 'Awaiting payment' : status === 'FailedMintError' ? 'Mint Error' : status}</span>
+                </span>
+              </div>
+
+                {/* MoMo Transfer Pending / Recovery Box (Cash Out & Top Up) */ }
+            {tx.momo_tx_id && status === 'Pending' && (tx.momo_direction === 'SATS_TO_RWF' || tx.momo_direction === 'RWF_TO_SATS') && (
+                <div className="mt-3.5 bg-amber-500/10 border border-amber-500/25 p-4 rounded-2xl flex flex-col gap-2 text-left w-full shadow-sm">
+                  <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs uppercase tracking-wider">
+                    <AlertCircle size={15} className="text-amber-400 flex-shrink-0" />
+                    <span>
+                      {tx.momo_direction === 'SATS_TO_RWF'
+                        ? 'Mobile Money Payout Pending'
+                        : 'Mobile Money Top Up Pending'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-amber-200/90 leading-relaxed font-sans">
+                    {tx.momo_recovery_message ||
+                      (tx.momo_direction === 'SATS_TO_RWF'
+                        ? 'Bitcoin funding was sent, but the Mobile Money RWF payout is not confirmed yet.'
+                        : 'This Mobile Money top-up has not completed yet. Open it to check status or claim your Bitcoin.')}
+                  </p>
+                  <p className="text-[11px] text-amber-200/70 font-mono break-all">
+                    MoMo ID: {tx.momo_tx_id}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const store = useTransactionStore.getState();
+                      if (store.activeTransaction?.id !== tx.momo_tx_id) {
+                        store.saveActiveTransaction();
+                        store.resumeTransaction(tx.momo_tx_id!);
+                      }
+                      onClose();
+                      navigate(tx.momo_direction === 'SATS_TO_RWF' ? '/cash-out' : '/top-up');
+                    }}
+                    className="mt-1 w-full py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 rounded-xl font-bold text-xs transition-colors border border-amber-500/30 cursor-pointer"
+                  >
+                    {tx.momo_direction === 'SATS_TO_RWF'
+                      ? 'Open Transfer & Check / Retry Payout'
+                      : 'Open Transfer & Check Status'}
+                  </button>
+                </div>
+              )}
+
+              {/* Mint Settlement Error Explanation Box */}
+              {status === 'FailedMintError' && (
+                <div className="mt-3.5 bg-rose-500/10 border border-rose-500/25 p-4 rounded-2xl flex flex-col gap-1.5 text-left w-full shadow-sm">
+                  <div className="flex items-center gap-2 text-rose-300 font-semibold text-xs uppercase tracking-wider">
+                    <AlertCircle size={15} className="text-rose-400 flex-shrink-0" />
+                    <span>Mint Settlement Issue</span>
+                  </div>
+                  <p className="text-xs text-rose-200/90 leading-relaxed font-sans">
+                    The mint marked your proofs as spent, but the external Lightning invoice was not confirmed as paid. Please contact the mint operator with the Quote ID or Invoice below.
+                  </p>
+                </div>
+              )}
+
+              {/* QR Code for Sent eCash (right below status label) */}
+              {(isSend || isReceiveEcash) && tokenString && (
+                <div className="mt-4 flex flex-col items-center">
+                  <div
+                    onClick={handleCopyToken}
+                    className="relative cursor-pointer group/qr active:scale-[0.98] transition-transform"
+                    title="Click to copy token"
+                  >
+                    <div className="bg-white p-3.5 rounded-2xl shadow-xl relative min-w-[196px] min-h-[196px] flex items-center justify-center transition-all group-hover/qr:shadow-[0_0_25px_rgba(255,184,116,0.35)]">
+                      <SafeQRCode
+                        value={currentFrame || (tokenString && tokenString.length < 1500 ? tokenString : '')}
+                        size={170}
+                      />
+                      {isAnimated && (
+                        <div className="absolute bottom-2 right-2 bg-black/70 text-white text-[11px] px-2 py-0.5 rounded-full font-mono backdrop-blur-sm">
+                          {currentFrameIndex + 1}/{totalFrames}
+                        </div>
+                      )}
+                      {copied && (
+                        <div className="absolute inset-0 bg-black/80 rounded-2xl flex flex-col items-center justify-center text-emerald-400 gap-1.5 backdrop-blur-[2px]">
+                          <Check size={28} className="stroke-[2.5]" />
+                          <span className="text-xs font-bold font-mono tracking-wide">Copied!</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="absolute inset-0 bg-primary/20 rounded-2xl blur-xl -z-10 animate-pulse group-hover/qr:bg-primary/30"></div>
+                  </div>
+                  <p className="text-[11px] text-on-surface-variant/60 font-mono mt-2">
+                    {copied ? '✓ Token copied to clipboard' : 'Click QR code to copy token'}
+                  </p>
+                </div>
               )}
             </div>
 
-            {/* Hero Amount */}
-            <div className="flex items-baseline justify-center">
-              <span className="font-display-hero text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-                {isRequest && status === 'Pending' ? '' : isInflow ? '+' : isIssue ? '' : '-'}₿{tx.amount.toLocaleString()}
-              </span>
-            </div>
+            {isRequest && <EcashReceiveInvoice mintUrl={tx.mint_url} invoiceId={tx.tx_type.EcashRequest.id} actionsContainer={invoiceActionsContainer} embedded onStatusChange={setRequestStatus} onPaid={() => setRequestStatus('paid')} />}
 
-            {/* Status Label Pill (right below amount) */}
-            <div className="mt-2.5">
-              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold tracking-wide border shadow-sm ${
-                status === 'Success'
-                  ? 'bg-emerald-950/60 border-emerald-500/30 text-emerald-400'
-                  : status === 'Pending'
-                  ? 'bg-amber-950/60 border-amber-500/30 text-amber-400'
-                  : 'bg-rose-950/60 border-rose-500/30 text-rose-400'
-              }`}>
-                {status === 'Success' && <CheckCircle size={13} className="stroke-[2.5]" />}
-                {status === 'Pending' && <AlertCircle size={13} className="stroke-[2.5]" />}
-                {status === 'Failed' && <XCircle size={13} className="stroke-[2.5]" />}
-                {status === 'FailedMintError' && <AlertCircle size={13} className="stroke-[2.5]" />}
-                <span>{isRequest ? requestStatus === 'paid' ? 'Paid' : requestStatus === 'received' ? 'Claim needed' : 'Awaiting payment' : status === 'FailedMintError' ? 'Mint Error' : status}</span>
-              </span>
-            </div>
-
-            {/* Mint Settlement Error Explanation Box */}
-            {status === 'FailedMintError' && (
-              <div className="mt-3.5 bg-rose-500/10 border border-rose-500/25 p-4 rounded-2xl flex flex-col gap-1.5 text-left w-full shadow-sm">
-                <div className="flex items-center gap-2 text-rose-300 font-semibold text-xs uppercase tracking-wider">
-                  <AlertCircle size={15} className="text-rose-400 flex-shrink-0" />
-                  <span>Mint Settlement Issue</span>
-                </div>
-                <p className="text-xs text-rose-200/90 leading-relaxed font-sans">
-                  The mint marked your proofs as spent, but the external Lightning invoice was not confirmed as paid. Please contact the mint operator with the Quote ID or Invoice below.
-                </p>
+            {/* Details Card: Payment Type, Date, Mint Name, Fee */}
+            <div className="bg-surface-container/60 rounded-2xl border border-outline-variant/20 p-4 flex flex-col gap-3.5 shadow-sm">
+              {isRequest && tx.tx_type.EcashRequest.description && <><div className="flex justify-between items-center gap-4"><span className="text-label-caps font-label-caps text-on-surface-variant">DESCRIPTION</span><span className="text-body-md text-on-surface text-right break-words min-w-0">{tx.tx_type.EcashRequest.description}</span></div><div className="border-b border-outline-variant/15" /></>}
+              {/* Payment Type */}
+              <div className="flex justify-between items-center gap-4">
+                <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">TYPE</span>
+                <span className="text-body-md font-medium text-on-surface text-right">{getTxLabel()}</span>
               </div>
-            )}
 
-            {/* QR Code for Sent eCash (right below status label) */}
-            {(isSend || isReceiveEcash) && tokenString && (
-              <div className="mt-4 flex flex-col items-center">
-                <div 
-                  onClick={handleCopyToken}
-                  className="relative cursor-pointer group/qr active:scale-[0.98] transition-transform"
-                  title="Click to copy token"
-                >
-                  <div className="bg-white p-3.5 rounded-2xl shadow-xl relative min-w-[196px] min-h-[196px] flex items-center justify-center transition-all group-hover/qr:shadow-[0_0_25px_rgba(255,184,116,0.35)]">
-                    <SafeQRCode 
-                      value={currentFrame || (tokenString && tokenString.length < 1500 ? tokenString : '')} 
-                      size={170} 
+              <div className="border-b border-outline-variant/15"></div>
+
+              {/* Compact Date and Time */}
+              <div className="flex justify-between items-center gap-4">
+                <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">DATE</span>
+                <span className="text-body-md font-medium text-on-surface text-right">{formatCompactDate(tx.timestamp)}</span>
+              </div>
+
+              <div className="border-b border-outline-variant/15"></div>
+
+              {/* Mint (Mint Name instead of raw URL) */}
+              <div className="flex justify-between items-center gap-4">
+                <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">MINT</span>
+                <div className="flex items-center gap-2 max-w-[65%] justify-end">
+                  {tx.mint_url && (
+                    <MintIcon
+                      mintUrl={tx.mint_url}
+                      className="w-5 h-5 rounded-full bg-primary/15 border border-primary/25"
+                      textClassName="text-[10px] text-primary font-bold"
                     />
-                    {isAnimated && (
-                      <div className="absolute bottom-2 right-2 bg-black/70 text-white text-[11px] px-2 py-0.5 rounded-full font-mono backdrop-blur-sm">
-                        {currentFrameIndex + 1}/{totalFrames}
-                      </div>
-                    )}
-                    {copied && (
-                      <div className="absolute inset-0 bg-black/80 rounded-2xl flex flex-col items-center justify-center text-emerald-400 gap-1.5 backdrop-blur-[2px]">
-                        <Check size={28} className="stroke-[2.5]" />
-                        <span className="text-xs font-bold font-mono tracking-wide">Copied!</span>
-                      </div>
-                    )}
+                  )}
+                  <span className="text-body-md font-medium text-on-surface truncate text-right">
+                    {tx.mint_url ? <MintName mintUrl={tx.mint_url} /> : 'Local Wallet'}
+                  </span>
+                </div>
+              </div>
+
+              {tx.fee > 0 && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">FEE</span>
+                    <span className="text-body-md font-medium text-on-surface text-right">₿{tx.fee.toLocaleString()}</span>
                   </div>
-                  <div className="absolute inset-0 bg-primary/20 rounded-2xl blur-xl -z-10 animate-pulse group-hover/qr:bg-primary/30"></div>
-                </div>
-                <p className="text-[11px] text-on-surface-variant/60 font-mono mt-2">
-                  {copied ? '✓ Token copied to clipboard' : 'Click QR code to copy token'}
-                </p>
-              </div>
-            )}
-          </div>
+                </>
+              )}
 
-          {isRequest && <EcashReceiveInvoice mintUrl={tx.mint_url} invoiceId={tx.tx_type.EcashRequest.id} actionsContainer={invoiceActionsContainer} embedded onStatusChange={setRequestStatus} onPaid={() => setRequestStatus('paid')}/>}
+              {isMelt && tx.tx_type.Melt?.proofs && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">PROOFS MELTED</span>
+                    <span className="text-body-md font-medium text-on-surface text-right">{tx.tx_type.Melt.proofs.length}</span>
+                  </div>
+                </>
+              )}
 
-          {/* Details Card: Payment Type, Date, Mint Name, Fee */}
-          <div className="bg-surface-container/60 rounded-2xl border border-outline-variant/20 p-4 flex flex-col gap-3.5 shadow-sm">
-            {isRequest && tx.tx_type.EcashRequest.description && <><div className="flex justify-between items-center gap-4"><span className="text-label-caps font-label-caps text-on-surface-variant">DESCRIPTION</span><span className="text-body-md text-on-surface text-right break-words min-w-0">{tx.tx_type.EcashRequest.description}</span></div><div className="border-b border-outline-variant/15"/></>}
-            {/* Payment Type */}
-            <div className="flex justify-between items-center gap-4">
-              <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">TYPE</span>
-              <span className="text-body-md font-medium text-on-surface text-right">{getTxLabel()}</span>
+              {isSendOnchain && tx.tx_type.SendOnchain && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">SPARK NETWORK FEE</span>
+                    <span className="text-body-md font-medium text-on-surface text-right">₿{tx.tx_type.SendOnchain.ark_fee.toLocaleString()}</span>
+                  </div>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">LIGHTNING ROUTING FEE</span>
+                    <span className="text-body-md font-medium text-on-surface text-right">₿{tx.tx_type.SendOnchain.cashu_fee.toLocaleString()}</span>
+                  </div>
+                </>
+              )}
             </div>
 
-            <div className="border-b border-outline-variant/15"></div>
-
-            {/* Compact Date and Time */}
-            <div className="flex justify-between items-center gap-4">
-              <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">DATE</span>
-              <span className="text-body-md font-medium text-on-surface text-right">{formatCompactDate(tx.timestamp)}</span>
-            </div>
-
-            <div className="border-b border-outline-variant/15"></div>
-
-            {/* Mint (Mint Name instead of raw URL) */}
-            <div className="flex justify-between items-center gap-4">
-              <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">MINT</span>
-              <div className="flex items-center gap-2 max-w-[65%] justify-end">
-                {tx.mint_url && (
-                  <MintIcon 
-                    mintUrl={tx.mint_url} 
-                    className="w-5 h-5 rounded-full bg-primary/15 border border-primary/25" 
-                    textClassName="text-[10px] text-primary font-bold" 
-                  />
-                )}
-                <span className="text-body-md font-medium text-on-surface truncate text-right">
-                  {tx.mint_url ? <MintName mintUrl={tx.mint_url} /> : 'Local Wallet'}
-                </span>
-              </div>
-            </div>
-
-            {tx.fee > 0 && (
-              <>
-                <div className="border-b border-outline-variant/15"></div>
-                <div className="flex justify-between items-center gap-4">
-                  <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">FEE</span>
-                  <span className="text-body-md font-medium text-on-surface text-right">₿{tx.fee.toLocaleString()}</span>
-                </div>
-              </>
-            )}
-
-            {isMelt && tx.tx_type.Melt?.proofs && (
-              <>
-                <div className="border-b border-outline-variant/15"></div>
-                <div className="flex justify-between items-center gap-4">
-                  <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">PROOFS MELTED</span>
-                  <span className="text-body-md font-medium text-on-surface text-right">{tx.tx_type.Melt.proofs.length}</span>
-                </div>
-              </>
-            )}
-
-            {isSendOnchain && tx.tx_type.SendOnchain && (
-              <>
-                <div className="border-b border-outline-variant/15"></div>
-                <div className="flex justify-between items-center gap-4">
-                  <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">SPARK NETWORK FEE</span>
-                  <span className="text-body-md font-medium text-on-surface text-right">₿{tx.tx_type.SendOnchain.ark_fee.toLocaleString()}</span>
-                </div>
-                <div className="border-b border-outline-variant/15"></div>
-                <div className="flex justify-between items-center gap-4">
-                  <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">LIGHTNING ROUTING FEE</span>
-                  <span className="text-body-md font-medium text-on-surface text-right">₿{tx.tx_type.SendOnchain.cashu_fee.toLocaleString()}</span>
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Transaction Identifiers */}
-          <div className="flex flex-col gap-2.5">
-            {/* Transaction ID */}
-            <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
-              <div className="flex flex-col min-w-0 pr-2">
-                <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">{isRequest ? 'Request ID' : 'Transaction ID'}</span>
-                <span className="font-mono text-xs text-on-surface truncate">{isRequest ? tx.tx_type.EcashRequest.id : tx.id}</span>
-              </div>
-              <IconButton
-                type="button"
-                onClick={() => copyToClipboard(isRequest ? tx.tx_type.EcashRequest.id : tx.id, isRequest ? 'Request ID copied' : 'Transaction ID copied')}
-                className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
-                aria-label={isRequest ? 'Copy Request ID' : 'Copy Transaction ID'}
-                title={isRequest ? 'Copy Request ID' : 'Copy Transaction ID'}
-              >
-                <Copy size={14} aria-hidden="true" />
-              </IconButton>
-            </div>
-
-            {/* Token (single-line, same box style as txid, right below it) */}
-            {(isSend || isReceiveEcash) && tokenString && (
+            {/* Transaction Identifiers */}
+            <div className="flex flex-col gap-2.5">
+              {/* Transaction ID */}
               <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
                 <div className="flex flex-col min-w-0 pr-2">
-                  <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">Token</span>
-                  <span className="font-mono text-xs text-on-surface truncate">
-                    {tokenString.length > 28 ? `${tokenString.slice(0, 14)}...${tokenString.slice(-10)}` : tokenString}
-                  </span>
+                  <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">{isRequest ? 'Request ID' : 'Transaction ID'}</span>
+                  <span className="font-mono text-xs text-on-surface truncate">{isRequest ? tx.tx_type.EcashRequest.id : tx.id}</span>
                 </div>
                 <IconButton
                   type="button"
-                  onClick={handleCopyToken}
+                  onClick={() => copyToClipboard(isRequest ? tx.tx_type.EcashRequest.id : tx.id, isRequest ? 'Request ID copied' : 'Transaction ID copied')}
                   className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
-                  aria-label="Copy Token"
-                  title="Copy Token"
-                >
-                  {copied ? <Check size={14} className="text-emerald-400" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                </IconButton>
-              </div>
-            )}
-
-            {quoteId && (
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
-                <div className="flex flex-col min-w-0 pr-2">
-                  <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
-                    {quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Invoice' : 'Quote ID'}
-                  </span>
-                  <span className="font-mono text-xs text-on-surface truncate">{quoteId}</span>
-                </div>
-                <IconButton
-                  type="button"
-                  onClick={() => copyToClipboard(quoteId, quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Invoice copied' : 'Quote ID copied')}
-                  className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
-                  aria-label={quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Copy Invoice' : 'Copy Quote ID'}
-                  title="Copy"
+                  aria-label={isRequest ? 'Copy Request ID' : 'Copy Transaction ID'}
+                  title={isRequest ? 'Copy Request ID' : 'Copy Transaction ID'}
                 >
                   <Copy size={14} aria-hidden="true" />
                 </IconButton>
               </div>
-            )}
 
-            {onchainTxid && (
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
-                <div className="flex flex-col min-w-0 pr-2">
-                  <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">Bitcoin TxID</span>
-                  <span className="font-mono text-xs text-on-surface truncate">{onchainTxid}</span>
-                </div>
-                <div className="flex items-center gap-1.5 flex-shrink-0">
-                  <button
-                    onClick={() => openMempoolTx(onchainTxid)}
-                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-primary transition-colors flex-shrink-0 cursor-pointer border border-outline-variant/20"
-                    title="View on Mempool.space"
-                  >
-                    <ExternalLink size={14} />
-                  </button>
+              {/* Token (single-line, same box style as txid, right below it) */}
+              {(isSend || isReceiveEcash) && tokenString && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">Token</span>
+                    <span className="font-mono text-xs text-on-surface truncate">
+                      {tokenString.length > 28 ? `${tokenString.slice(0, 14)}...${tokenString.slice(-10)}` : tokenString}
+                    </span>
+                  </div>
                   <IconButton
                     type="button"
-                    onClick={() => copyToClipboard(onchainTxid, 'TxID copied')}
+                    onClick={handleCopyToken}
                     className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
-                    aria-label="Copy TxID"
-                    title="Copy TxID"
+                    aria-label="Copy Token"
+                    title="Copy Token"
+                  >
+                    {copied ? <Check size={14} className="text-emerald-400" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  </IconButton>
+                </div>
+              )}
+
+              {quoteId && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
+                      {quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Invoice' : 'Quote ID'}
+                    </span>
+                    <span className="font-mono text-xs text-on-surface truncate">{quoteId}</span>
+                  </div>
+                  <IconButton
+                    type="button"
+                    onClick={() => copyToClipboard(quoteId, quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Invoice copied' : 'Quote ID copied')}
+                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                    aria-label={quoteId.startsWith('lnbc') || quoteId.startsWith('lntb') ? 'Copy Invoice' : 'Copy Quote ID'}
+                    title="Copy"
                   >
                     <Copy size={14} aria-hidden="true" />
                   </IconButton>
                 </div>
-              </div>
-            )}
+              )}
 
-            {onchainAddress && (
-              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
-                <div className="flex flex-col min-w-0 pr-2">
-                  <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
-                    {isSendOnchain ? 'Recipient Address' : 'Bitcoin Deposit Address'}
-                  </span>
-                  <span className="font-mono text-xs text-on-surface truncate">{onchainAddress}</span>
+              {onchainTxid && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">Bitcoin TxID</span>
+                    <span className="font-mono text-xs text-on-surface truncate">{onchainTxid}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button
+                      onClick={() => openMempoolTx(onchainTxid)}
+                      className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-primary transition-colors flex-shrink-0 cursor-pointer border border-outline-variant/20"
+                      title="View on Mempool.space"
+                    >
+                      <ExternalLink size={14} />
+                    </button>
+                    <IconButton
+                      type="button"
+                      onClick={() => copyToClipboard(onchainTxid, 'TxID copied')}
+                      className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                      aria-label="Copy TxID"
+                      title="Copy TxID"
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 flex-shrink-0">
-                  <button
-                    onClick={() => openMempoolAddress(onchainAddress)}
-                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-primary transition-colors flex-shrink-0 cursor-pointer border border-outline-variant/20"
-                    title="View on Mempool.space"
-                  >
-                    <ExternalLink size={14} />
-                  </button>
-                  <IconButton
-                    type="button"
-                    onClick={() => copyToClipboard(onchainAddress, 'Address copied')}
-                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
-                    aria-label="Copy Address"
-                    title="Copy Address"
-                  >
-                    <Copy size={14} aria-hidden="true" />
-                  </IconButton>
+              )}
+
+              {onchainAddress && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
+                      {isSendOnchain ? 'Recipient Address' : 'Bitcoin Deposit Address'}
+                    </span>
+                    <span className="font-mono text-xs text-on-surface truncate">{onchainAddress}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button
+                      onClick={() => openMempoolAddress(onchainAddress)}
+                      className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-primary transition-colors flex-shrink-0 cursor-pointer border border-outline-variant/20"
+                      title="View on Mempool.space"
+                    >
+                      <ExternalLink size={14} />
+                    </button>
+                    <IconButton
+                      type="button"
+                      onClick={() => copyToClipboard(onchainAddress, 'Address copied')}
+                      className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                      aria-label="Copy Address"
+                      title="Copy Address"
+                    >
+                      <Copy size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-        </div>
 
-        {/* Action Buttons Sticky Footer (Always visible at the bottom) */}
-        {hasActions && (
-          <div ref={isRequest ? setInvoiceActionsContainer : undefined} className="px-6 pt-3 pb-6 sm:pb-5 bg-surface-container-high/95 backdrop-blur-xl relative z-20 flex flex-col gap-2">
-            {isIssue && status === 'Success' && onDownloadNote && (
-              <button
-                onClick={() => onDownloadNote(tx.id, tx.amount, tx.tx_type?.Issue?.note?.serial)}
-                className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-primary rounded-xl font-bold text-body-md transition-colors border border-outline-variant/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <Download className="w-4 h-4" />
-                Download SVG / PDF
-              </button>
-            )}
+          {/* Action Buttons Sticky Footer (Always visible at the bottom) */}
+          {hasActions && (
+            <div ref={isRequest ? setInvoiceActionsContainer : undefined} className="px-6 pt-3 pb-6 sm:pb-5 bg-surface-container-high/95 backdrop-blur-xl relative z-20 flex flex-col gap-2">
+              {isIssue && status === 'Success' && onDownloadNote && (
+                <>
+                  <button
+                    onClick={() => onDownloadNote(tx.id, tx.amount, tx.tx_type?.Issue?.note?.serial)}
+                    className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-primary rounded-xl font-bold text-body-md transition-colors border border-outline-variant/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download SVG / PDF
+                  </button>
+                  <button
+                    type="button"
+                    disabled={reclaimingNote}
+                    onClick={async () => {
+                      setReclaimingNote(true);
+                      try {
+                        const sats = await invoke<number>('reclaim_issued_note', { txId: tx.id });
+                        toast.success(`Reclaimed ₿${sats.toLocaleString()} back to wallet`);
+                        await useWalletStore.getState().refreshWallet();
+                        onClose();
+                      } catch (err: unknown) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setReclaimingNote(false);
+                      }
+                    }}
+                    className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl font-bold text-body-md transition-colors border border-outline-variant/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    <ArrowDownLeft className="w-4 h-4 text-primary" />
+                    {reclaimingNote ? 'Reclaiming…' : 'Reclaim Note to Wallet'}
+                  </button>
+                </>
+              )}
 
-            {isMint && status === 'Pending' && onRetryMint && (
-              <button
-                onClick={() => onRetryMint(tx.id)}
-                className="w-full py-3 bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 rounded-xl font-bold text-body-md transition-colors border border-teal-500/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <Clock className="w-4 h-4" />
-                Retry Mint
-              </button>
-            )}
+              {isMint && status === 'Pending' && onRetryMint && (
+                <button
+                  onClick={() => onRetryMint(tx.id)}
+                  className="w-full py-3 bg-teal-500/20 hover:bg-teal-500/30 text-teal-300 rounded-xl font-bold text-body-md transition-colors border border-teal-500/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                >
+                  <Clock className="w-4 h-4" />
+                  Retry Mint
+                </button>
+              )}
 
-            {isIssue && status === 'Pending' && onCheckIssue && (
-              <button
-                onClick={() => onCheckIssue(tx.id)}
-                className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <CheckCircle className="w-4 h-4" />
-                Check Status & Resume
-              </button>
-            )}
+              {isIssue && status === 'Pending' && onCheckIssue && (
+                <button
+                  onClick={() => onCheckIssue(tx.id)}
+                  className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                >
+                  <CheckCircle className="w-4 h-4" />
+                  Check Status & Resume
+                </button>
+              )}
 
-            {!isRequest && !isDeferredReceive && status === 'Pending' && onRecover && !isMint && !isIssue && (
-              <button
-                onClick={onRecover}
-                className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <CheckCircle className="w-4 h-4" />
-                {isReceiveEcash
-                  ? 'Check Status & Claim'
-                  : isReceiveLightning
-                  ? 'Check Status'
-                  : isReceiveOnchain
-                  ? 'Check Status'
-                  : isSendOnchain
-                  ? 'Check Status'
-                  : isRedeem
-                  ? 'Check Status & Recover'
-                  : isMelt
-                  ? 'Check Status & Refund'
-                  : 'Check Status & Recover'}
-              </button>
-            )}
+              {!isRequest && !isDeferredReceive && status === 'Pending' && onRecover && !isMint && !isIssue && (
+                <button
+                  onClick={onRecover}
+                  className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                >
+                  <CheckCircle className="w-4 h-4" />
+                  {isReceiveEcash
+                    ? 'Check Status & Claim'
+                    : isReceiveLightning
+                      ? 'Check Status'
+                      : isReceiveOnchain
+                        ? 'Check Status'
+                        : isSendOnchain
+                          ? 'Check Status'
+                          : isRedeem
+                            ? 'Check Status & Recover'
+                            : isMelt
+                              ? 'Check Status & Refund'
+                              : 'Check Status & Recover'}
+                </button>
+              )}
 
-            {isDeferredReceive && onRetryReceiveEcash && <button
-              type="button"
-              disabled={claimingSaved}
-              onClick={async () => { setClaimingSaved(true); try { await onRetryReceiveEcash(); } finally { setClaimingSaved(false); } }}
-              className="w-full min-h-11 rounded-2xl bg-primary text-on-primary font-bold cursor-pointer disabled:opacity-40"
-            >{claimingSaved ? 'Claiming…' : 'Claim now'}</button>}
-
-            {((status !== 'Pending' && (isSend || isIssue || isRedeem)) || isDeferredReceive) && onCheckClaimed && (
-              <button
-                onClick={onCheckClaimed}
+              {isDeferredReceive && onRetryReceiveEcash && <button
+                type="button"
                 disabled={claimingSaved}
-                className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl font-bold text-body-md transition-colors border border-outline-variant/20 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <CheckCircle className="w-4 h-4 text-emerald-400" />
-                {isRedeem ? 'Check Note Spend Status' : isIssue ? 'Check if Note Claimed' : 'Check if Claimed'}
-              </button>
-            )}
+                onClick={async () => { setClaimingSaved(true); try { await onRetryReceiveEcash(); } finally { setClaimingSaved(false); } }}
+                className="w-full min-h-11 rounded-2xl bg-primary text-on-primary font-bold cursor-pointer disabled:opacity-40"
+              >{claimingSaved ? 'Claiming…' : 'Claim now'}</button>}
 
-            {status === 'Failed' && isReceiveEcash && onRetryReceiveEcash && (
-              <button
-                onClick={onRetryReceiveEcash}
-                className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
-              >
-                <ArrowDownLeft className="w-4 h-4 stroke-[2.25]" />
-                Retry Claim
-              </button>
-            )}
-          </div>
-        )}
+              {isSend && status === 'Success' && tokenString && (
+                <button
+                  type="button"
+                  disabled={reclaimingNote}
+                  onClick={async () => {
+                    setReclaimingNote(true);
+                    try {
+                      let nostrKey = getGlobalNostrPrivateKey();
+                      if (!nostrKey) {
+                        nostrKey = await invoke<string | null>('get_custom_nostr_key').catch(() => null);
+                      }
+                      const sats = await invoke<number>('receive_ecash', {
+                        tokenString,
+                        nostrKey: nostrKey || undefined,
+                      });
+                      toast.success(`Reclaimed ₿${sats.toLocaleString()} back to wallet`);
+                      await useWalletStore.getState().refreshWallet();
+                      onClose();
+                    } catch (err: unknown) {
+                      toast.error(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setReclaimingNote(false);
+                    }
+                  }}
+                  className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl font-bold text-body-md transition-colors border border-outline-variant/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <ArrowDownLeft className="w-4 h-4 text-primary" />
+                  {reclaimingNote ? 'Reclaiming…' : 'Reclaim to Wallet'}
+                </button>
+              )}
+
+              {((status !== 'Pending' && (isSend || isIssue || isRedeem)) || isDeferredReceive) && onCheckClaimed && (
+                <button
+                  onClick={onCheckClaimed}
+                  disabled={claimingSaved}
+                  className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl font-bold text-body-md transition-colors border border-outline-variant/20 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                >
+                  <CheckCircle className="w-4 h-4 text-emerald-400" />
+                  {isRedeem ? 'Check Note Spend Status' : isIssue ? 'Check if Note Claimed' : 'Check if Claimed'}
+                </button>
+              )}
+
+              {status === 'Failed' && isReceiveEcash && onRetryReceiveEcash && (
+                <button
+                  onClick={onRetryReceiveEcash}
+                  className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
+                >
+                  <ArrowDownLeft className="w-4 h-4 stroke-[2.25]" />
+                  Retry Claim
+                </button>
+              )}
+            </div>
+          )}
         </>
       )}
     </BottomSheet>

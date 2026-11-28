@@ -201,6 +201,10 @@ pub struct MintTransactionData {
 pub struct MeltTransactionData {
     pub quote_id: String,
     pub proofs: Vec<Proof>,
+    #[serde(default)]
+    pub change_outputs: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub change_blinding_sessions_hex: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

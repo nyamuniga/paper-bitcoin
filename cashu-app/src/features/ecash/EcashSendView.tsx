@@ -50,7 +50,6 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
   showScanner,
   token,
   formatVersion,
-  isClaimed,
   copied,
   currentFrame,
   isAnimated,
@@ -128,39 +127,25 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
           />
 
           <div className="relative">
-            {isClaimed ? (
-              <div className="bg-emerald-500/10 p-8 rounded-xl shadow-lg relative border border-emerald-500/20 flex flex-col items-center gap-3">
-                <div className="w-16 h-16 rounded-full bg-emerald-500/20 flex items-center justify-center">
-                  <Check className="w-8 h-8 text-emerald-400" />
+            <div
+              onClick={onCopy}
+              className="bg-white p-4 rounded-xl shadow-lg relative min-w-[232px] min-h-[232px] flex items-center justify-center cursor-pointer hover:shadow-[0_0_25px_rgba(255,184,116,0.35)] transition-all active:scale-[0.98]"
+              title="Click to copy token"
+            >
+              <SafeQRCode value={currentFrame || (token && token.length < 1500 ? token : '')} size={200} />
+              {isAnimated && (
+                <div className="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded font-label-caps">
+                  {currentFrameIndex + 1}/{totalFrames}
                 </div>
-                <p className="text-headline-sm font-headline-sm text-emerald-400 text-center">Token Claimed!</p>
-                <p className="text-body-sm font-body-sm text-emerald-400/80 text-center">
-                  The recipient has successfully received these funds.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div
-                  onClick={onCopy}
-                  className="bg-white p-4 rounded-xl shadow-lg relative min-w-[232px] min-h-[232px] flex items-center justify-center cursor-pointer hover:shadow-[0_0_25px_rgba(255,184,116,0.35)] transition-all active:scale-[0.98]"
-                  title="Click to copy token"
-                >
-                  <SafeQRCode value={currentFrame || (token && token.length < 1500 ? token : '')} size={200} />
-                  {isAnimated && (
-                    <div className="absolute bottom-2 right-2 bg-black/60 text-white text-[10px] px-1.5 py-0.5 rounded font-label-caps">
-                      {currentFrameIndex + 1}/{totalFrames}
-                    </div>
-                  )}
-                  {copied && (
-                    <div className="absolute inset-0 bg-black/80 rounded-xl flex flex-col items-center justify-center text-emerald-400 gap-1.5 backdrop-blur-[2px]">
-                      <Check size={28} className="stroke-[2.5]" />
-                      <span className="text-xs font-bold font-mono tracking-wide">Copied!</span>
-                    </div>
-                  )}
+              )}
+              {copied && (
+                <div className="absolute inset-0 bg-black/80 rounded-xl flex flex-col items-center justify-center text-emerald-400 gap-1.5 backdrop-blur-[2px]">
+                  <Check size={28} className="stroke-[2.5]" />
+                  <span className="text-xs font-bold font-mono tracking-wide">Copied!</span>
                 </div>
-                <div className="absolute inset-0 bg-primary/20 rounded-xl blur-xl -z-10 animate-pulse"></div>
-              </>
-            )}
+              )}
+            </div>
+            <div className="absolute inset-0 bg-primary/20 rounded-xl blur-xl -z-10 animate-pulse"></div>
           </div>
 
           <div className="w-full flex items-center justify-between gap-4" aria-label="Token mint and amount">
