@@ -30,13 +30,15 @@ interface Props {
   onPrepared: (payment: PreparedPayment, amount: number) => void;
   onBusy: (busy: boolean) => void;
   onStartRequest: () => void;
+  onDismiss?: () => void;
   initialRequest?: string;
+  requestKey?: number;
 }
 
 const secondaryButton = 'w-full min-h-11 px-4 py-2 rounded-xl text-[#a3b5aa] text-sm font-semibold hover:bg-surface-bright focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2';
 const sats = (amount: number) => `${amount.toLocaleString()} ${amount === 1 ? 'sat' : 'sats'}`;
 
-export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onStartRequest, initialRequest }: Props) {
+export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onStartRequest, onDismiss, initialRequest, requestKey }: Props) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -65,7 +67,7 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
   }, []);
 
   useEffect(() => { if (paused) stop(); }, [paused]);
-  useEffect(() => { onBusy(busy || merchant !== null); }, [busy, merchant, onBusy]);
+  useEffect(() => { onBusy(busy || merchant !== null || Boolean(error)); }, [busy, merchant, error, onBusy]);
 
   const run = async (label: string, action: (id: number) => Promise<void>) => {
     if (working.current) return;
@@ -111,7 +113,7 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
     if (!initialRequest) return;
     const timer = setTimeout(() => { void reviewQr(initialRequest); }, 0);
     return () => clearTimeout(timer);
-  }, [initialRequest]);
+  }, [initialRequest, requestKey]);
 
   const payMerchant = () => {
     if (!merchant) return;
@@ -184,7 +186,11 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
         </details>
         {merchant.prepared && !message && <p className="text-xs text-[#a3b5aa]">This payment is saved in History. Retrying sends the same token without charging you again.</p>}
       </>}
-      {error && <p role="alert" className="text-sm text-error break-words [overflow-wrap:anywhere]">{error}</p>}
+      {error && (
+        <div role="alert" className="rounded-2xl border border-error/30 bg-error/10 px-4 py-3 text-sm text-error break-words [overflow-wrap:anywhere]">
+          {error}
+        </div>
+      )}
     </div>
     {merchant && (
       <div className="flex-none flex items-center gap-3 pt-2">
@@ -192,7 +198,7 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
           type="button"
           className="shrink-0 min-h-12 px-5 py-3 rounded-2xl bg-surface-container-highest border border-outline-variant/25 text-on-surface text-sm font-semibold hover:bg-surface-bright focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center transition-colors"
           disabled={busy}
-          onClick={() => { stop(); setMerchant(null); setError(''); onStartRequest(); }}
+          onClick={() => { stop(); setMerchant(null); setError(''); onStartRequest(); onDismiss?.(); }}
         >
           Back
         </button>
@@ -208,7 +214,7 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
     )}
     {!merchant && error && (
       <div className="flex-none pt-2">
-        <button type="button" className={secondaryButton} onClick={() => { stop(); setError(''); }}>Back</button>
+        <button type="button" className={secondaryButton} onClick={() => { stop(); setError(''); onDismiss?.(); }}>Back</button>
       </div>
     )}
   </section>;

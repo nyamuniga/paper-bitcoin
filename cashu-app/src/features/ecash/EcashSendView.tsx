@@ -68,6 +68,7 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
     return (
       <div className="relative rounded-xl overflow-hidden border border-outline-variant/30 aspect-square shrink-0 w-[min(100%,calc(100dvh-220px))] mx-auto">
         <Scanner
+          formats={['qr_code']}
           onScan={(result) => {
             if (!result || result.length === 0) return;
             const text = result[0].rawValue?.trim();

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { X, Loader2, Coins, ArrowUp, ArrowDown, QrCode } from 'lucide-react';
@@ -91,6 +91,13 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
   const [receivedAmount, setReceivedAmount] = useState<number | null>(null);
   const [requestBusy, setRequestBusy] = useState(false);
   const [scannedRequest, setScannedRequest] = useState(initialRequest);
+  const [scanNonce, setScanNonce] = useState(0);
+  useEffect(() => {
+    if (initialRequest) {
+      setScannedRequest(initialRequest);
+      setScanNonce((n) => n + 1);
+    }
+  }, [initialRequest]);
 
   // Overlay state
   const [paymentStatus, setPaymentStatus] = useState<StampPaymentStatus | null>(null);
@@ -326,6 +333,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     if (isCashuRequest(text)) {
       resetSend();
       setScannedRequest(text);
+      setScanNonce((n) => n + 1);
       setShowScanner(false);
       return;
     }
@@ -571,7 +579,9 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
                 paused={sending || receiving || showScanner || paymentStatus !== null}
                 onBusy={setRequestBusy}
                 onStartRequest={resetSend}
+                onDismiss={() => setScannedRequest(undefined)}
                 initialRequest={activeTab === 'send' ? scannedRequest : undefined}
+                requestKey={scanNonce}
                 onPrepared={(payment, netAmount) => {
                   setMintUrl(payment.mint_url);
                   setAmount(String(netAmount));
