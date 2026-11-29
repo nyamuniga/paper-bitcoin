@@ -1,9 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ChevronRight, Zap, Coins, Info, Plus } from 'lucide-react';
 import { AddMintModal } from '../navigation/AddMintModal';
-import { EcashModal } from './EcashModal';
-import { BitcoinModal } from '../../features/bitcoin/BitcoinModal';
 
 import { MintIcon } from '../shared/MintIcon';
 import { MintName } from '../shared/MintName';
@@ -250,12 +248,11 @@ interface TrustedMintsListProps {
 }
 
 export const TrustedMintsList: React.FC<TrustedMintsListProps> = ({ mintBalances, showAll = false, topAction, hideAddCard = false }) => {
+  const navigate = useNavigate();
   const sortedMints = Object.entries(mintBalances).sort((a, b) => b[1] - a[1]);
   const displayMints = showAll ? sortedMints : sortedMints.slice(0, 6);
 
   const [revealedMint, setRevealedMint] = useState<string | null>(null);
-  const [ecashMint, setEcashMint] = useState<string | null>(null);
-  const [bitcoinMint, setBitcoinMint] = useState<string | null>(null);
   const [infoMint, setInfoMint] = useState<string | null>(null);
   const [showAddMint, setShowAddMint] = useState(false);
 
@@ -329,12 +326,12 @@ export const TrustedMintsList: React.FC<TrustedMintsListProps> = ({ mintBalances
                   }
                 }}
                 onSelectEcash={() => {
-                  setEcashMint(mint);
                   setRevealedMint(null);
+                  navigate('/send-ecash', { state: { mintUrl: mint } });
                 }}
                 onSelectBitcoin={() => {
-                  setBitcoinMint(mint);
                   setRevealedMint(null);
+                  navigate('/send-bitcoin', { state: { mintUrl: mint } });
                 }}
                 onSelectInfo={() => {
                   setInfoMint(mint);
@@ -346,20 +343,6 @@ export const TrustedMintsList: React.FC<TrustedMintsListProps> = ({ mintBalances
           })
         )}
       </div>
-
-      {ecashMint && (
-        <EcashModal
-          mintUrl={ecashMint}
-          onClose={() => setEcashMint(null)}
-        />
-      )}
-
-      {bitcoinMint && (
-        <BitcoinModal
-          mintUrl={bitcoinMint}
-          onClose={() => setBitcoinMint(null)}
-        />
-      )}
 
       {infoMint && (
         <MintInfoModal

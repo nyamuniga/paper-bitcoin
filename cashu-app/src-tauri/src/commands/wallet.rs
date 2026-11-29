@@ -79,18 +79,6 @@ pub async fn set_default_nostr_key(key: String, state: State<'_, AppState>) -> C
 }
 
 #[tauri::command]
-pub async fn get_balance(state: State<'_, AppState>) -> CommandResult<u64> {
-    let path = state.wallet_path.clone();
-    if !path.exists() {
-        return Ok(0);
-    }
-
-    let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
-    let w_state = wallet_guard.as_ref().unwrap();
-    Ok(w_state.total_balance())
-}
-
-#[tauri::command]
 pub async fn get_recovery_words(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
     let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_ref().unwrap();

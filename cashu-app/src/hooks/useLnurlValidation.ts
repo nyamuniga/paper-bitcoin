@@ -55,7 +55,7 @@ const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
   });
 
 /** Translate low-level LNURL/HTTP failures into a short, user-facing reason. */
-export const describeLnurlError = (err: unknown, input: string, domain: string | null): string => {
+const describeLnurlError = (err: unknown, input: string, domain: string | null): string => {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   const provider = domain ?? 'the provider';
   const isAddress = isLightningAddress(input);

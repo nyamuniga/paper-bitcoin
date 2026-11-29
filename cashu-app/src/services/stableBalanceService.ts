@@ -9,7 +9,7 @@ import { parseSparkConversionMinimum } from './sparkConversionError';
 import { USDB_TOKEN_ID, USDB_TOKEN_HEX, USD_DECIMALS, SLIPPAGE_BPS, PROTECTION_BPS, protectedCost, conversionCost, encodeQuote, decodeQuote } from './stableBalanceModel';
 import type { StableDirection, StableOperation, StableStage } from './stableBalanceModel';
 
-export const getStableOperations = () => invoke<StableOperation[]>('stable_operations');
+const getStableOperations = () => invoke<StableOperation[]>('stable_operations');
 export const getActiveConversion = async () => (await getStableOperations()).find(o => !['complete', 'cancelled', 'refunded'].includes(o.stage)) ?? null;
 function isUsdb(id: string): boolean { return id === USDB_TOKEN_ID || id === USDB_TOKEN_HEX; }
 const verifiedAssets = new WeakMap<BreezSdk, Promise<void>>();
@@ -51,7 +51,7 @@ export async function getStableBalanceSnapshot(ensureSynced = true): Promise<{do
   }
   return {dollars, bitcoin: BigInt(info.balanceSats)};
 }
-export async function getStableBalance(ensureSynced = true): Promise<bigint> {
+async function getStableBalance(ensureSynced = true): Promise<bigint> {
   return (await getStableBalanceSnapshot(ensureSynced)).dollars;
 }
 

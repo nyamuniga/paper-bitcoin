@@ -225,21 +225,7 @@ export const getOnchainSendLimits = async (): Promise<OnchainLimits> => {
   }
 };
 
-export const getCredentialsStatus = async (): Promise<boolean> => {
-  try {
-    const cfg = await invoke<SparkConfigResponse>('spark_get_config');
-    return Boolean((cfg.api_key && cfg.api_key.trim()) || BREEZ_API_KEY);
-  } catch {
-    return Boolean(BREEZ_API_KEY);
-  }
-};
-
-export const setCredentials = async (apiKey: string): Promise<void> => {
-  await invoke<void>('spark_set_credentials', { apiKey });
-  await disconnectSparkSdk();
-};
-
-export const sparkIsSending = async (): Promise<boolean> => {
+const sparkIsSending = async (): Promise<boolean> => {
   try {
     return await invoke<boolean>('spark_is_sending');
   } catch {
@@ -640,7 +626,7 @@ export const getDepositAddressSpark = async (
   };
 };
 
-export async function claimUnclaimedDeposits(sdkInstanceOverride?: BreezSdk): Promise<string | null> {
+async function claimUnclaimedDeposits(sdkInstanceOverride?: BreezSdk): Promise<string | null> {
   const sdk = sdkInstanceOverride || (await getSparkSdk());
   const { deposits } = await sdk.listUnclaimedDeposits({});
   let claimedTxid: string | null = null;
@@ -701,7 +687,7 @@ async function findRecentDepositInfo(
   return { txid, claimFeeSats };
 }
 
-export async function sweepSparkToCashu(preferredMintUrl?: string): Promise<boolean> {
+async function sweepSparkToCashu(preferredMintUrl?: string): Promise<boolean> {
   return withSparkBalanceLock(() => sweepSparkToCashuLocked(preferredMintUrl));
 }
 

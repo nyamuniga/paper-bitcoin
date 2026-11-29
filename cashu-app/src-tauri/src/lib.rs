@@ -56,9 +56,6 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init());
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let builder = builder.plugin(tauri_plugin_biometric::init());
-
     builder
         .invoke_handler(tauri::generate_handler![
             commands::wallet::wallet_info,
@@ -66,14 +63,12 @@ pub fn run() {
             commands::wallet::get_custom_nostr_key,
             commands::wallet::set_custom_nostr_key,
             commands::wallet::set_default_nostr_key,
-            commands::wallet::get_balance,
             commands::wallet::get_recovery_words,
             commands::wallet::add_mint,
             commands::wallet::remove_mint,
             commands::wallet::clean_wallet,
             commands::issue::issue_note,
             commands::issue::issue_note_direct,
-            commands::issue::get_pending_issue,
             commands::issue::get_pdf_from_bin,
             commands::history::get_note_pdf,
             commands::verify::decode_bin,
@@ -98,7 +93,6 @@ pub fn run() {
             commands::send::save_ecash_for_later,
             commands::send::get_nearest_offline_send_amounts,
             commands::receive::receive_lightning,
-            commands::receive::batch_mint_external_quotes,
             commands::auth::is_wallet_setup,
             commands::auth::auto_login,
             commands::auth::unlock_wallet,
@@ -112,7 +106,6 @@ pub fn run() {
             commands::history::retry_mint,
             commands::history::check_transaction_status,
             commands::history::check_token_spend_status,
-            commands::history::get_note_svg,
             commands::history::check_issue_status,
             crate::nwc::get_nwc_uri,
             crate::nwc::enable_nwc,
@@ -136,7 +129,6 @@ pub fn run() {
             commands::stable::stable_advance,
             commands::stable::stable_recover_unsubmitted_conversion,
             commands::spark::spark_get_config,
-            commands::spark::spark_set_credentials,
             commands::spark::spark_get_limits,
             commands::spark::spark_is_sending,
             commands::spark::spark_validate_address,

@@ -267,45 +267,6 @@ pub async fn spark_get_config(
 }
 
 #[tauri::command]
-pub async fn spark_set_credentials(
-    app: AppHandle,
-    api_key: String,
-    spark_state: State<'_, SparkState>,
-) -> CommandResult<bool> {
-    let clean_key = api_key.trim().to_string();
-    if let Ok(mut k) = spark_state.api_key.lock() {
-        *k = if clean_key.is_empty() {
-            None
-        } else {
-            Some(clean_key.clone())
-        };
-    }
-
-    if let Ok(store) = app.store("settings.bin") {
-        store.delete("breez_api_key");
-        if clean_key.is_empty() {
-            store.delete("breez_api_key_enc");
-        } else {
-            let ctx = spark_store_context_key(&app);
-            if let Ok((nonce, ciphertext)) =
-                ecash_wallet::state::encrypt_local_secret(&clean_key, &ctx)
-            {
-                store.set(
-                    "breez_api_key_enc",
-                    serde_json::json!({
-                        "nonce": nonce,
-                        "ciphertext": ciphertext,
-                    }),
-                );
-            }
-        }
-        let _ = store.save();
-    }
-
-    Ok(true)
-}
-
-#[tauri::command]
 pub async fn spark_get_limits() -> CommandResult<OnchainLimits> {
     Ok(OnchainLimits {
         min_sats: 2_500,

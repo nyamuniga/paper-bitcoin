@@ -49,24 +49,6 @@ export const RecentTransactionsSkeleton: React.FC<{ count?: number }> = ({ count
 );
 
 /**
- * Skeleton placeholder for WalletBalanceCard on Home page
- */
-export const WalletBalanceSkeleton: React.FC = () => (
-  <div className="relative p-5 sm:p-6 md:p-8 flex flex-col items-center justify-center min-h-[150px] sm:min-h-[160px] md:min-h-[190px] z-10 bg-[#0c1b14] rounded-[24px] sm:rounded-[28px] border border-[#142d20] shadow-[0_8px_32px_rgba(0,0,0,0.5)] select-none">
-    {/* Mint pill badge */}
-    <Skeleton className="h-7 w-32 sm:w-36 rounded-full mb-3.5 sm:mb-4 opacity-80" />
-    
-    {/* Big balance placeholder */}
-    <div className="flex items-center justify-center my-1 sm:my-2">
-      <Skeleton className="h-10 sm:h-12 md:h-14 w-44 sm:w-56 md:w-64 rounded-2xl" />
-    </div>
-    
-    {/* Fiat subtitle */}
-    <Skeleton className="h-3.5 sm:h-4 w-20 sm:w-24 rounded-md mt-1.5 opacity-60" />
-  </div>
-);
-
-/**
  * Skeleton placeholder for LightningAddressCard on Home page
  */
 export const LightningAddressSkeleton: React.FC = () => (

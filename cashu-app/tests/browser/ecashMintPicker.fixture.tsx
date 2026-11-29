@@ -18,7 +18,7 @@ localStorage.setItem('mint_info_cache', JSON.stringify(Object.fromEntries(
 )));
 
 async function mount() {
-  const { EcashModal } = await import('../../src/components/home/EcashModal');
+  const { EcashScreen } = await import('../../src/features/ecash/EcashScreen');
   function Screen() {
     const location = useLocation();
     const [closes, setCloses] = useState(0);
@@ -27,7 +27,7 @@ async function mount() {
       <output id="route" hidden>{location.pathname}</output><output id="closes" hidden>{closes}</output>
       <main style={{ height: '100dvh' }}>
         {/* Keep the legacy view mounted after redirect only to check its compatibility branch. */}
-        <EcashModal page={!query.has('legacy')} mintUrl={Object.keys(balances)[0]} onClose={onClose}
+        <EcashScreen page={!query.has('legacy')} mintUrl={Object.keys(balances)[0]} onClose={onClose}
           initialTab={query.has('receive') ? 'receive' : 'send'}
           initialToken={initialToken} />
       </main>

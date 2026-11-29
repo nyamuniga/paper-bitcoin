@@ -1,12 +1,4 @@
-import { create } from 'zustand';
-
-export type ThemeMode = 'dark' | 'light';
-
-interface ThemeState {
-  theme: ThemeMode;
-  setTheme: (theme: ThemeMode) => void;
-  toggleTheme: () => void;
-}
+type ThemeMode = 'dark' | 'light';
 
 const STORAGE_KEY = 'app_theme';
 
@@ -16,7 +8,6 @@ const getInitialTheme = (): ThemeMode => {
   if (saved === 'light' || saved === 'dark') {
     return saved;
   }
-  // Default is dark mode
   return 'dark';
 };
 
@@ -34,18 +25,4 @@ const applyThemeToDOM = (theme: ThemeMode) => {
 };
 
 // Initialize theme on DOM immediately
-const initialTheme = getInitialTheme();
-applyThemeToDOM(initialTheme);
-
-export const useThemeStore = create<ThemeState>((set, get) => ({
-  theme: initialTheme,
-  setTheme: (newTheme: ThemeMode) => {
-    localStorage.setItem(STORAGE_KEY, newTheme);
-    applyThemeToDOM(newTheme);
-    set({ theme: newTheme });
-  },
-  toggleTheme: () => {
-    const nextTheme = get().theme === 'dark' ? 'light' : 'dark';
-    get().setTheme(nextTheme);
-  },
-}));
+applyThemeToDOM(getInitialTheme());

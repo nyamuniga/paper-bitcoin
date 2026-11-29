@@ -17,7 +17,6 @@ const History = lazy(() => import('./pages/History'));
 const Scan = lazy(() => import('./pages/Scan').then((m) => ({ default: m.Scan })));
 const Mints = lazy(() => import('./pages/Mints'));
 const DiscoverMints = lazy(() => import('./pages/DiscoverMints'));
-const Pay = lazy(() => import('./pages/Pay').then((m) => ({ default: m.Pay })));
 const AddressBook = lazy(() => import('./pages/AddressBook').then((m) => ({ default: m.AddressBook })));
 const TopUpPage = lazy(() => import('./pages/MobileMoney').then((m) => ({ default: m.TopUpPage })));
 const CashOutPage = lazy(() => import('./pages/MobileMoney').then((m) => ({ default: m.CashOutPage })));
@@ -78,7 +77,6 @@ export default function App() {
               <Route path="/settings" element={<Settings />} />
               <Route path="/mints" element={<Mints />} />
               <Route path="/discover" element={<DiscoverMints />} />
-              <Route path="/pay" element={<Pay />} />
               <Route path="/address-book" element={<AddressBook />} />
             </Routes>
           </Suspense>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import { TransferFundsForm } from '../../src/components/home/TransferFundsForm';
+import { TransferFundsScreen } from '../../src/features/conversion/TransferFundsScreen';
 import { fixture } from './conversionPrimaryAction.boundaries';
 
 const query = new URLSearchParams(location.search);
@@ -9,7 +9,7 @@ document.documentElement.dataset.theme = query.get('theme') === 'light' ? 'light
 document.documentElement.className = document.documentElement.dataset.theme;
 Object.assign(window, {conversionFixture: fixture});
 createRoot(document.getElementById('root')!).render(<MemoryRouter>
-  <div style={{height: '100dvh'}}><TransferFundsForm
+  <div style={{height: '100dvh'}}><TransferFundsScreen
     initialDirection={query.has('to-sats') ? 'toSats' : 'toUsd'}
     mintUrl={query.has('no-mint') ? '' : 'https://mint.example.test'}
     cashuBalance={query.has('zero-balance') ? 0 : 100000}

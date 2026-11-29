@@ -142,33 +142,6 @@ pub async fn check_transaction_status(
 }
 
 #[tauri::command]
-pub async fn get_note_svg(tx_id: String, state: State<'_, AppState>) -> CommandResult<String> {
-    let note = {
-        let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
-        let w_state = wallet_guard.as_ref().unwrap();
-        let tx = w_state
-            .transactions
-            .iter()
-            .find(|t| t.id == tx_id)
-            .ok_or_else(|| CommandError("Transaction not found".to_string()))?;
-
-        match &tx.tx_type {
-            ecash_core::types::TransactionType::Issue(data) => data
-                .note
-                .clone()
-                .ok_or_else(|| CommandError("Note is not yet fully minted".to_string()))?,
-            _ => return Err(CommandError("Not an Issue transaction".to_string())),
-        }
-    };
-
-    let svg_string =
-        ecash_encoder::generate_note_svg(&note).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    use base64::Engine;
-    let svg_b64 = base64::engine::general_purpose::STANDARD.encode(svg_string.as_bytes());
-    Ok(svg_b64)
-}
-
-#[tauri::command]
 pub async fn get_note_pdf(tx_id: String, state: State<'_, AppState>) -> CommandResult<Vec<u8>> {
     let note = {
         let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;

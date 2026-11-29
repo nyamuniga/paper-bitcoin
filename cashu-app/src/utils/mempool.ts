@@ -1,5 +1,5 @@
-export const getMempoolTxUrl = (txid: string) => `https://mempool.space/tx/${txid}`;
-export const getMempoolAddressUrl = (address: string) => `https://mempool.space/address/${address}`;
+const getMempoolTxUrl = (txid: string) => `https://mempool.space/tx/${txid}`;
+const getMempoolAddressUrl = (address: string) => `https://mempool.space/address/${address}`;
 
 export const openMempoolTx = async (txid: string) => {
   const url = getMempoolTxUrl(txid);

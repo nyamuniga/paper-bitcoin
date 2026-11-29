@@ -4,7 +4,7 @@ import type { StableOperation } from '../services/stableBalanceModel';
 import { refreshStableQuote } from '../services/stableBalanceService';
 import { transferErrorDetails, transferRetrySeconds } from '../services/transferError';
 
-export const REVIEW_REFRESH_MS = 20000;
+const REVIEW_REFRESH_MS = 20000;
 
 /** Refresh visible, unconfirmed reviews without overlapping confirmations or retries. */
 export function useReviewQuoteRefresh(operation: StableOperation | null, enabled: boolean, cashuBalance: number, busyRef: MutableRefObject<boolean>, onRefresh: (quote: StableOperation) => void) {

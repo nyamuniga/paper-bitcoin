@@ -58,7 +58,7 @@ export const deriveKeypairFromPrivateKey = (privateKeyHex: string): NostrKeypair
  * Generate a NIP-98 HTTP Auth event header for authenticated npub.cash requests.
  * Creates a signed Kind 27235 event and returns a base64-encoded Authorization header value.
  */
-export const generateNip98AuthHeader = async (
+const generateNip98AuthHeader = async (
   url: string,
   method: string,
   privateKey: string,

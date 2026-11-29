@@ -14,7 +14,6 @@ const ROUTE_RANKS: Record<string, number> = {
   '/discover': 3.5,
   '/history': 4,
   '/settings': 5,
-  '/pay': 6,
 };
 
 type TransitionDirection = 'forward' | 'backward' | 'lift';
