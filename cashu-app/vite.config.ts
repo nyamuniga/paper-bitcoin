@@ -18,6 +18,14 @@ export default defineConfig(async () => ({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (
+            id.endsWith("/src/polyfills.ts") ||
+            id.includes("/node_modules/buffer/") ||
+            id.includes("/node_modules/base64-js/") ||
+            id.includes("/node_modules/ieee754/")
+          ) {
+            return "vendor-polyfills";
+          }
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("/react-dom/") || id.includes("/react/") || id.includes("/scheduler/")) {
             return "vendor-react";
