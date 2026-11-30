@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
+import type { RefObject } from 'react';
 import { flushSync } from 'react-dom';
 
 interface UseBottomSheetOptions {
@@ -6,9 +7,197 @@ interface UseBottomSheetOptions {
   onClose: () => void;
   dismissThreshold?: number;
   disabled?: boolean;
+  panelRef?: RefObject<HTMLElement | null>;
+  backdropRef?: RefObject<HTMLElement | null>;
 }
 
+const CLOSING_PANEL_TRANSITION = 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1)';
+const OPENING_PANEL_TRANSITION = 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1)';
+const BACKDROP_TRANSITION = 'opacity 260ms ease';
+const POST_SWIPE_RECOVERY_WINDOW_MS = 900;
+const POST_SWIPE_CLICK_FALLBACK_DELAY_MS = 50;
+const LATE_CLICK_DEDUP_WINDOW_MS = 250;
+const TAP_SLOP_PX = 20;
+const MAX_TAP_DURATION_MS = 400;
+const INTERACTIVE_DRAG_IGNORE_SELECTOR = 'button, a, input, textarea, select, [role="button"]';
+const CLICKABLE_TARGET_SELECTOR = 'button, a, label, input, textarea, select, [role="button"], [tabindex]';
+
 let openBottomSheetCount = 0;
+let cancelPostSwipeRecovery: (() => void) | null = null;
+
+function resolveClickableHtmlElement(rawTarget: EventTarget | null): HTMLElement | null {
+  const baseElement = rawTarget instanceof Element
+    ? rawTarget
+    : rawTarget instanceof Node
+    ? rawTarget.parentElement
+    : null;
+  if (!baseElement) return null;
+
+  const interactive = baseElement.closest(CLICKABLE_TARGET_SELECTOR);
+  if (interactive instanceof HTMLElement) {
+    return interactive;
+  }
+
+  let cursor: Element | null = baseElement;
+  while (cursor && !(cursor instanceof HTMLElement)) {
+    cursor = cursor.parentElement;
+  }
+  return cursor;
+}
+
+/**
+ * Android WebView can suppress synthesized `click` events for ~500ms+ after a
+ * downward swipe gesture even after the bottom sheet has unmounted. While
+ * active (at most 900ms after a touch pull-down, or until a trusted native
+ * click succeeds), if a clean single-finger tap fires `touchstart` -> `touchend`
+ * without a native `click` arriving within 50ms, dispatch a single recovery
+ * click/focus on the resolved HTMLElement (handling SVG icon children cleanly).
+ */
+function armPostSwipeTapRecovery() {
+  if (typeof document === 'undefined') return;
+  cancelPostSwipeRecovery?.();
+
+  interface TapCandidate {
+    id: number;
+    target: HTMLElement;
+    startX: number;
+    startY: number;
+    startedAt: number;
+  }
+
+  let candidate: TapCandidate | null = null;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let expireTimer: ReturnType<typeof setTimeout> | null = null;
+  let dedupTarget: HTMLElement | null = null;
+  let dedupUntil = 0;
+
+  const clearFallback = () => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const teardown = () => {
+    clearFallback();
+    if (expireTimer !== null) {
+      clearTimeout(expireTimer);
+      expireTimer = null;
+    }
+    candidate = null;
+    dedupTarget = null;
+    dedupUntil = 0;
+    document.removeEventListener('touchstart', onTouchStart, true);
+    document.removeEventListener('touchmove', onTouchMove, true);
+    document.removeEventListener('touchend', onTouchEnd, true);
+    document.removeEventListener('touchcancel', onTouchCancel, true);
+    document.removeEventListener('click', onClick, true);
+    if (cancelPostSwipeRecovery === teardown) {
+      cancelPostSwipeRecovery = null;
+    }
+  };
+
+  const onClick = (event: MouseEvent) => {
+    if (!event.isTrusted) return;
+    // Suppress a late native click on an element we already recovered.
+    if (
+      dedupTarget &&
+      Date.now() < dedupUntil &&
+      event.target instanceof Node &&
+      dedupTarget.contains(event.target)
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dedupTarget = null;
+      return;
+    }
+    // A trusted native click succeeded; Android WebView is no longer suppressing taps.
+    teardown();
+  };
+
+  const onTouchStart = (event: TouchEvent) => {
+    clearFallback();
+    if (event.touches.length !== 1) {
+      candidate = null;
+      return;
+    }
+    const element = resolveClickableHtmlElement(event.target);
+    if (!element || element.closest('.bottom-sheet-backdrop[data-closing="true"]')) {
+      candidate = null;
+      return;
+    }
+    const touch = event.touches[0];
+    candidate = {
+      id: touch.identifier,
+      target: element,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startedAt: Date.now(),
+    };
+  };
+
+  const onTouchMove = (event: TouchEvent) => {
+    if (!candidate) return;
+    if (event.touches.length !== 1) {
+      candidate = null;
+      return;
+    }
+    const touch = Array.from(event.touches).find((item) => item.identifier === candidate?.id);
+    if (!touch) {
+      candidate = null;
+      return;
+    }
+    if (Math.hypot(touch.clientX - candidate.startX, touch.clientY - candidate.startY) > TAP_SLOP_PX) {
+      candidate = null;
+    }
+  };
+
+  const onTouchCancel = () => {
+    candidate = null;
+    clearFallback();
+  };
+
+  const onTouchEnd = (event: TouchEvent) => {
+    const active = candidate;
+    candidate = null;
+    if (!active) return;
+
+    const touch = Array.from(event.changedTouches).find((item) => item.identifier === active.id);
+    if (!touch) return;
+
+    const moved = Math.hypot(touch.clientX - active.startX, touch.clientY - active.startY);
+    const elapsed = Date.now() - active.startedAt;
+    if (moved > TAP_SLOP_PX || elapsed > MAX_TAP_DURATION_MS) return;
+
+    const target = active.target;
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null;
+      if (!target.isConnected) return;
+      if (target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true') return;
+      dedupTarget = target;
+      dedupUntil = Date.now() + LATE_CLICK_DEDUP_WINDOW_MS;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target.isContentEditable
+      ) {
+        if (document.activeElement !== target) {
+          target.focus();
+        }
+      }
+      target.click();
+    }, POST_SWIPE_CLICK_FALLBACK_DELAY_MS);
+  };
+
+  document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+  document.addEventListener('touchmove', onTouchMove, { capture: true, passive: true });
+  document.addEventListener('touchend', onTouchEnd, { capture: true, passive: true });
+  document.addEventListener('touchcancel', onTouchCancel, { capture: true, passive: true });
+  document.addEventListener('click', onClick, true);
+  expireTimer = setTimeout(teardown, POST_SWIPE_RECOVERY_WINDOW_MS);
+  cancelPostSwipeRecovery = teardown;
+}
 
 export function registerBottomSheetOpen() {
   openBottomSheetCount++;
@@ -26,29 +215,61 @@ export function registerBottomSheetClose() {
   }
 }
 
-export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = false, modal = true }: UseBottomSheetOptions) {
+export function useBottomSheet({
+  onClose,
+  dismissThreshold = 60,
+  disabled = false,
+  modal = true,
+  panelRef,
+  backdropRef,
+}: UseBottomSheetOptions) {
   const [isOpen, setIsOpen] = useState(false);
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
 
   const startYRef = useRef<number | null>(null);
+  const dragYRef = useRef(0);
+  const dragFrameRef = useRef<number | null>(null);
+  const isLockedRef = useRef(false);
   const closingRef = useRef(false);
   const closeCleanupRef = useRef<(() => void) | null>(null);
-  const mouseCleanupRef = useRef<(() => void) | null>(null);
+  const pointerCleanupRef = useRef<(() => void) | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const currentYRef = useRef(0);
   const startTimeRef = useRef(0);
 
-  // Lock background scroll and register active sheet
-  useEffect(() => {
-    if (!modal || isClosing) return;
+  const lockScroll = useCallback(() => {
+    if (isLockedRef.current) return;
+    isLockedRef.current = true;
     registerBottomSheetOpen();
+  }, []);
+
+  const unlockScroll = useCallback(() => {
+    if (!isLockedRef.current) return;
+    isLockedRef.current = false;
+    registerBottomSheetClose();
+  }, []);
+
+  const cancelDragFrame = useCallback(() => {
+    if (dragFrameRef.current !== null) {
+      cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+    }
+  }, []);
+
+  // Lock background scroll and register active sheet synchronously before paint
+  useLayoutEffect(() => {
+    if (!modal || isClosing) {
+      unlockScroll();
+      return;
+    }
+    lockScroll();
     return () => {
-      registerBottomSheetClose();
+      unlockScroll();
     };
-  }, [modal, isClosing]);
+  }, [modal, isClosing, lockScroll, unlockScroll]);
 
   // Trigger smooth entrance on mount
   useEffect(() => {
@@ -59,23 +280,49 @@ export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = fals
   }, []);
 
   useEffect(() => () => {
+    cancelDragFrame();
     closeCleanupRef.current?.();
-    mouseCleanupRef.current?.();
-  }, []);
+    pointerCleanupRef.current?.();
+  }, [cancelDragFrame]);
 
   const closeWithAnimation = useCallback(() => {
     if (disabled || closingRef.current) return;
     closingRef.current = true;
+    cancelDragFrame();
+    startYRef.current = null;
+    dragYRef.current = 0;
+    pointerCleanupRef.current?.();
+
+    // Release root scroll/touch lock and disable hit-testing synchronously before
+    // the next touch event can reach Android WebView's compositor.
+    unlockScroll();
+    const backdrop = backdropRef?.current;
+    if (backdrop) {
+      backdrop.style.pointerEvents = 'none';
+      backdrop.style.backdropFilter = 'none';
+      backdrop.style.setProperty('-webkit-backdrop-filter', 'none');
+      backdrop.style.transition = BACKDROP_TRANSITION;
+      backdrop.style.opacity = '0';
+    }
+    const panel = panelRef?.current;
+    if (panel) {
+      panel.style.pointerEvents = 'none';
+      panel.inert = true;
+      panel.style.transition = CLOSING_PANEL_TRANSITION;
+      panel.style.transform = 'translate3d(0, 100%, 0)';
+    }
+
     setIsClosing(true);
     setIsDragging(false);
-    startYRef.current = null;
-    mouseCleanupRef.current?.();
 
     let finished = false;
+    let sawNextTouchStart = false;
     let timer: ReturnType<typeof setTimeout>;
     const cleanup = () => {
       clearTimeout(timer);
-      document.removeEventListener('pointerdown', finishBeforeInteraction, true);
+      document.removeEventListener('pointerdown', finishOnNonTouchPointerDown, true);
+      document.removeEventListener('touchstart', markNextTouchStart, true);
+      document.removeEventListener('touchend', finishOnTouchEnd, true);
       document.removeEventListener('keydown', finishBeforeInteraction, true);
       closeCleanupRef.current = null;
     };
@@ -85,104 +332,159 @@ export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = fals
       cleanup();
       onCloseRef.current();
     };
-    // Release the owner's "open" state before the next button processes a press.
-    // Otherwise reopening this same sheet during its exit is a no-op.
+    // Release the owner's "open" state before the next button processes a press,
+    // without forcing a synchronous DOM unmount during a touch pointerdown.
     const finishBeforeInteraction = () => flushSync(finish);
-    document.addEventListener('pointerdown', finishBeforeInteraction, true);
+    const finishOnNonTouchPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      flushSync(finish);
+    };
+    const markNextTouchStart = (event: TouchEvent) => {
+      if (event.target instanceof Node && panelRef?.current?.contains(event.target)) return;
+      sawNextTouchStart = true;
+    };
+    const finishOnTouchEnd = (event: TouchEvent) => {
+      if (!sawNextTouchStart) return;
+      if (event.target instanceof Node && panelRef?.current?.contains(event.target)) return;
+      flushSync(finish);
+    };
+
+    document.addEventListener('pointerdown', finishOnNonTouchPointerDown, true);
+    document.addEventListener('touchstart', markNextTouchStart, true);
+    document.addEventListener('touchend', finishOnTouchEnd, true);
     document.addEventListener('keydown', finishBeforeInteraction, true);
     timer = setTimeout(finish, 280);
     closeCleanupRef.current = cleanup;
-  }, [disabled]);
+  }, [disabled, cancelDragFrame, unlockScroll, backdropRef, panelRef]);
+
+  const resetDragVisuals = useCallback(() => {
+    cancelDragFrame();
+    dragYRef.current = 0;
+    const panel = panelRef?.current;
+    if (panel) {
+      panel.style.transition = OPENING_PANEL_TRANSITION;
+      panel.style.transform = 'translate3d(0, 0, 0)';
+      const backdrop = backdropRef?.current;
+      if (backdrop) {
+        backdrop.style.transition = BACKDROP_TRANSITION;
+        backdrop.style.opacity = '1';
+      }
+      return;
+    }
+    setIsDragging(false);
+    setDragY(0);
+  }, [cancelDragFrame, panelRef, backdropRef]);
 
   const handleStart = useCallback((clientY: number) => {
     if (disabled || closingRef.current) return;
     startYRef.current = clientY;
     currentYRef.current = clientY;
     startTimeRef.current = Date.now();
+    dragYRef.current = 0;
+
+    const panel = panelRef?.current;
+    if (panel) {
+      panel.style.transition = 'none';
+      const backdrop = backdropRef?.current;
+      if (backdrop) {
+        backdrop.style.transition = 'none';
+      }
+      return;
+    }
     setIsDragging(true);
-  }, [disabled]);
+  }, [disabled, panelRef, backdropRef]);
 
   const handleMove = useCallback((clientY: number) => {
     if (disabled || startYRef.current === null || closingRef.current) return;
     const deltaY = clientY - startYRef.current;
     currentYRef.current = clientY;
-    setDragY(Math.max(0, deltaY));
-  }, [disabled]);
+    const nextY = Math.max(0, deltaY);
+    dragYRef.current = nextY;
 
-  const handleEnd = useCallback(() => {
+    if (panelRef?.current) {
+      if (dragFrameRef.current === null) {
+        dragFrameRef.current = requestAnimationFrame(() => {
+          dragFrameRef.current = null;
+          if (closingRef.current) return;
+          const y = dragYRef.current;
+          const panel = panelRef.current;
+          if (panel) {
+            panel.style.transform = y > 0 ? `translate3d(0, ${y}px, 0)` : 'translate3d(0, 0, 0)';
+          }
+          const backdrop = backdropRef?.current;
+          if (backdrop) {
+            backdrop.style.opacity = y > 0 ? String(Math.max(0.05, 1 - y / 320)) : '1';
+          }
+        });
+      }
+      return;
+    }
+    setDragY(nextY);
+  }, [disabled, panelRef, backdropRef]);
+
+  const handleEnd = useCallback((isTouch = false) => {
     if (disabled || startYRef.current === null || closingRef.current) return;
     const deltaY = currentYRef.current - startYRef.current;
     const timeDelta = Date.now() - startTimeRef.current;
     const velocity = timeDelta > 0 ? deltaY / timeDelta : 0;
 
-    setIsDragging(false);
     startYRef.current = null;
 
     // Dismiss if pulled past threshold or swiped down quickly (> 0.35 px/ms)
     if (deltaY > dismissThreshold || (deltaY > 20 && velocity > 0.35)) {
+      if (isTouch) {
+        armPostSwipeTapRecovery();
+      }
       closeWithAnimation();
     } else {
-      setDragY(0);
+      resetDragVisuals();
     }
-  }, [disabled, dismissThreshold, closeWithAnimation]);
+  }, [disabled, dismissThreshold, closeWithAnimation, resetDragVisuals]);
 
-  const onTouchStart = useCallback(
-    (e: React.TouchEvent) => {
-      e.stopPropagation();
-      handleStart(e.touches[0].clientY);
-    },
-    [handleStart]
-  );
-
-  const onTouchMove = useCallback(
-    (e: React.TouchEvent) => {
-      e.stopPropagation();
-      handleMove(e.touches[0].clientY);
-    },
-    [handleMove]
-  );
-
-  const onTouchEnd = useCallback(
-    (e: React.TouchEvent) => {
-      e.stopPropagation();
-      handleEnd();
-    },
-    [handleEnd]
-  );
-
-  const onTouchCancel = useCallback((e: React.TouchEvent) => {
-    e.stopPropagation();
-    startYRef.current = null;
-    setIsDragging(false);
-    setDragY(0);
-  }, []);
-
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
+  const onPointerDown = useCallback(
+    (e: React.PointerEvent) => {
       if (disabled || closingRef.current) return;
-      mouseCleanupRef.current?.();
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target instanceof Element && e.target.closest(INTERACTIVE_DRAG_IGNORE_SELECTOR)) return;
+
+      e.stopPropagation();
+      pointerCleanupRef.current?.();
       handleStart(e.clientY);
 
-      const onMouseMove = (moveEvent: MouseEvent) => {
+      const pointerId = e.pointerId;
+      const isTouch = e.pointerType === 'touch';
+
+      const onPointerMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
         handleMove(moveEvent.clientY);
       };
 
-      const onMouseUp = () => {
-        handleEnd();
+      const onPointerUp = (upEvent: PointerEvent) => {
+        if (upEvent.pointerId !== pointerId) return;
         cleanup();
+        handleEnd(isTouch);
       };
-      const cleanup = () => {
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
-        mouseCleanupRef.current = null;
-      };
-      mouseCleanupRef.current = cleanup;
 
-      window.addEventListener('mousemove', onMouseMove);
-      window.addEventListener('mouseup', onMouseUp);
+      const onPointerCancel = (cancelEvent: PointerEvent) => {
+        if (cancelEvent.pointerId !== pointerId) return;
+        cleanup();
+        startYRef.current = null;
+        resetDragVisuals();
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        pointerCleanupRef.current = null;
+      };
+      pointerCleanupRef.current = cleanup;
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
     },
-    [disabled, handleStart, handleMove, handleEnd]
+    [disabled, handleStart, handleMove, handleEnd, resetDragVisuals]
   );
 
   // Compute transform:
@@ -202,8 +504,8 @@ export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = fals
   const currentTransition = isDragging
     ? 'none'
     : isClosing
-    ? 'transform 280ms cubic-bezier(0.32, 0.72, 0, 1)'
-    : 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1)';
+    ? CLOSING_PANEL_TRANSITION
+    : OPENING_PANEL_TRANSITION;
 
   const sheetStyle: React.CSSProperties = {
     transform: currentTransform,
@@ -220,9 +522,11 @@ export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = fals
 
   const backdropStyle: React.CSSProperties = {
     opacity: backdropOpacity,
-    transition: isDragging ? 'none' : 'opacity 260ms ease',
+    transition: isDragging ? 'none' : BACKDROP_TRANSITION,
     willChange: 'opacity',
     pointerEvents: isClosing ? 'none' : undefined,
+    backdropFilter: isClosing ? 'none' : undefined,
+    WebkitBackdropFilter: isClosing ? 'none' : undefined,
   };
 
   const dragHandleProps = disabled
@@ -230,11 +534,7 @@ export function useBottomSheet({ onClose, dismissThreshold = 60, disabled = fals
         style: { touchAction: 'auto' as const, userSelect: 'auto' as const },
       }
     : {
-        onTouchStart,
-        onTouchMove,
-        onTouchEnd,
-        onTouchCancel,
-        onMouseDown,
+        onPointerDown,
         style: { touchAction: 'none' as const, userSelect: 'none' as const },
       };
 

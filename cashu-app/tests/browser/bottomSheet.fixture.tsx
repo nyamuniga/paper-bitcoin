@@ -26,12 +26,14 @@ function App() {
   const [presses, setPresses] = useState(0);
   const [closes, setCloses] = useState(0);
   const [pings, setPings] = useState(0);
+  const [others, setOthers] = useState(0);
   const [disabled, setDisabled] = useState(false);
   Object.assign(window, { bottomSheetTest: { unmount: () => setOpen(false), disable: () => setDisabled(true) } });
   return <>
     <button id="opener" style={{position:'absolute',left:20,top:80,width:180,height:60}} onClick={() => { setPresses(n => n + 1); setOpen(true); }}>Open sheet</button>
+    <button id="other" style={{position:'absolute',left:20,top:150,width:180,height:60}} onClick={() => setOthers(n => n + 1)}>Other action</button>
     <input id="field" aria-label="Underlying input" style={{position:'absolute',left:210,top:80,width:150,height:60}} />
-    <output id="presses">{presses}</output><output id="closes">{closes}</output><output id="pings">{pings}</output>
+    <output id="presses">{presses}</output><output id="closes">{closes}</output><output id="pings">{pings}</output><output id="others">{others}</output>
     {open && <Sheet id="sheet" disabled={disabled} onClose={() => { setCloses(n => n + 1); setOpen(false); }} onPing={() => setPings(n => n + 1)} onNested={() => setNested(true)} />}
     {nested && <Sheet id="nested" disabled={false} onClose={() => setNested(false)} onPing={() => setPings(n => n + 1)} />}
   </>;

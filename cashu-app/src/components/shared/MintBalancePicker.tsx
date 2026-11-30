@@ -92,8 +92,8 @@ export function MintBalancePicker({ mintUrl, balances, onSelect, disabled = fals
       <span className={`flex items-center gap-2 shrink-0 whitespace-nowrap`}><span className={pickerClasses.balance}>₿{(balances[mintUrl] ?? 0).toLocaleString()}</span><ChevronDown size={16} className={`transition-transform duration-300 ease-out motion-reduce:transition-none ${open && !closing ? 'rotate-180 text-primary' : 'text-on-surface-variant'}`} /></span>
     </button>
     {open && createPortal(<>
-      <div className="fixed inset-0 z-[110]" onClick={() => close()} />
-      <div ref={menu} style={position} data-mint-picker-menu aria-label="Available mints" className={`overflow-y-auto overflow-x-hidden overscroll-contain bg-surface-container-highest border border-outline-variant/20 rounded-2xl ${pickerClasses.menu} ${menuAnimation}`}>
+      <div className={`fixed inset-0 z-[110] ${closing ? 'pointer-events-none' : ''}`} onClick={() => close()} />
+      <div ref={menu} style={closing ? { ...position, pointerEvents: 'none' } : position} data-mint-picker-menu aria-label="Available mints" className={`overflow-y-auto overflow-x-hidden overscroll-contain bg-surface-container-highest border border-outline-variant/20 rounded-2xl ${pickerClasses.menu} ${menuAnimation}`}>
         {Object.keys(balances).map((mint, index) => <button key={mint} type="button" aria-current={mint === mintUrl}
           style={{ animationDelay: `${index * 30}ms` }}
           onClick={() => { if (!closing) { onSelect(mint); close(); } }} className={`w-full min-h-11 flex items-center justify-between p-3 hover:bg-surface-bright text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-primary ${pickerClasses.row} animate-dropdown-item`}>

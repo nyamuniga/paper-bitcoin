@@ -33,11 +33,17 @@ export function BottomSheet({
   id, 'aria-label': label, 'aria-labelledby': labelledBy, 'aria-describedby': describedBy,
   className = '', backdropClassName = 'bg-background/80 backdrop-blur-sm',
 }: BottomSheetProps) {
+  const backdropRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<(() => void) | null>(null);
   const dialog = useBottomSheetDialog({ panelRef, initialFocusRef, returnFocusRef, suspended, onEscape: () => closeRef.current?.() });
   const blocked = !dismissible || suspended || !dialog.active;
-  const { dragHandleProps, sheetStyle, backdropStyle, isClosing, closeWithAnimation } = useBottomSheet({ onClose, disabled: blocked });
+  const { dragHandleProps, sheetStyle, backdropStyle, isClosing, closeWithAnimation } = useBottomSheet({
+    onClose,
+    disabled: blocked,
+    panelRef,
+    backdropRef,
+  });
   const close = () => { if (!blocked && !isClosing) closeWithAnimation(); };
   closeRef.current = close;
   useLayoutEffect(() => { if (isClosing) dialog.release(); }, [isClosing, dialog.release]);
@@ -47,6 +53,8 @@ export function BottomSheet({
     <BottomSheetParent.Provider value={dialog.id}>
       {createPortal(
         <div
+          ref={backdropRef}
+          data-closing={isClosing ? 'true' : undefined}
           className={`bottom-sheet-backdrop ${backdropClassName}`}
           style={{ ...backdropStyle, zIndex: dialog.zIndex }}
           onClick={event => { if (event.target === event.currentTarget) close(); }}

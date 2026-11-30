@@ -65,13 +65,13 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
   }, [open]);
 
   useEffect(() => {
-    if (open) {
+    if (open && !closing) {
       registerBottomSheetOpen();
       return () => {
         registerBottomSheetClose();
       };
     }
-  }, [open]);
+  }, [open, closing]);
 
   useEffect(() => {
     if (!open) return;
@@ -152,8 +152,8 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
           <div className="fixed inset-0 z-[100] pointer-events-none">
             {renderTrigger(true)}
             <div
-              className={`absolute inset-0 pointer-events-auto cursor-pointer ${
-                closing ? 'animate-mint-backdrop-out' : 'animate-mint-backdrop-in'
+              className={`absolute inset-0 ${
+                closing ? 'pointer-events-none animate-mint-backdrop-out' : 'pointer-events-auto cursor-pointer animate-mint-backdrop-in'
               }`}
               onClick={closeDropdown}
               onTouchStart={(e) => e.stopPropagation()}
@@ -172,7 +172,7 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
               data-modal="mint-selector"
               onTouchStart={(e) => e.stopPropagation()}
               onTouchMove={(e) => e.stopPropagation()}
-              className="fixed z-10 pointer-events-auto"
+              className={`fixed z-10 ${closing ? 'pointer-events-none' : 'pointer-events-auto'}`}
               style={{ top: menuPosition.top, left: menuPosition.left }}
             >
               <div

@@ -27,6 +27,8 @@ function Fixture() {
   const [childCloses, setChildCloses] = useState(0);
   const [presses, setPresses] = useState(0);
   const [pings, setPings] = useState(0);
+  const [otherClicks, setOtherClicks] = useState(0);
+  const sheetRenders = useRef(0);
   const initial = useRef<HTMLInputElement>(null);
   const fallback = useRef<HTMLButtonElement>(null);
   const initialFocusRef = query.has('initial') ? initial : undefined;
@@ -40,23 +42,30 @@ function Fixture() {
 
   return <main id="fixture" className="min-h-dvh bg-background text-on-surface p-6">
     <button id="opener" type="button" className="block p-4" onClick={() => { setPresses(value => value + 1); setOpen(true); }}>Open actions</button>
+    <button id="other-action" type="button" className="block p-4" onClick={() => setOtherClicks(value => value + 1)}>
+      <svg id="other-icon" width="24" height="24" viewBox="0 0 24 24"><path id="other-path" d="M2 2h20v20H2z" fill="currentColor" /></svg>
+      Other action
+    </button>
     <label htmlFor="outside">Outside input</label><input id="outside" className="block bg-surface-container p-2" />
     <button id="fallback" type="button" ref={fallback} className="block p-4">Next page heading</button>
     <output hidden id="state">{JSON.stringify({ closes, childCloses, presses, pings })}</output>
+    <output hidden id="other-clicks">{otherClicks}</output>
     {open && <BottomSheet
       {...(query.has('label') ? { 'aria-label': 'Actions' } : { 'aria-labelledby': 'title' })}
       aria-describedby="description" id="sheet" className="caller-panel border border-outline-variant"
       initialFocusRef={initialFocusRef} returnFocusRef={query.has('return-ref') ? fallback : undefined}
       dismissible={dismissible} suspended={foreign}
       onClose={() => { setCloses(value => value + 1); setOpen(false); }}
-    >{({ close, closeButtonProps, dragHandleProps, isClosing }) => <>
+    >{({ close, closeButtonProps, dragHandleProps, isClosing }) => {
+      sheetRenders.current += 1;
+      return <>
       <header className="shrink-0 p-5">
         <div id="handle" {...dragHandleProps} className="h-7 flex items-center justify-center"><span className="w-10 h-1 bg-on-surface-variant rounded-full" /></div>
         <h2 id="title" className="text-2xl font-bold">Actions</h2>
         <p id="description">Choose a synthetic action.</p>
         {!noControls && <button id="close" {...closeButtonProps} className="p-2">Close</button>}
       </header>
-      <div id="content" className="min-h-0 overflow-y-auto px-5" data-closing={isClosing}>
+      <div id="content" className="min-h-0 overflow-y-auto px-5" data-closing={isClosing} data-renders={sheetRenders.current}>
         {!noControls && <>
           <button type="button" disabled>Unavailable</button><button type="button" hidden>Hidden</button>
           <label htmlFor="initial" className="block">Description</label>
@@ -73,7 +82,8 @@ function Fixture() {
       {nested && <BottomSheet aria-label="More actions" id="nested" suspended={foreign} onClose={() => { setChildCloses(value => value + 1); setNested(false); }}>
         {({ closeButtonProps: childCloseProps }) => <div className="p-6"><h2>More actions</h2><button id="child-close" {...childCloseProps}>Close child</button><button id="child-foreign" type="button" onClick={() => setForeign(true)}>External confirmation</button></div>}
       </BottomSheet>}
-    </>}</BottomSheet>}
+    </>;
+    }}</BottomSheet>}
     {foreign && <ForeignOverlay onClose={() => setForeign(false)} />}
   </main>;
 }

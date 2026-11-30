@@ -7,6 +7,12 @@
     justify-content: center;
   }
 
+  .bottom-sheet-backdrop[data-closing="true"],
+  .bottom-sheet-backdrop[data-closing="true"] .bottom-sheet-panel {
+    pointer-events: none;
+    touch-action: auto;
+  }
+
   .bottom-sheet-panel {
     position: relative;
     display: flex;

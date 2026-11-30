@@ -42,7 +42,13 @@ async function setup(t, plugins = []) {
     }
     assert.equal((await state()).closes, 1, 'close callback should finish within 1.5s');
   };
-  const swipe = async (kind = 'touch', cancel = false) => {
+  const tap = async id => {
+    const p = await point(id);
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const swipe = async (kind = 'touch', cancel = false, settleMs = 30) => {
     const p = await point('handle');
     if (kind === 'touch') {
       await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
@@ -54,10 +60,10 @@ async function setup(t, plugins = []) {
       await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y + 110, button: 'left', buttons: 1 });
       await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y + 110, button: 'left', buttons: 0, clickCount: 1 });
     }
-    await wait(30);
+    if (settleMs > 0) await wait(settleMs);
   };
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  return { ...browser, click, show, active, state, swipe, closed };
+  return { ...browser, click, tap, show, active, state, swipe, closed };
 }
 
 test('bottom-sheet shell naming and keyboard focus', { timeout: 45000 }, async t => {
@@ -103,7 +109,7 @@ test('bottom-sheet shell naming and keyboard focus', { timeout: 45000 }, async t
 });
 
 test('bottom-sheet shell dismissal and exit lifecycle', { timeout: 45000 }, async t => {
-  const { evaluate, call, key, show, click, active, state, swipe } = await setup(t);
+  const { evaluate, call, key, show, click, tap, active, state, swipe } = await setup(t);
   await t.test('Escape restores its opener and calls cleanup once', async () => {
     await show(); await key('Escape'); await wait(300);
     assert.equal((await state()).closes, 1); assert.equal(await active(), 'opener');
@@ -146,6 +152,44 @@ test('bottom-sheet shell dismissal and exit lifecycle', { timeout: 45000 }, asyn
     await key('Escape'); await evaluate('window.sheetFixture.unmount()'); await wait(300);
     assert.equal((await state()).closes, 0);
     assert.equal(await evaluate('document.body.classList.contains("has-bottom-sheet-open")'), false);
+  });
+  await t.test('immediate 0ms touch tap after pull-down hits other elements, reopens owner, and avoids drag re-renders', async () => {
+    await show();
+    const rendersBeforeDrag = await evaluate('Number(document.getElementById("content").dataset.renders)');
+    const p = await evaluate('(()=>{const r=document.getElementById("handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+    for (const dy of [20, 45, 80, 120]) {
+      await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: p.x, y: p.y + dy }] });
+    }
+    assert.equal(await evaluate('Number(document.getElementById("content").dataset.renders)'), rendersBeforeDrag);
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // Scroll lock and backdrop hit-testing must clear immediately on touchEnd (0ms delay).
+    assert.equal(await evaluate('document.body.classList.contains("has-bottom-sheet-open")'), false);
+    assert.equal(await evaluate('getComputedStyle(document.querySelector(".bottom-sheet-backdrop")).pointerEvents'), 'none');
+    await tap('other-action');
+    await wait(50);
+    assert.equal(await evaluate('document.getElementById("other-clicks").textContent'), '1');
+    assert.equal((await state()).closes, 1);
+
+    // 0ms immediate touch tap on an SVG path inside a button with 14px thumb drift (simulating suppressed native click) still triggers the button once.
+    await show();
+    await swipe('touch', false, 0);
+    const iconPt = await evaluate('(()=>{const r=document.getElementById("other-path").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+    await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [iconPt] });
+    await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: iconPt.x + 14, y: iconPt.y }] });
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await wait(120);
+    assert.equal(await evaluate('document.getElementById("other-clicks").textContent'), '1');
+
+    // 0ms immediate touch tap on the same opener reopens the sheet and stays open past 320ms.
+    await show();
+    await swipe('touch', false, 0);
+    await tap('opener');
+    await wait(350);
+    assert.deepEqual(await state(), { closes: 1, childCloses: 0, presses: 2, pings: 0 });
+    assert.equal(await evaluate('document.getElementById("content").dataset.closing'), 'false');
   });
   await t.test('the first touch after dismissal focuses an outside input', async () => {
     await show(); await swipe();
