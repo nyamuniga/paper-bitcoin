@@ -100,6 +100,7 @@ async fn test_check_redeem_status_spent_marks_success() {
         }],
         face_value_sats: 100,
         validation_hash: "hash123".to_string(),
+        p2pk_lock: None,
     };
 
     state.transactions.push(Transaction {
@@ -154,6 +155,7 @@ async fn test_check_redeem_status_unspent_marks_failed() {
         }],
         face_value_sats: 100,
         validation_hash: "hash123".to_string(),
+        p2pk_lock: None,
     };
 
     state.transactions.push(Transaction {
@@ -845,6 +847,7 @@ async fn test_direct_issue_recovery_never_overwrites_wallet_seed_on_disk() {
             hub_blinding_sessions_hex: vec![],
             hub_outputs: vec![],
             child_quotes: vec![],
+            p2pk_lock: None,
         }),
         amount: 64,
         fee: 0,

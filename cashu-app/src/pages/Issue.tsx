@@ -21,6 +21,20 @@ export const Issue = () => {
     setStrategy,
     fundMethod,
     setFundMethod,
+    p2pkEnabled,
+    setP2pkEnabled,
+    p2pkRecipient,
+    setP2pkRecipient,
+    p2pkRefundEnabled,
+    setP2pkRefundEnabled,
+    p2pkLocktimePreset,
+    setP2pkLocktimePreset,
+    p2pkError,
+    p2pkValid,
+    checkingNut11,
+    nut11Support,
+    unsupportedNut11Mints,
+    hasIssuerNostrKey,
     loading,
     invoicePayload,
     cancelInvoice,
@@ -106,6 +120,20 @@ export const Issue = () => {
       setStrategy={setStrategy}
       fundMethod={fundMethod}
       setFundMethod={setFundMethod}
+      p2pkEnabled={p2pkEnabled}
+      setP2pkEnabled={setP2pkEnabled}
+      p2pkRecipient={p2pkRecipient}
+      setP2pkRecipient={setP2pkRecipient}
+      p2pkRefundEnabled={p2pkRefundEnabled}
+      setP2pkRefundEnabled={setP2pkRefundEnabled}
+      p2pkLocktimePreset={p2pkLocktimePreset}
+      setP2pkLocktimePreset={setP2pkLocktimePreset}
+      p2pkError={p2pkError}
+      p2pkValid={p2pkValid}
+      checkingNut11={checkingNut11}
+      nut11Support={nut11Support}
+      unsupportedNut11Mints={unsupportedNut11Mints}
+      hasIssuerNostrKey={hasIssuerNostrKey}
       loading={loading}
       onIssue={handleIssue}
       onBack={() => setStep(2)}

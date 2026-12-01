@@ -22,6 +22,40 @@ pub async fn prepare_issue_multimint_note(
     allocations: &[(&str, u64)],
     strategy: ReserveStrategy,
 ) -> Result<(String, String, String, u64)> {
+    prepare_issue_multimint_note_with_lock(state, wallet_path, passphrase, allocations, strategy, None).await
+}
+
+pub async fn prepare_issue_multimint_note_with_lock(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    allocations: &[(&str, u64)],
+    strategy: ReserveStrategy,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
+) -> Result<(String, String, String, u64)> {
+    if allocations.is_empty() {
+        return Err(anyhow!("No mint allocations provided"));
+    }
+
+    let validated_lock = match p2pk_lock {
+        Some(lock) => Some(lock.validated().map_err(|e| anyhow!("{}", e))?),
+        None => None,
+    };
+
+    let active_mints: Vec<&str> = allocations
+        .iter()
+        .filter(|(_, amt)| *amt > 0)
+        .map(|(m, _)| *m)
+        .collect();
+    if active_mints.is_empty() {
+        return Err(anyhow!("All mint allocations are zero"));
+    }
+
+    // Mandatory pre-flight NUT-11 check across every selected mint before requesting quotes
+    if validated_lock.is_some() {
+        crate::client::verify_mints_support_nut11(&active_mints).await?;
+    }
+
     let hub_mint = allocations[0].0;
     let mut total_face_value = 0;
 
@@ -48,16 +82,21 @@ pub async fn prepare_issue_multimint_note(
 
     let actual_allocations = futures::future::join_all(fee_futures).await;
 
-    // Pre-flight QR capacity check before requesting quotes or spending funds:
-    // Each proof adds ~212 high-entropy bytes (~318 Base45 chars); QR v40 EcLevel::L holds ~4,296 alphanumeric chars (~12 proofs max).
+    // Pre-flight QR capacity check before requesting quotes or spending funds
     let estimated_proof_count: usize = actual_allocations
         .iter()
         .map(|(_, amt)| ecash_core::types::split_into_powers_of_2(*amt).len())
         .sum();
-    if estimated_proof_count > 12 {
+    let mint_url_refs: Vec<&str> = actual_allocations.iter().map(|(m, _)| m.as_str()).collect();
+    if let Err(e) = ecash_core::compact::check_note_qr_capacity(
+        &mint_url_refs,
+        estimated_proof_count,
+        validated_lock.as_ref(),
+    ) {
         return Err(anyhow!(
-            "This note would require {} proofs, which exceeds printable QR code capacity (max 12). Please choose a rounder amount or fewer mints.",
-            estimated_proof_count
+            "This note would require {} proofs and exceeds printable QR code capacity ({}). Please choose a rounder amount or fewer mints.",
+            estimated_proof_count,
+            e
         ));
     }
 
@@ -96,14 +135,26 @@ pub async fn prepare_issue_multimint_note(
     let note_seed_hex = state.next_note_seed_hex()?;
     let mut note_deriv = TokenDerivation::from_hex(&note_seed_hex)?;
 
-    let mut hub_denoms = ecash_core::types::split_into_powers_of_2(actual_allocations[0].1);
+    let hub_main_denoms = ecash_core::types::split_into_powers_of_2(actual_allocations[0].1);
+    let mut hub_child_funding_denoms = Vec::new();
     for (_, amt, _, _, fee) in &other_quotes {
-        hub_denoms.extend(ecash_core::types::split_into_powers_of_2(amt + fee));
+        hub_child_funding_denoms.extend(ecash_core::types::split_into_powers_of_2(amt + fee));
     }
 
     let mut sessions = Vec::new();
     let mut outputs = Vec::new();
-    for &d in &hub_denoms {
+    // Hub's own note proofs: P2PK-locked if lock is enabled.
+    for &d in &hub_main_denoms {
+        let index = note_deriv.index;
+        let sess = match &validated_lock {
+            Some(lock) => note_deriv.next_p2pk_session(lock),
+            None => note_deriv.next_session(),
+        };
+        outputs.push(serde_json::json!({"amount": d, "id": hub_keyset.id, "B_": sess.b_prime_hex()}));
+        sessions.push((sess, index));
+    }
+    // Temporary Hub funding proofs melted immediately to pay child mint invoices: always unlocked.
+    for &d in &hub_child_funding_denoms {
         let index = note_deriv.index;
         let sess = note_deriv.next_session();
         outputs.push(serde_json::json!({"amount": d, "id": hub_keyset.id, "B_": sess.b_prime_hex()}));
@@ -126,6 +177,7 @@ pub async fn prepare_issue_multimint_note(
             hub_blinding_sessions_hex: sessions.iter().map(|(s, _)| s.to_session_hex()).collect(),
             hub_outputs: outputs.clone(),
             child_quotes: other_quotes,
+            p2pk_lock: validated_lock,
         }),
         amount: total_face_value,
         fee: total_hub_needed - total_face_value,
@@ -307,7 +359,10 @@ pub async fn resume_issue_note(
         let mut b_out = Vec::new();
         for &d in &denoms {
             let index = note_deriv.index;
-            let sess = note_deriv.next_session();
+            let sess = match &issue_data.p2pk_lock {
+                Some(lock) => note_deriv.next_p2pk_session(lock),
+                None => note_deriv.next_session(),
+            };
             // We use a dummy keyset id for now, it will be overridden if we fetch keyset
             b_out.push(serde_json::json!({"amount": d, "id": "placeholder", "B_": sess.b_prime_hex()}));
             b_sess.push((d, sess, index));
@@ -407,7 +462,8 @@ pub async fn resume_issue_note(
     // Fetch block height BEFORE removing note proofs from state.proofs so a crash during
     // external block-height lookup cannot leave proofs deleted with data.note == None.
     let public_entries: Vec<_> = entries.iter().map(|e| e.to_public()).collect();
-    let validation_hash = compute_validation_hash(&public_entries);
+    let validation_hash =
+        compute_note_validation_hash(&public_entries, issue_data.p2pk_lock.as_ref());
     let serial = serial_from_hash(&validation_hash);
     let block_height = crate::get_block_height().await;
 
@@ -422,6 +478,7 @@ pub async fn resume_issue_note(
             entries: public_entries,
             validation_hash: validation_hash.clone(),
             face_value_sats: original_amount,
+            p2pk_lock: issue_data.p2pk_lock.clone(),
         },
         private_data: PrivateNoteData { master_seed_hex: issue_data.master_seed_hex.clone() },
     };
@@ -456,7 +513,24 @@ where
     F: FnOnce(String, String, u64) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let (tx_id, hub_mint, inv, total) = prepare_issue_multimint_note(state, wallet_path, passphrase, allocations, strategy).await?;
+    issue_multimint_note_with_lock(state, wallet_path, passphrase, allocations, strategy, None, on_invoice).await
+}
+
+pub async fn issue_multimint_note_with_lock<F, Fut>(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    allocations: &[(&str, u64)],
+    strategy: ReserveStrategy,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
+    on_invoice: F,
+) -> Result<PhysicalNote>
+where
+    F: FnOnce(String, String, u64) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let (tx_id, hub_mint, inv, total) =
+        prepare_issue_multimint_note_with_lock(state, wallet_path, passphrase, allocations, strategy, p2pk_lock).await?;
     on_invoice(hub_mint.clone(), inv, total).await;
     
     let hub_client = MintClient::new(&hub_mint);

@@ -13,6 +13,7 @@ fn main() {
             entries: vec![],
             face_value_sats: 100,
             validation_hash: "hash0000hash0000hash0000hash0000".to_string(),
+            p2pk_lock: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: "seed0000".to_string(),

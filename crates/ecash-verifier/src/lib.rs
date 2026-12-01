@@ -22,7 +22,8 @@
 use std::collections::HashMap;
 
 use ecash_core::{
-    dhke::{compute_validation_hash, point_from_hex},
+    dhke::{compute_note_validation_hash, point_from_hex},
+    p2pk::P2pkLock,
     types::PublicNoteData,
 };
 
@@ -177,8 +178,21 @@ impl OfflineVerifier {
             };
         }
 
+        // ── 4b. Validate optional P2PK lock metadata ──────────────────────
+        let validated_lock = match &data.p2pk_lock {
+            Some(lock) => match lock.clone().validated() {
+                Ok(valid) => Some(valid),
+                Err(e) => {
+                    return VerificationResult::InvalidFormat {
+                        reason: format!("Invalid P2PK lock metadata: {}", e),
+                    };
+                }
+            },
+            None => None,
+        };
+
         // ── 5. Integrity hash ─────────────────────────────────────────────
-        let expected = compute_validation_hash(&data.entries);
+        let expected = compute_note_validation_hash(&data.entries, validated_lock.as_ref());
         if expected != data.validation_hash {
             return VerificationResult::IntegrityMismatch;
         }
@@ -189,12 +203,14 @@ impl OfflineVerifier {
                 face_value_sats: if data.face_value_sats > 0 { data.face_value_sats } else { total_sats },
                 proof_total_sats: total_sats,
                 mint_urls: all_mints,
+                p2pk_lock: validated_lock,
             }
         } else {
             VerificationResult::ValidUntrusted {
                 face_value_sats: if data.face_value_sats > 0 { data.face_value_sats } else { total_sats },
                 proof_total_sats: total_sats,
                 mint_urls: all_mints,
+                p2pk_lock: validated_lock,
             }
         }
     }
@@ -218,6 +234,8 @@ pub enum VerificationResult {
         /// Sum of all proof amounts, which includes fee reserves (always ≥ face value).
         proof_total_sats: u64,
         mint_urls: Vec<String>,
+        /// Optional NUT-11 P2PK lock attached to this note.
+        p2pk_lock: Option<P2pkLock>,
     },
     /// Structural, value and integrity checks passed, but at least one mint is untrusted.
     /// DLEQ is checked for mints with loaded keys and skipped for untrusted mints without keys.
@@ -225,6 +243,7 @@ pub enum VerificationResult {
         face_value_sats: u64,
         proof_total_sats: u64,
         mint_urls: Vec<String>,
+        p2pk_lock: Option<P2pkLock>,
     },
     /// Mint URL not in trusted list.
     UntrustedMint { url: String },
@@ -301,23 +320,39 @@ impl OfflineVerifier {
 /// Human-readable one-line summary for terminal output.
 pub fn fmt_result(r: &VerificationResult) -> String {
     match r {
-        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             let mints = mint_urls.join(", ");
+            let lock_suffix = p2pk_lock
+                .as_ref()
+                .map(|l| {
+                    let short_pk = if l.pubkey.len() > 16 {
+                        format!("{}…{}", &l.pubkey[..10], &l.pubkey[l.pubkey.len() - 6..])
+                    } else {
+                        l.pubkey.clone()
+                    };
+                    format!(" [P2PK: {}]", short_pk)
+                })
+                .unwrap_or_default();
             if *proof_total_sats > *face_value_sats {
                 format!(
-                    "✅  VALID — {} sats face value  ({} sats in proofs, {} sats fee reserves) @ {}",
+                    "✅  VALID — {} sats face value  ({} sats in proofs, {} sats fee reserves) @ {}{}",
                     face_value_sats,
                     proof_total_sats,
                     proof_total_sats - face_value_sats,
-                    mints
+                    mints,
+                    lock_suffix
                 )
             } else {
-                format!("✅  VALID — {} sats @ {}", face_value_sats, mints)
+                format!("✅  VALID — {} sats @ {}{}", face_value_sats, mints, lock_suffix)
             }
         }
-        VerificationResult::ValidUntrusted { face_value_sats, mint_urls, .. } => {
+        VerificationResult::ValidUntrusted { face_value_sats, mint_urls, p2pk_lock, .. } => {
             let mints = mint_urls.join(", ");
-            format!("✅  VALID FORMAT — {} sats @ {}\n    ⚠️ MINT NOT TRUSTED/KEYS NOT LOADED", face_value_sats, mints)
+            let lock_suffix = if p2pk_lock.is_some() { " [P2PK LOCKED]" } else { "" };
+            format!(
+                "✅  VALID FORMAT — {} sats @ {}{}\n    ⚠️ MINT NOT TRUSTED/KEYS NOT LOADED",
+                face_value_sats, mints, lock_suffix
+            )
         }
         VerificationResult::UntrustedMint { url } => format!(
             "⚠️   UNTRUSTED MINT — {}\n    Add this mint to your trusted list before accepting.",

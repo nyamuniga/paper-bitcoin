@@ -21,11 +21,19 @@ use crate::commands::auth::AppState;
 use tauri::State;
 
 #[tauri::command]
+pub async fn check_mints_nut11(
+    mint_urls: Vec<String>,
+) -> CommandResult<std::collections::HashMap<String, bool>> {
+    Ok(ecash_wallet::client::check_mints_nut11(&mint_urls).await)
+}
+
+#[tauri::command]
 pub async fn issue_note(
     state: State<'_, AppState>,
     sats: u64,
     mint_urls: Vec<String>,
     strategy: String,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
 ) -> CommandResult<PendingIssue> {
     if mint_urls.is_empty() {
         return Err(crate::error::CommandError("No mints selected".to_string()));
@@ -51,14 +59,16 @@ pub async fn issue_note(
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
 
-    let (tx_id, hub_mint, invoice, total_sats) = ecash_wallet::prepare_issue_multimint_note(
-        w_state,
-        &path,
-        &passphrase,
-        &actual_allocs,
-        reserve_strat,
-    )
-    .await?;
+    let (tx_id, hub_mint, invoice, total_sats) =
+        ecash_wallet::prepare_issue_multimint_note_with_lock(
+            w_state,
+            &path,
+            &passphrase,
+            &actual_allocs,
+            reserve_strat,
+            p2pk_lock,
+        )
+        .await?;
 
     Ok(PendingIssue {
         tx_id,
@@ -117,6 +127,7 @@ pub async fn issue_note_direct(
     state: State<'_, AppState>,
     sats: u64,
     mint_urls: Vec<String>,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
 ) -> CommandResult<IssuedNote> {
     if mint_urls.is_empty() {
         return Err(crate::error::CommandError("No mints selected".to_string()));
@@ -142,9 +153,15 @@ pub async fn issue_note_direct(
     let note = {
         let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
         let w_state = wallet_guard.as_mut().unwrap();
-        ecash_wallet::direct::issue_direct_note(w_state, &path, &passphrase, &allocs_refs)
-            .await
-            .map_err(|e| crate::error::CommandError(e.to_string()))?
+        ecash_wallet::direct::issue_direct_note_with_lock(
+            w_state,
+            &path,
+            &passphrase,
+            &allocs_refs,
+            p2pk_lock,
+        )
+        .await
+        .map_err(|e| crate::error::CommandError(e.to_string()))?
     };
 
     let bin = ecash_core::compact::encode_full_note(&note)

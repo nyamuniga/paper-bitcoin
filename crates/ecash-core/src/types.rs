@@ -93,6 +93,9 @@ pub struct PublicNoteData {
     /// Proofs include extra fee reserves, so the proof sum is always ≥ this value.
     #[serde(default)]
     pub face_value_sats: u64,
+    /// Optional NUT-11 P2PK spending lock applied to all proofs on this note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2pk_lock: Option<crate::p2pk::P2pkLock>,
 }
 
 /// The data hidden UNDER the tamper-evident seal.
@@ -228,6 +231,9 @@ pub struct IssueTransactionData {
     // Store child mint quotes: (mint, amt, qid, inv, fee)
     #[serde(default)]
     pub child_quotes: Vec<(String, u64, String, String, u64)>,
+    /// Optional NUT-11 P2PK lock applied to the issued note proofs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2pk_lock: Option<crate::p2pk::P2pkLock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

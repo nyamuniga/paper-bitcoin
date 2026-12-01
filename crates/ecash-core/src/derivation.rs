@@ -115,6 +115,29 @@ impl TokenDerivation {
         crate::dhke::BlindingSession::with_blinding_factor(&secret, &r_bytes)
     }
 
+    /// Derive a NUT-11 P2PK `BlindingSession` at a fixed index using the deterministic
+    /// P2PK nonce and seed-derived blinding factor.
+    pub fn p2pk_session_at(
+        &self,
+        index: u64,
+        lock: &crate::p2pk::P2pkLock,
+    ) -> crate::dhke::BlindingSession {
+        let nonce_hex = self.p2pk_nonce_at(index);
+        let secret = crate::p2pk::build_p2pk_secret(&nonce_hex, lock);
+        let r_bytes = self.blinding_factor_at(index);
+        crate::dhke::BlindingSession::with_blinding_factor(&secret, &r_bytes)
+    }
+
+    /// Derive a NUT-11 P2PK `BlindingSession` at `self.index` and advance `self.index`.
+    pub fn next_p2pk_session(
+        &mut self,
+        lock: &crate::p2pk::P2pkLock,
+    ) -> crate::dhke::BlindingSession {
+        let idx = self.index;
+        self.index += 1;
+        self.p2pk_session_at(idx, lock)
+    }
+
     /// Legacy `BlindingSession` derivation where `r` was derived directly from `secret`.
     /// Retained strictly as a fallback for recovering or verifying pre-v0.1.13 notes/proofs.
     pub fn session_at_legacy(&self, index: u64) -> crate::dhke::BlindingSession {

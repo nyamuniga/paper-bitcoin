@@ -59,6 +59,7 @@ pub async fn decode_bin(bin_b64: String) -> CommandResult<serde_json::Value> {
             "type": "full",
             "amount_sats": note.amount_sats,
             "validation_hash": note.validation_hash,
+            "p2pk_lock": note.public_data.p2pk_lock,
             "public_data": note.public_data,
             "note": note
         }));
@@ -70,6 +71,7 @@ pub async fn decode_bin(bin_b64: String) -> CommandResult<serde_json::Value> {
             "type": "public",
             "amount_sats": dec.face_value_sats,
             "validation_hash": dec.data.validation_hash,
+            "p2pk_lock": dec.data.p2pk_lock,
             "public_data": dec.data
         }));
     }
@@ -118,17 +120,24 @@ pub async fn verify_note(
     }
 
     // Cached trusted keys: mint_url -> keyset_id -> (amount -> pk).
-    let (trusted_keys, known_mints): (HashMap<String, KeysetMap>, Vec<String>) =
-        match state.lock_and_get_wallet().await {
-            Ok((wallet_guard, _, _)) => {
-                if let Some(ref w_state) = *wallet_guard {
-                    (w_state.trusted_keys.clone(), w_state.mints.clone())
-                } else {
-                    (HashMap::new(), Vec::new())
-                }
+    let (trusted_keys, known_mints, nostr_privkey): (
+        HashMap<String, KeysetMap>,
+        Vec<String>,
+        Option<String>,
+    ) = match state.lock_and_get_wallet().await {
+        Ok((wallet_guard, _, _)) => {
+            if let Some(ref w_state) = *wallet_guard {
+                (
+                    w_state.trusted_keys.clone(),
+                    w_state.mints.clone(),
+                    w_state.get_nostr_privkey().map(str::to_string),
+                )
+            } else {
+                (HashMap::new(), Vec::new(), None)
             }
-            Err(_) => (HashMap::new(), Vec::new()),
-        };
+        }
+        Err(_) => (HashMap::new(), Vec::new(), None),
+    };
 
     let mut verifier = ecash_verifier::OfflineVerifier::new();
     
@@ -202,39 +211,61 @@ pub async fn verify_note(
         _ => "unknown",
     };
 
+    let now_secs = ecash_wallet::p2pk::current_unix_secs();
+
     match res {
         ecash_verifier::VerificationResult::Valid {
             face_value_sats,
             proof_total_sats,
             mint_urls,
-        } => Ok(serde_json::json!({
-            "success": true,
-            "untrusted": false,
-            "mints": mint_urls,
-            "face_value_sats": face_value_sats,
-            "proof_total_sats": proof_total_sats,
-            "spend_state": spend_state_str,
-            "validation_hash": hash,
-            "serial_number": serial,
-            "block_height": block_height,
-            "key_ids": key_ids,
-        })),
+            p2pk_lock,
+        } => {
+            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
+                p2pk_lock.as_ref(),
+                nostr_privkey.as_deref(),
+                now_secs,
+            );
+            Ok(serde_json::json!({
+                "success": true,
+                "untrusted": false,
+                "mints": mint_urls,
+                "face_value_sats": face_value_sats,
+                "proof_total_sats": proof_total_sats,
+                "spend_state": spend_state_str,
+                "validation_hash": hash,
+                "serial_number": serial,
+                "block_height": block_height,
+                "key_ids": key_ids,
+                "p2pk_lock": p2pk_lock,
+                "lock_authorization": lock_authorization,
+            }))
+        }
         ecash_verifier::VerificationResult::ValidUntrusted {
             face_value_sats,
             proof_total_sats,
             mint_urls,
-        } => Ok(serde_json::json!({
-            "success": true,
-            "untrusted": true,
-            "mints": mint_urls,
-            "face_value_sats": face_value_sats,
-            "proof_total_sats": proof_total_sats,
-            "spend_state": spend_state_str,
-            "validation_hash": hash,
-            "serial_number": serial,
-            "block_height": block_height,
-            "key_ids": key_ids,
-        })),
+            p2pk_lock,
+        } => {
+            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
+                p2pk_lock.as_ref(),
+                nostr_privkey.as_deref(),
+                now_secs,
+            );
+            Ok(serde_json::json!({
+                "success": true,
+                "untrusted": true,
+                "mints": mint_urls,
+                "face_value_sats": face_value_sats,
+                "proof_total_sats": proof_total_sats,
+                "spend_state": spend_state_str,
+                "validation_hash": hash,
+                "serial_number": serial,
+                "block_height": block_height,
+                "key_ids": key_ids,
+                "p2pk_lock": p2pk_lock,
+                "lock_authorization": lock_authorization,
+            }))
+        }
         _ => Err(crate::error::CommandError(format!(
             "Verification failed: {:?}",
             res

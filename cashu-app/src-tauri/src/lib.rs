@@ -67,6 +67,7 @@ pub fn run() {
             commands::wallet::add_mint,
             commands::wallet::remove_mint,
             commands::wallet::clean_wallet,
+            commands::issue::check_mints_nut11,
             commands::issue::issue_note,
             commands::issue::issue_note_direct,
             commands::issue::get_pdf_from_bin,

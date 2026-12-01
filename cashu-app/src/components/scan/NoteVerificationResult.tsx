@@ -1,39 +1,78 @@
 import React from 'react';
-import { CheckCircle, Loader2 } from 'lucide-react';
+import { CheckCircle, Loader2, Lock } from 'lucide-react';
+import type { DecodedNoteInfo, NoteVerifyResult } from '../../services/noteNativeAdapter';
+import {
+  describeLockAuthorization,
+  formatLocktimeDate,
+  formatPubkeyAsNpub,
+  formatShortPubkey,
+} from '../../services/noteP2pk';
 
 interface NoteVerificationResultProps {
-  noteInfo: any;
+  noteInfo: DecodedNoteInfo;
   verified: boolean | null;
-  verifyResult: any;
+  verifyResult: NoteVerifyResult | null;
   loading: boolean;
   error: string | null;
   onVerify: () => void;
 }
 
-export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({ 
-  noteInfo, verified, verifyResult, loading, error, onVerify 
+export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
+  noteInfo,
+  verified,
+  verifyResult,
+  loading,
+  error,
+  onVerify,
 }) => {
+  const lock = verifyResult?.p2pk_lock ?? noteInfo.p2pk_lock ?? null;
+  const lockAuth = lock
+    ? describeLockAuthorization(verifyResult?.lock_authorization, lock)
+    : null;
+
   return (
     <>
       <div className="text-center">
-        {noteInfo.type === 'public' && (
-          <div className="mb-2">
+        <div className="mb-2 flex items-center justify-center gap-2 flex-wrap">
+          {noteInfo.type === 'public' && (
             <span className="bg-primary/10 text-primary text-[10px] font-bold px-2 py-1 rounded border border-primary/20 text-label-caps font-label-caps">
               VERIFICATION ONLY
             </span>
-          </div>
-        )}
-        <h2 className="text-headline-lg-mobile font-headline-lg-mobile text-on-surface mb-1">E-Cash Note (₿{noteInfo.amount_sats})</h2>
-        <div className="text-xs text-on-surface-variant font-mono break-all opacity-70">{noteInfo.validation_hash}</div>
+          )}
+          {lock && (
+            <span className="inline-flex items-center gap-1 bg-primary/15 text-primary text-[10px] font-bold px-2 py-1 rounded border border-primary/30 text-label-caps font-label-caps">
+              <Lock size={11} />
+              P2PK LOCKED
+            </span>
+          )}
+        </div>
+        <h2 className="text-headline-lg-mobile font-headline-lg-mobile text-on-surface mb-1">
+          E-Cash Note (₿{noteInfo.amount_sats ?? noteInfo.amount ?? 0})
+        </h2>
+        <div className="text-xs text-on-surface-variant font-mono break-all opacity-70">
+          {noteInfo.validation_hash}
+        </div>
       </div>
 
       <div className="flex justify-center space-x-2">
         <button
           onClick={onVerify}
           disabled={loading || verified === true}
-          className={`w-full font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed ${verified ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-surface-container-highest hover:bg-surface-bright text-on-surface border border-outline-variant/30'}`}
+          className={`w-full font-bold py-4 rounded-2xl transition-all flex justify-center items-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
+            verified
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+              : 'bg-surface-container-highest hover:bg-surface-bright text-on-surface border border-outline-variant/30'
+          }`}
         >
-          {loading ? <Loader2 className="animate-spin w-5 h-5" /> : verified ? <><CheckCircle className="w-5 h-5" /> Verified</> : 'Verify Cryptographic Proofs'}
+          {loading ? (
+            <Loader2 className="animate-spin w-5 h-5" />
+          ) : verified ? (
+            <>
+              <CheckCircle className="w-5 h-5" /> Verified
+            </>
+          ) : (
+            'Verify Cryptographic Proofs'
+          )}
         </button>
       </div>
 
@@ -51,16 +90,56 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
                 <span className="w-32 text-on-surface-variant flex-shrink-0">Block height</span>
                 <span className="font-mono text-xs">{verifyResult.block_height}</span>
               </div>
-              <div className="flex items-center text-on-surface">
-                <span className="w-32 text-on-surface-variant flex-shrink-0">Validation hash</span>
-                <span className="font-mono text-xs truncate" title={verifyResult.validation_hash}>
-                  {verifyResult.validation_hash.substring(0, 12)}...{verifyResult.validation_hash.substring(verifyResult.validation_hash.length - 10)}
-                </span>
-                <span className="text-emerald-400 ml-1 ml-auto text-xs font-bold">(MATCHES)</span>
-              </div>
+              {verifyResult.validation_hash && (
+                <div className="flex items-center text-on-surface">
+                  <span className="w-32 text-on-surface-variant flex-shrink-0">Validation hash</span>
+                  <span className="font-mono text-xs truncate" title={verifyResult.validation_hash}>
+                    {verifyResult.validation_hash.substring(0, 12)}...
+                    {verifyResult.validation_hash.substring(verifyResult.validation_hash.length - 10)}
+                  </span>
+                  <span className="text-emerald-400 ml-auto text-xs font-bold">(MATCHES)</span>
+                </div>
+              )}
               <div className="flex items-center text-on-surface">
                 <span className="w-32 text-on-surface-variant flex-shrink-0">Key ID(s)</span>
-                <span className="font-mono text-[10px] break-all">{verifyResult.key_ids?.join(", ")}</span>
+                <span className="font-mono text-[10px] break-all">
+                  {verifyResult.key_ids?.join(', ')}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {lock && lockAuth && (
+            <div className="mb-4 pb-4 border-b border-outline-variant/20 border-dashed space-y-2">
+              <div className="flex items-center text-on-surface">
+                <span className="w-32 text-on-surface-variant flex-shrink-0">Locked To</span>
+                <span
+                  className="font-mono text-xs truncate"
+                  title={formatPubkeyAsNpub(lock.pubkey)}
+                >
+                  {formatShortPubkey(lock.pubkey)}
+                </span>
+              </div>
+              {lock.locktime ? (
+                <div className="flex items-center text-on-surface">
+                  <span className="w-32 text-on-surface-variant flex-shrink-0">Refund After</span>
+                  <span className="font-mono text-xs">{formatLocktimeDate(lock.locktime)}</span>
+                </div>
+              ) : null}
+              <div
+                className={`p-3 rounded-xl border text-xs font-sans ${
+                  lockAuth.tone === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                    : lockAuth.tone === 'warning'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                    : 'bg-error/10 border-error/30 text-error'
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <Lock size={13} />
+                  {lockAuth.headline}
+                </div>
+                <div className="opacity-90 mt-1">{lockAuth.detail}</div>
               </div>
             </div>
           )}
@@ -80,7 +159,8 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
             </div>
           ) : (
             <div className="flex items-center text-emerald-400">
-              <CheckCircle className="w-4 h-4 mr-2 flex-shrink-0" /> Amount perfectly matches proofs (₿{verifyResult.face_value_sats})
+              <CheckCircle className="w-4 h-4 mr-2 flex-shrink-0" /> Amount perfectly matches proofs (₿
+              {verifyResult.face_value_sats})
             </div>
           )}
           {verifyResult.untrusted ? (
@@ -124,7 +204,12 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
             <div className="text-on-surface-variant mb-2 opacity-70">Associated Mints:</div>
             <div className="space-y-1">
               {verifyResult.mints.map((m: string) => (
-                <div key={m} className="text-xs text-on-surface break-all opacity-90 pl-2 border-l-2 border-primary/30">{m}</div>
+                <div
+                  key={m}
+                  className="text-xs text-on-surface break-all opacity-90 pl-2 border-l-2 border-primary/30"
+                >
+                  {m}
+                </div>
               ))}
             </div>
           </div>

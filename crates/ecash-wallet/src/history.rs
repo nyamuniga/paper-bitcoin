@@ -930,17 +930,31 @@ pub async fn check_transaction_status_legacy(state: &mut WalletState, wallet_pat
         .await;
 
         if !issue_data.master_seed_hex.is_empty() {
+            let can_spend_recovered_note = crate::p2pk::ensure_lock_spendable(
+                issue_data.p2pk_lock.as_ref(),
+                state.get_nostr_privkey(),
+                crate::p2pk::current_unix_secs(),
+            )
+            .is_ok();
             // Never pass wallet_path with a mutated seed_hex — restore strictly in memory!
-            if let Ok(note_proofs_by_mint) = crate::restore::restore_proofs_for_seed_in_memory(
+            // Only credit P2PK-locked note proofs back to spendable balance if this wallet can spend them.
+            if let Ok(note_proofs_by_mint) = crate::restore::restore_proofs_for_seed_in_memory_with_lock(
                 &issue_data.master_seed_hex,
                 mints,
                 0,
                 100,
+                issue_data.p2pk_lock.as_ref(),
             )
             .await
             {
                 for (mint, proofs) in note_proofs_by_mint {
-                    state.proofs.entry(mint).or_default().extend(proofs);
+                    let spendable: Vec<_> = proofs
+                        .into_iter()
+                        .filter(|p| !crate::p2pk::is_p2pk_secret(&p.secret) || can_spend_recovered_note)
+                        .collect();
+                    if !spendable.is_empty() {
+                        state.proofs.entry(mint).or_default().extend(spendable);
+                    }
                 }
             }
         }

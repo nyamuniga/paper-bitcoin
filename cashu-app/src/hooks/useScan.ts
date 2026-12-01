@@ -1,29 +1,19 @@
 import { useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from '../store/wallet';
 import { useNavigate } from 'react-router-dom';
 import { parseBitcoinInput } from '../utils/bitcoinValidation';
 import { validateLnurlPay } from './useLnurlValidation';
 import { isCashuRequest } from '../services/cashuRequests';
+import {
+  decodeNoteBin,
+  redeemNoteDirect,
+  redeemNoteLightning,
+  verifyNoteBin,
+  type DecodedNoteInfo,
+  type NoteVerifyResult,
+} from '../services/noteNativeAdapter';
 
-export interface DecodedNoteInfo {
-  sats?: number;
-  amount: number;
-  face_value_sats?: number;
-  mint_url?: string;
-  serial?: string;
-  type?: string;
-  [key: string]: unknown;
-}
-
-export interface NoteVerifyResult {
-  success: boolean;
-  status?: string;
-  message?: string;
-  proof_total_sats: number;
-  face_value_sats: number;
-  [key: string]: unknown;
-}
+export type { DecodedNoteInfo, NoteVerifyResult };
 
 export const useScan = () => {
   const [binB64, setBinB64] = useState<string>('');
@@ -75,13 +65,10 @@ export const useScan = () => {
     }
 
     if (parsed.type === 'lnurl' || parsed.type === 'lnurl-pay') {
-      // Validate the Lightning Address / LNURL before handing off to the send flow
-      // (covers camera scans, which bypass the live check on the paste box).
       setLoading(true);
       const entry = await validateLnurlPay(parsed.addressOrInvoice);
       setLoading(false);
       if (entry.error) {
-        // Put it in the paste box so the inline validation pill explains why
         setBinB64(trimmed);
         return;
       }
@@ -92,9 +79,10 @@ export const useScan = () => {
     setLoading(true);
     setError(null);
     setVerified(null);
+    setVerifyResult(null);
     setNoteInfo(null);
     try {
-      const res = await invoke<DecodedNoteInfo>('decode_bin', { binB64: trimmed });
+      const res = await decodeNoteBin(trimmed);
       setNoteInfo(res);
       setBinB64(trimmed);
     } catch (e: unknown) {
@@ -106,13 +94,13 @@ export const useScan = () => {
   const handleVerify = async () => {
     setLoading(true);
     try {
-      const res = await invoke<NoteVerifyResult>('verify_note', { binB64 });
+      const res = await verifyNoteBin(binB64);
       if (res.success) {
         setVerified(true);
         setVerifyResult(res);
       }
     } catch (e: unknown) {
-      setError("Verification failed: " + String(e));
+      setError('Verification failed: ' + String(e));
       setVerified(false);
     }
     setLoading(false);
@@ -126,14 +114,14 @@ export const useScan = () => {
     setError(null);
     try {
       if (redeemMethod === 'wallet') {
-        await invoke<void>('redeem_note_direct', { binB64 });
+        await redeemNoteDirect(binB64);
       } else {
-        await invoke<void>('redeem_note', { binB64, invoice: invoice.trim() });
+        await redeemNoteLightning(binB64, invoice.trim());
       }
       setRedeemSuccess(true);
       await refreshWallet();
     } catch (e: unknown) {
-      setError("Redeem failed: " + String(e));
+      setError('Redeem failed: ' + String(e));
     }
     setRedeeming(false);
   };
@@ -158,6 +146,6 @@ export const useScan = () => {
     setRedeemMethod,
     handleDecode,
     handleVerify,
-    handleRedeem
+    handleRedeem,
   };
 };

@@ -107,6 +107,7 @@ async fn test_redemption_integration() {
         ],
         validation_hash: "".to_string(),
         face_value_sats: 64,
+        p2pk_lock: None,
     };
 
     let mut real_public_data = public_data.clone();
@@ -270,6 +271,7 @@ async fn test_reconstruct_token_seed_derived_and_legacy() {
         entries: vec![entry],
         validation_hash,
         face_value_sats: 64,
+        p2pk_lock: None,
     };
 
     let reconstructed = reconstruct_token(&public_data, master_seed_hex).await.expect("reconstruct_token failed on seed-derived note");

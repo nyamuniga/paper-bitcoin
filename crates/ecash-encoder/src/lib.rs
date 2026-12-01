@@ -60,23 +60,54 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
     } else {
         "#33691E" // Green for Dynamic strategy
     };
-// if(!bg_b64_large.is_empty()){
-//     Ok(build_large_svg(
-//         &bg_b64_large, 
-//         &amount_num,
-//         &amount_unit,
-//         &mint_display,
-//         &note.serial,
-//         &keyset_display,
-//         &issued,
-//         full_hash,
-//         &pub_qr,
-//         &priv_qr,
-//         amt_color,
-//     ))}
+
+    let (subtitle_text, priv_warn_text, lock_svg_block) =
+        if let Some(ref lock) = note.public_data.p2pk_lock {
+            let short_pk = if lock.pubkey.len() > 20 {
+                format!("{}…{}", &lock.pubkey[..12], &lock.pubkey[lock.pubkey.len() - 8..])
+            } else {
+                lock.pubkey.clone()
+            };
+            let lock_target = if lock.is_multisig() {
+                format!(
+                    "{}-OF-{} MULTISIG ({})",
+                    lock.n_sigs,
+                    1 + lock.extra_pubkeys.len(),
+                    short_pk
+                )
+            } else {
+                short_pk
+            };
+            let refund_line = lock
+                .locktime
+                .map(|lt| {
+                    format!(
+                        r#"<text x="640" y="458" class="lbl">REFUND AFTER</text>
+<text x="760" y="458" class="val">{}</text>"#,
+                        format_utc_date(lt)
+                    )
+                })
+                .unwrap_or_default();
+            let block = format!(
+                r#"<text x="640" y="422" class="lbl">P2PK LOCKED TO</text>
+<text x="640" y="438" class="val">{lock_target}</text>
+{refund_line}"#
+            );
+            (
+                "P2PK LOCKED NOTE • KEY-GATED REDEMPTION",
+                "SEALED SEED • REQUIRES AUTHORIZED KEY TO REDEEM",
+                block,
+            )
+        } else {
+            (
+                "BEARER TOKEN • REDEEMABLE FOR BITCOIN",
+                "DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS",
+                String::new(),
+            )
+        };
+
     Ok(build_svg(
         &bg_b64,
-        
         &amount_num,
         &amount_unit,
         &mint_display,
@@ -87,6 +118,9 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
         &pub_qr,
         &priv_qr,
         amt_color,
+        subtitle_text,
+        priv_warn_text,
+        &lock_svg_block,
     ))
 }
 
@@ -138,8 +172,25 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// Format a Unix timestamp (seconds) as `YYYY-MM-DD UTC` without external date crates.
+fn format_utc_date(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} UTC", year, m, d)
+}
+
 // ─── SVG template ────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn build_svg(
     bg_b64: &str,
     amount_num: &str,
@@ -152,6 +203,9 @@ fn build_svg(
     pub_qr: &str,
     priv_qr: &str,
     amt_color: &str,
+    subtitle_text: &str,
+    priv_warn_text: &str,
+    lock_svg_block: &str,
 ) -> String {
     format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -252,7 +306,7 @@ RESERVE BANK OF ECASH
 </text>
 
 <text x="740" y="100" class="sub">
-BEARER TOKEN • REDEEMABLE FOR BITCOIN
+{subtitle_text}
 </text>
 
 <!-- ===================================================== -->
@@ -325,6 +379,8 @@ MINT ENDPOINT
 {mint_url}
 </text>
 
+{lock_svg_block}
+
 <!-- ===================================================== -->
 <!-- PRIVATE QR -->
 <!-- FITS RIGHT SQUARE -->
@@ -345,7 +401,7 @@ MINT ENDPOINT
     y="495"
     text-anchor="middle"
     class="warn">
-DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS
+{priv_warn_text}
 </text>
 
 
@@ -403,6 +459,9 @@ DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS
         pub_qr = pub_qr,
         priv_qr = priv_qr,
         amt_color = amt_color,
+        subtitle_text = subtitle_text,
+        priv_warn_text = priv_warn_text,
+        lock_svg_block = lock_svg_block,
     )
 }
 

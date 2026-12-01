@@ -14,12 +14,15 @@ interface RedeemNoteFormProps {
   setRedeemMethod: (method: 'lightning' | 'wallet') => void;
   hasExtraProofs: boolean;
   isSpent?: boolean;
+  lockBlockedReason?: string | null;
 }
 
 export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({ 
-  invoice, setInvoice, redeeming, onRedeem, noteAmount, redeemMethod, setRedeemMethod, hasExtraProofs, isSpent
+  invoice, setInvoice, redeeming, onRedeem, noteAmount, redeemMethod, setRedeemMethod, hasExtraProofs, isSpent, lockBlockedReason
 }) => {
   const [showScanner, setShowScanner] = useState(false);
+  const isLockedOut = Boolean(lockBlockedReason);
+  const isBlocked = Boolean(isSpent) || isLockedOut;
 
   const invoiceAmount = getInvoiceAmountSats(invoice);
   const isZeroAmount = invoiceAmount === 0;
@@ -40,36 +43,36 @@ export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({
           <label className="block text-label-caps font-label-caps text-on-surface-variant tracking-widest mt-2">REDEEM METHOD</label>
           <div className="grid grid-cols-2 gap-3 mb-2">
             <button
-              onClick={() => !isSpent && setRedeemMethod('wallet')}
-              disabled={isSpent}
+              onClick={() => !isBlocked && setRedeemMethod('wallet')}
+              disabled={isBlocked}
               className={`p-4 md:p-5 rounded-2xl border transition-all duration-200 flex flex-col items-center text-center gap-2 ${
-                isSpent
+                isBlocked
                   ? 'bg-surface-container-low border-outline-variant/10 text-on-surface-variant/40 cursor-not-allowed'
                   : redeemMethod === 'wallet'
                   ? 'bg-primary/10 border-primary/50 shadow-[0_0_15px_rgba(255,184,116,0.15)] text-primary cursor-pointer'
                   : 'bg-surface-container-high border-outline-variant/20 text-on-surface-variant hover:border-outline-variant/40 cursor-pointer'
               }`}
             >
-              <Wallet size={20} className={isSpent ? 'text-on-surface-variant/40' : redeemMethod === 'wallet' ? 'text-primary' : 'text-on-surface-variant'} />
+              <Wallet size={20} className={isBlocked ? 'text-on-surface-variant/40' : redeemMethod === 'wallet' ? 'text-primary' : 'text-on-surface-variant'} />
               <div className="font-bold text-[14px]">Local Wallet</div>
               <div className="text-[11px] opacity-80 leading-tight">Zero fees. Instant transfer.</div>
             </button>
 
             <button
-              onClick={() => hasExtraProofs && !isSpent && setRedeemMethod('lightning')}
-              disabled={!hasExtraProofs || isSpent}
+              onClick={() => hasExtraProofs && !isBlocked && setRedeemMethod('lightning')}
+              disabled={!hasExtraProofs || isBlocked}
               className={`p-4 md:p-5 rounded-2xl border transition-all duration-200 flex flex-col items-center text-center gap-2 relative group ${
-                !hasExtraProofs || isSpent
+                !hasExtraProofs || isBlocked
                   ? 'bg-surface-container-low border-outline-variant/10 text-on-surface-variant/40 cursor-not-allowed'
                   : redeemMethod === 'lightning'
                   ? 'bg-primary/10 border-primary/50 shadow-[0_0_15px_rgba(255,184,116,0.15)] text-primary cursor-pointer'
                   : 'bg-surface-container-high border-outline-variant/20 text-on-surface-variant hover:border-outline-variant/40 cursor-pointer'
               }`}
             >
-              <Zap size={20} className={!hasExtraProofs || isSpent ? 'text-on-surface-variant/40' : redeemMethod === 'lightning' ? 'text-primary' : 'text-on-surface-variant'} />
+              <Zap size={20} className={!hasExtraProofs || isBlocked ? 'text-on-surface-variant/40' : redeemMethod === 'lightning' ? 'text-primary' : 'text-on-surface-variant'} />
               <div className="font-bold text-[14px]">Lightning</div>
               <div className="text-[11px] opacity-80 leading-tight">Pay to external LN wallet.</div>
-              {!hasExtraProofs && !isSpent && (
+              {!hasExtraProofs && !isBlocked && (
                 <div className="absolute -top-10 left-1/2 -translate-x-1/2 w-[180px] bg-surface-container-highest text-on-surface text-[10px] p-2 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none shadow-lg z-10 border border-outline-variant/20">
                   This note doesn't contain enough routing fees for Lightning payments.
                 </div>
@@ -174,14 +177,20 @@ export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({
             </div>
           )}
 
+          {!isSpent && lockBlockedReason && (
+            <div className="p-4 rounded-xl bg-error/10 border border-error/30 text-error text-center font-semibold text-xs">
+              🔒 {lockBlockedReason}
+            </div>
+          )}
+
           <button
             onClick={onRedeem}
-            disabled={isSpent || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount))}
+            disabled={isBlocked || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount))}
             className={`w-full btn-gradient py-4 rounded-2xl text-on-primary font-headline-lg-mobile text-[18px] shadow-lg transition-all duration-200 flex justify-center items-center ${
-              isSpent || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount)) ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98] cursor-pointer'
+              isBlocked || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount)) ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98] cursor-pointer'
             }`}
           >
-            {redeeming ? <Loader2 className="animate-spin w-6 h-6" /> : isSpent ? 'Note Already Spent' : redeemMethod === 'wallet' ? 'Redeem to Wallet' : 'Pay to Invoice'}
+            {redeeming ? <Loader2 className="animate-spin w-6 h-6" /> : isSpent ? 'Note Already Spent' : isLockedOut ? 'Key Required to Redeem' : redeemMethod === 'wallet' ? 'Redeem to Wallet' : 'Pay to Invoice'}
           </button>
         </div>
     </div>

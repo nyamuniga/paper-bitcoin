@@ -206,6 +206,15 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         direct: bool,
+        /// Optional NUT-11 P2PK recipient public key (npub1... or hex)
+        #[arg(long)]
+        p2pk: Option<String>,
+        /// Optional Unix timestamp after which --refund-pubkey may reclaim the note
+        #[arg(long)]
+        locktime: Option<u64>,
+        /// Optional refund public key (npub1... or hex) valid after --locktime
+        #[arg(long)]
+        refund_pubkey: Option<String>,
     },
     Verify { payload: String },
     Redeem {
@@ -238,7 +247,29 @@ async fn main() -> Result<()> {
             Cmd::Recover         => cmd_recover(&wallet_path),
             Cmd::Migrate         => cmd_migrate(&wallet_path),
             Cmd::Info            => cmd_info(&wallet_path),
-            Cmd::Issue { sats, out, direct } => cmd_issue(&wallet_path, &cli.mint, sats, &out, direct).await,
+            Cmd::Issue {
+                sats,
+                out,
+                direct,
+                p2pk,
+                locktime,
+                refund_pubkey,
+            } => {
+                let p2pk_lock = match p2pk {
+                    Some(pk) => Some(
+                        ecash_core::p2pk::P2pkLock {
+                            pubkey: pk,
+                            extra_pubkeys: Vec::new(),
+                            n_sigs: 1,
+                            locktime,
+                            refund_pubkeys: refund_pubkey.into_iter().collect(),
+                        }
+                        .validated()?,
+                    ),
+                    None => None,
+                };
+                cmd_issue(&wallet_path, &cli.mint, sats, &out, direct, p2pk_lock).await
+            }
             Cmd::Verify { payload }  => cmd_verify(&cli.mint, &payload).await,
             Cmd::Redeem { payload, direct }  => cmd_redeem(&wallet_path, &payload, direct).await,
             Cmd::Pay { invoice }     => cmd_pay(&wallet_path, &invoice).await,
@@ -422,6 +453,7 @@ async fn cmd_issue(
     sats: u64,
     out_dir: &PathBuf,
     direct: bool,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
 ) -> Result<()> {
     let (mut state, passphrase) = load_wallet(wallet_path)?;
 
@@ -440,22 +472,24 @@ async fn cmd_issue(
         println!("Using direct wallet balance...");
         let pb = ui::progress_spinner("Issuing note directly…");
         let allocs_refs: Vec<(&str, u64)> = allocations.iter().map(|(u, a)| (*u, *a)).collect();
-        let n = ecash_wallet::direct::issue_direct_note(
+        let n = ecash_wallet::direct::issue_direct_note_with_lock(
             &mut state,
             wallet_path,
             &passphrase,
             &allocs_refs,
+            p2pk_lock,
         ).await?;
         pb.finish_and_clear();
         n
     } else {
         let pb = ui::progress_spinner("Preparing note…");
-        issue_multimint_note(
+        ecash_wallet::issue_multimint_note_with_lock(
             &mut state,
             wallet_path,
             &passphrase,
             &allocations,
             ecash_wallet::ReserveStrategy::Static,
+            p2pk_lock,
             |hub_mint, inv, total_sats| async move {
                 pb.finish_and_clear();
                 // Show invoice in a box
@@ -646,7 +680,7 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
     }
     
     match r {
-        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             lines.push(format!("Serial Number     : {}", serial));
             lines.push(format!("Block height      : {}", decoded.block_height));
             lines.push(format!("Validation hash   : {} (MATCHES)", hash));
@@ -658,10 +692,16 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
             if proof_total_sats > face_value_sats {
                 lines.push(format!("Fee reserve       : {} sats", proof_total_sats - face_value_sats));
             }
+            if let Some(lock) = p2pk_lock {
+                lines.push(format!("P2PK Locked To    : {}", lock.pubkey));
+                if let Some(lt) = lock.locktime {
+                    lines.push(format!("Refund Locktime   : {}", lt));
+                }
+            }
             lines.push(format!("Mints             : {}", mint_urls.join(", ")));
             ui::print_box(&lines, Some(("STATUS", "VALID  (all cryptographic checks passed)")));
         }
-        VerificationResult::ValidUntrusted { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::ValidUntrusted { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             lines.push(format!("Serial Number     : {}", serial));
             lines.push(format!("Block height      : {}", decoded.block_height));
             lines.push(format!("Validation hash   : {} (MATCHES)", hash));
@@ -672,6 +712,12 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
             lines.push(format!("Proof total       : {} sats", proof_total_sats));
             if proof_total_sats > face_value_sats {
                 lines.push(format!("Fee reserve       : {} sats", proof_total_sats - face_value_sats));
+            }
+            if let Some(lock) = p2pk_lock {
+                lines.push(format!("P2PK Locked To    : {}", lock.pubkey));
+                if let Some(lt) = lock.locktime {
+                    lines.push(format!("Refund Locktime   : {}", lt));
+                }
             }
             lines.push(format!("Mints             : {}", mint_urls.join(", ")));
             ui::print_box(&lines, Some(("STATUS", "VALID (UNTRUSTED MINT)")));

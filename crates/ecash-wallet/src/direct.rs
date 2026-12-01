@@ -16,15 +16,40 @@ pub async fn issue_direct_note(
     passphrase: &str,
     allocations: &[(&str, u64)],
 ) -> Result<PhysicalNote> {
-    // 1. Pre-flight QR capacity & balance checks before mutating any wallet state
+    issue_direct_note_with_lock(state, wallet_path, passphrase, allocations, None).await
+}
+
+pub async fn issue_direct_note_with_lock(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    allocations: &[(&str, u64)],
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
+) -> Result<PhysicalNote> {
+    let validated_lock = match p2pk_lock {
+        Some(lock) => Some(lock.validated().map_err(|e| anyhow!("{}", e))?),
+        None => None,
+    };
+
+    // 1. Pre-flight NUT-11, QR capacity & balance checks before mutating any wallet state
+    let mint_url_refs: Vec<&str> = allocations.iter().map(|(m, _)| *m).collect();
+    if validated_lock.is_some() {
+        crate::client::verify_mints_support_nut11(&mint_url_refs).await?;
+    }
+
     let estimated_proof_count: usize = allocations
         .iter()
         .map(|(_, amt)| ecash_core::types::split_into_powers_of_2(*amt).len())
         .sum();
-    if estimated_proof_count > 12 {
+    if let Err(e) = ecash_core::compact::check_note_qr_capacity(
+        &mint_url_refs,
+        estimated_proof_count,
+        validated_lock.as_ref(),
+    ) {
         return Err(anyhow!(
-            "This note would require {} proofs, which exceeds printable QR code capacity (max 12). Please choose a rounder amount or fewer mints.",
-            estimated_proof_count
+            "This note would require {} proofs and exceeds printable QR code capacity ({}). Please choose a rounder amount or fewer mints.",
+            estimated_proof_count,
+            e
         ));
     }
 
@@ -57,6 +82,7 @@ pub async fn issue_direct_note(
             hub_blinding_sessions_hex: vec![],
             hub_outputs: vec![],
             child_quotes: vec![],
+            p2pk_lock: validated_lock.clone(),
         }),
         amount: total_sats,
         fee: 0,
@@ -118,6 +144,12 @@ pub async fn issue_direct_note(
         let desired_denoms = ecash_core::types::split_into_powers_of_2(*amt);
         let change_denoms = ecash_core::types::split_into_powers_of_2(change_amount);
 
+        crate::p2pk::sign_p2pk_proofs(
+            &mut selected_for_swap,
+            state.get_nostr_privkey(),
+            crate::p2pk::current_unix_secs(),
+        )?;
+
         let mut input_json = Vec::new();
         let mut input_secrets = std::collections::HashSet::new();
         for p in &selected_for_swap {
@@ -136,10 +168,13 @@ pub async fn issue_direct_note(
         let mut output_json = Vec::new();
         let mut sessions = Vec::new(); // (amount, session, idx, is_desired)
         
-        // Desired amounts (use note_deriv)
+        // Desired amounts (use note_deriv; P2PK-locked when lock is enabled)
         for &d_amt in &desired_denoms {
             let index = note_deriv.index;
-            let sess = note_deriv.next_session();
+            let sess = match &validated_lock {
+                Some(lock) => note_deriv.next_p2pk_session(lock),
+                None => note_deriv.next_session(),
+            };
             output_json.push(serde_json::json!({"amount": d_amt, "id": keyset.id, "B_": sess.b_prime_hex()}));
             sessions.push((d_amt, sess, index, true));
         }
@@ -210,7 +245,8 @@ pub async fn issue_direct_note(
         entries.push(token_entry);
     }
 
-    let validation_hash = ecash_core::dhke::compute_validation_hash(&public_entries);
+    let validation_hash =
+        ecash_core::dhke::compute_note_validation_hash(&public_entries, validated_lock.as_ref());
     let serial = crate::serial_from_hash(&validation_hash);
 
     let block_height = crate::get_block_height().await;
@@ -226,6 +262,7 @@ pub async fn issue_direct_note(
             entries: public_entries,
             validation_hash,
             face_value_sats: total_sats,
+            p2pk_lock: validated_lock,
         },
         private_data: PrivateNoteData { master_seed_hex: note_seed_hex },
     };
@@ -260,6 +297,13 @@ pub async fn redeem_direct_note(
     }) {
         return Err(anyhow!("This note has already been redeemed into your wallet."));
     }
+
+    // 0a. Pre-flight P2PK authorization check before touching any mint or mutating wallet state
+    crate::p2pk::ensure_lock_spendable(
+        public_data.p2pk_lock.as_ref(),
+        state.get_nostr_privkey(),
+        crate::p2pk::current_unix_secs(),
+    )?;
 
     // 0b. Pre-flight check online spend status
     if let Ok(ecash_verifier::SpentStatus::Spent) = ecash_verifier::OfflineVerifier::check_spend_state(public_data).await {

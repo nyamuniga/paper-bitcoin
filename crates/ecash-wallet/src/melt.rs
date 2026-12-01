@@ -90,6 +90,10 @@ fn verify_proof_offline(proof: &Proof, mint_pubkeys: &HashMap<u64, String>) -> b
 pub async fn reconstruct_token(public_data: &ecash_core::types::PublicNoteData, master_seed_hex: &str) -> Result<CashuToken> {
     let mut entries = Vec::new();
     let note_deriv = TokenDerivation::from_hex(master_seed_hex)?;
+    let validated_lock = match &public_data.p2pk_lock {
+        Some(lock) => Some(lock.clone().validated().map_err(|e| anyhow!("{}", e))?),
+        None => None,
+    };
 
     for public_entry in &public_data.entries {
         let client = MintClient::new(&public_entry.mint);
@@ -108,19 +112,35 @@ pub async fn reconstruct_token(public_data: &ecash_core::types::PublicNoteData, 
             let mint_pk_str = keyset.keys.get(&p.amount).ok_or_else(|| anyhow!("Unknown amount {} in keyset", p.amount))?;
             let mint_pk = point_from_hex(mint_pk_str).context("Invalid mint pk")?;
 
-            let sess = note_deriv.session_at(p.derivation_index);
-            let mut reconstructed_proof = sess.unblind(&c_prime, &mint_pk, p.amount, &p.id, p.dleq.clone());
-            if reconstructed_proof.c != p.c
-                || (p.b_prime.is_some() && p.b_prime.as_deref() != Some(&sess.b_prime_hex()))
-            {
-                let legacy_sess = note_deriv.session_at_legacy(p.derivation_index);
-                let legacy_proof = legacy_sess.unblind(&c_prime, &mint_pk, p.amount, &p.id, p.dleq.clone());
-                if legacy_proof.c == p.c
-                    || p.b_prime.as_deref() == Some(&legacy_sess.b_prime_hex())
+            let mut reconstructed_proof = if let Some(ref lock) = validated_lock {
+                let sess = note_deriv.p2pk_session_at(p.derivation_index, lock);
+                let proof = sess.unblind(&c_prime, &mint_pk, p.amount, &p.id, p.dleq.clone());
+                let derived_y = point_to_hex(&hash_to_curve(proof.secret.as_bytes()));
+                if proof.c != p.c
+                    || (p.b_prime.is_some() && p.b_prime.as_deref() != Some(&sess.b_prime_hex()))
+                    || (p.y.is_some() && p.y.as_deref() != Some(derived_y.as_str()))
                 {
-                    reconstructed_proof = legacy_proof;
+                    return Err(anyhow!(
+                        "Incorrect scratch-off secret or P2PK lock mismatch! The reconstructed proof does not match the physical note."
+                    ));
                 }
-            }
+                proof
+            } else {
+                let sess = note_deriv.session_at(p.derivation_index);
+                let mut proof = sess.unblind(&c_prime, &mint_pk, p.amount, &p.id, p.dleq.clone());
+                if proof.c != p.c
+                    || (p.b_prime.is_some() && p.b_prime.as_deref() != Some(&sess.b_prime_hex()))
+                {
+                    let legacy_sess = note_deriv.session_at_legacy(p.derivation_index);
+                    let legacy_proof = legacy_sess.unblind(&c_prime, &mint_pk, p.amount, &p.id, p.dleq.clone());
+                    if legacy_proof.c == p.c
+                        || p.b_prime.as_deref() == Some(&legacy_sess.b_prime_hex())
+                    {
+                        proof = legacy_proof;
+                    }
+                }
+                proof
+            };
             reconstructed_proof.derivation_index = p.derivation_index;
             proofs.push(reconstructed_proof);
         }
@@ -128,7 +148,8 @@ pub async fn reconstruct_token(public_data: &ecash_core::types::PublicNoteData, 
     }
 
     let reconstructed_entries: Vec<_> = entries.iter().map(|e| e.to_public()).collect();
-    let reconstructed_hash = compute_validation_hash(&reconstructed_entries);
+    let reconstructed_hash =
+        compute_note_validation_hash(&reconstructed_entries, validated_lock.as_ref());
     if reconstructed_hash != public_data.validation_hash {
         return Err(anyhow!("Incorrect scratch-off secret! The reconstructed note does not match the physical note."));
     }
@@ -971,6 +992,13 @@ pub async fn redeem_note(
         return Err(anyhow!("This note has already been redeemed into your wallet."));
     }
 
+    // 0a. Pre-flight P2PK authorization check before touching any mint or mutating wallet state
+    crate::p2pk::ensure_lock_spendable(
+        public_data.p2pk_lock.as_ref(),
+        state.get_nostr_privkey(),
+        crate::p2pk::current_unix_secs(),
+    )?;
+
     // 0b. Pre-flight check online spend status
     if let Ok(ecash_verifier::SpentStatus::Spent) = ecash_verifier::OfflineVerifier::check_spend_state(public_data).await {
         return Err(anyhow!("This note has already been redeemed. The tokens are already spent."));
@@ -994,7 +1022,7 @@ pub async fn redeem_note(
     state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, passphrase)?;
 
-    let token = reconstruct_token(public_data, master_seed_hex).await?;
+    let mut token = reconstruct_token(public_data, master_seed_hex).await?;
     if token.token.is_empty() {
         if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == redeem_tx_id) {
             tx.status = TransactionStatus::Failed;
@@ -1002,6 +1030,23 @@ pub async fn redeem_note(
         state.normalize_proofs_for_persistence();
         state.save_encrypted(wallet_path, passphrase).ok();
         return Err(anyhow!("Empty token"));
+    }
+
+    // Attach NUT-11 P2PK witnesses to all note proofs before MPP or legacy melt execution
+    let now_secs = crate::p2pk::current_unix_secs();
+    for entry in &mut token.token {
+        if let Err(e) = crate::p2pk::sign_p2pk_proofs(
+            &mut entry.proofs,
+            state.get_nostr_privkey(),
+            now_secs,
+        ) {
+            if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == redeem_tx_id) {
+                tx.status = TransactionStatus::Failed;
+            }
+            state.normalize_proofs_for_persistence();
+            state.save_encrypted(wallet_path, passphrase).ok();
+            return Err(e);
+        }
     }
 
     // Only consider NUT-15 MPP if there are MULTIPLE mints and all mints support it
@@ -1199,8 +1244,13 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 None,
             ).await
         } else {
-            // Exact match with zero swap fee: remove selected_for_melt in memory;
-            // persisted atomically together with the Pending Melt transaction below.
+            // Exact match with zero swap fee: sign any P2PK proofs before melting and remove
+            // selected_for_melt in memory; persisted atomically with the Pending Melt tx below.
+            crate::p2pk::sign_p2pk_proofs(
+                &mut selected_for_melt,
+                state.get_nostr_privkey(),
+                crate::p2pk::current_unix_secs(),
+            )?;
             let selected_secrets: std::collections::HashSet<String> =
                 selected_for_melt.iter().map(|p| p.secret.clone()).collect();
             if let Some(mint_proofs) = state.proofs.get_mut(&hub_mint) {

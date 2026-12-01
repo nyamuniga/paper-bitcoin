@@ -8,6 +8,7 @@ import { RedeemNoteForm } from '../components/scan/RedeemNoteForm';
 import { PageHeader } from '../components/shared/PageHeader';
 import { SlidingSegmentedControl } from '../components/shared/SlidingSegmentedControl';
 import { useScan } from '../hooks/useScan';
+import { describeLockAuthorization } from '../services/noteP2pk';
 import { SovereignStampOverlay, StampPaymentStatus } from '../components/shared/SovereignStampOverlay';
 import { FullScreenLoader } from '../components/shared/FullScreenLoader';
 
@@ -143,19 +144,25 @@ export const Scan = () => {
                 onVerify={handleVerify}
               />
 
-              {verified && noteInfo.type === 'full' && !redeemSuccess && (
-                <RedeemNoteForm
-                  invoice={invoice}
-                  setInvoice={setInvoice}
-                  redeeming={redeeming}
-                  onRedeem={handleRedeem}
-                  noteAmount={noteAmount}
-                  redeemMethod={redeemMethod}
-                  setRedeemMethod={setRedeemMethod}
-                  hasExtraProofs={verifyResult ? verifyResult.proof_total_sats > verifyResult.face_value_sats : false}
-                  isSpent={verifyResult?.spend_state === 'spent'}
-                />
-              )}
+              {verified && noteInfo.type === 'full' && !redeemSuccess && (() => {
+                const lockAuth = verifyResult?.p2pk_lock
+                  ? describeLockAuthorization(verifyResult.lock_authorization, verifyResult.p2pk_lock)
+                  : null;
+                return (
+                  <RedeemNoteForm
+                    invoice={invoice}
+                    setInvoice={setInvoice}
+                    redeeming={redeeming}
+                    onRedeem={handleRedeem}
+                    noteAmount={noteAmount}
+                    redeemMethod={redeemMethod}
+                    setRedeemMethod={setRedeemMethod}
+                    hasExtraProofs={verifyResult ? verifyResult.proof_total_sats > verifyResult.face_value_sats : false}
+                    isSpent={verifyResult?.spend_state === 'spent'}
+                    lockBlockedReason={lockAuth && !lockAuth.canRedeem ? lockAuth.detail : null}
+                  />
+                );
+              })()}
 
             </div>
           </div>

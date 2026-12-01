@@ -18,7 +18,8 @@ const hookRules = BOUNDARY_GROUPS.find(
 
 test('all extracted frontend workflows and lifecycle hooks pass import-boundary checks', () => {
   const result = checkImportBoundaries(appRoot);
-  assert.equal(result.checkedFiles, 20);
+  const expectedFiles = BOUNDARY_GROUPS.reduce((sum, g) => sum + g.files.length, 0);
+  assert.equal(result.checkedFiles, expectedFiles);
   assert.deepEqual(result.violations, []);
 });
 

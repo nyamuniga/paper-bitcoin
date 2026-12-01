@@ -667,6 +667,24 @@ impl MintClient {
         }
     }
 
+    /// Check if the mint supports NUT-11 (Pay-to-Public-Key / P2PK).
+    /// Cashu `/v1/info` advertises `"11": {"supported": true}` (or `"11": true`).
+    pub async fn supports_nut11(&self) -> Result<bool> {
+        let info = self.fetch_info().await?;
+        if let Some(nuts) = info.get("nuts").and_then(|n| n.as_object()) {
+            if let Some(nut11) = nuts.get("11") {
+                if nut11.as_bool() == Some(true) {
+                    return Ok(true);
+                }
+                if nut11.get("supported").and_then(|s| s.as_bool()) == Some(true) {
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+
     /// Check if the mint supports NUT-15 (Multi-Path Payments).
     /// According to the Cashu spec, NUT-15 support is indicated by the presence
     /// of the `"15"` key in the `nuts` object of the `/info` response.
@@ -727,6 +745,46 @@ impl MintClient {
     }
 }
 
+
+/// Query NUT-11 (P2PK) support concurrently for every URL in `mint_urls`.
+pub async fn check_mints_nut11(mint_urls: &[String]) -> HashMap<String, bool> {
+    let mut checks = Vec::with_capacity(mint_urls.len());
+    for url in mint_urls {
+        let mint_url = url.clone();
+        checks.push(async move {
+            let client = MintClient::new(&mint_url);
+            let supported = client.supports_nut11().await.unwrap_or(false);
+            (mint_url, supported)
+        });
+    }
+    futures::future::join_all(checks).await.into_iter().collect()
+}
+
+/// Verify concurrently that every selected mint advertises NUT-11 (P2PK) support.
+pub async fn verify_mints_support_nut11(mint_urls: &[&str]) -> Result<()> {
+    let mut checks = Vec::with_capacity(mint_urls.len());
+    for &url in mint_urls {
+        let mint_url = url.to_string();
+        checks.push(async move {
+            let client = MintClient::new(&mint_url);
+            match client.supports_nut11().await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("{} (NUT-11 not supported)", mint_url)),
+                Err(e) => Err(format!("{} (failed to query /v1/info: {})", mint_url, e)),
+            }
+        });
+    }
+
+    let results = futures::future::join_all(checks).await;
+    let unsupported: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    if !unsupported.is_empty() {
+        return Err(anyhow!(
+            "Cannot issue P2PK-locked note because the following mint(s) do not support NUT-11: {}",
+            unsupported.join(", ")
+        ));
+    }
+    Ok(())
+}
 
 pub async fn estimate_melt_fee(mint_url: &str, invoice: &str) -> Result<(u64, String)> {
     let client = MintClient::new(mint_url);

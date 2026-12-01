@@ -30,10 +30,54 @@
 //!
 //! Per-proof size: 212 bytes (vs ~600 bytes of JSON → 65% smaller).
 
+use crate::p2pk::P2pkLock;
 use crate::types::{Dleq, PublicNoteData, PublicProof, PublicTokenEntry};
 
 const MAGIC: [u8; 2] = [0xEC, 0xA5];
-const VERSION: u8 = 0x03;
+const VERSION_V3: u8 = 0x03;
+const VERSION_V4: u8 = 0x04;
+
+const P2PK_FLAG_LOCKTIME: u8 = 0x01;
+const P2PK_FLAG_REFUND: u8 = 0x02;
+const P2PK_FLAG_MULTISIG: u8 = 0x04;
+const P2PK_KNOWN_FLAGS: u8 = P2PK_FLAG_LOCKTIME | P2PK_FLAG_REFUND | P2PK_FLAG_MULTISIG;
+
+/// Conservative raw binary ceiling for QR v40 EcLevel::L (~4,296 alphanumeric Base45 chars).
+const MAX_ESTIMATED_FULL_NOTE_BYTES: usize = 2_750;
+const MAX_NOTE_PROOFS: usize = 12;
+
+/// Exact binary byte length of the `P2pkLock` block in wire format `v0x04`.
+pub fn p2pk_lock_wire_bytes(lock: &P2pkLock) -> usize {
+    let mut bytes = 1 + 33; // flags + primary compressed pubkey
+    if lock.is_multisig() {
+        bytes += 2 + lock.extra_pubkeys.len() * 33;
+    }
+    if lock.locktime.is_some() {
+        bytes += 8;
+    }
+    if !lock.refund_pubkeys.is_empty() {
+        bytes += 1 + lock.refund_pubkeys.len() * 33;
+    }
+    bytes
+}
+
+/// Pre-flight QR capacity check before quoting or spending funds.
+pub fn check_note_qr_capacity(
+    mint_urls: &[&str],
+    proof_count: usize,
+    p2pk_lock: Option<&P2pkLock>,
+) -> Result<(), EncodeError> {
+    if proof_count > MAX_NOTE_PROOFS {
+        return Err(EncodeError::PayloadTooLarge);
+    }
+    let mints_bytes: usize = mint_urls.iter().map(|u| 2 + u.len()).sum();
+    let lock_bytes = p2pk_lock.map_or(0, p2pk_lock_wire_bytes);
+    let estimated_bytes = 44 + 56 + mints_bytes + lock_bytes + proof_count * 212;
+    if estimated_bytes > MAX_ESTIMATED_FULL_NOTE_BYTES {
+        return Err(EncodeError::PayloadTooLarge);
+    }
+    Ok(())
+}
 
 // ─── Encode ──────────────────────────────────────────────────────────────────
 
@@ -60,16 +104,57 @@ impl std::fmt::Display for EncodeError {
 impl std::error::Error for EncodeError {}
 
 /// Encode `PublicNoteData` to compact binary.
+/// Uses `v0x03` for unlocked bearer notes (preserving backward compatibility)
+/// and `v0x04` when `p2pk_lock` is present.
 pub fn encode_public_data(data: &PublicNoteData, face_value_sats: u64, block_height: u64) -> Result<Vec<u8>, EncodeError> {
     let mut buf = Vec::with_capacity(256);
 
+    let version = if data.p2pk_lock.is_some() {
+        VERSION_V4
+    } else {
+        VERSION_V3
+    };
+
     // Header
     buf.extend_from_slice(&MAGIC);
-    buf.push(VERSION);
+    buf.push(version);
     buf.extend_from_slice(&(face_value_sats as u32).to_le_bytes());
     buf.extend_from_slice(&(block_height as u32).to_le_bytes());
     buf.extend_from_slice(&hex_to_bytes32(&data.validation_hash)?);
     buf.push(data.entries.len() as u8);
+
+    // Optional v0x04 P2PK lock block
+    if let Some(ref lock) = data.p2pk_lock {
+        let mut flags = 0u8;
+        if lock.locktime.is_some() {
+            flags |= P2PK_FLAG_LOCKTIME;
+        }
+        if !lock.refund_pubkeys.is_empty() {
+            flags |= P2PK_FLAG_REFUND;
+        }
+        if lock.is_multisig() {
+            flags |= P2PK_FLAG_MULTISIG;
+        }
+        buf.push(flags);
+        buf.extend_from_slice(&hex_to_bytes33(&lock.pubkey)?);
+
+        if flags & P2PK_FLAG_MULTISIG != 0 {
+            buf.push(lock.n_sigs);
+            buf.push(lock.extra_pubkeys.len() as u8);
+            for pk in &lock.extra_pubkeys {
+                buf.extend_from_slice(&hex_to_bytes33(pk)?);
+            }
+        }
+        if let Some(lt) = lock.locktime {
+            buf.extend_from_slice(&lt.to_le_bytes());
+        }
+        if flags & P2PK_FLAG_REFUND != 0 {
+            buf.push(lock.refund_pubkeys.len() as u8);
+            for rpk in &lock.refund_pubkeys {
+                buf.extend_from_slice(&hex_to_bytes33(rpk)?);
+            }
+        }
+    }
 
     for entry in &data.entries {
         let url_bytes = entry.mint.as_bytes();
@@ -115,6 +200,7 @@ pub enum DecodeError {
     InvalidUtf8,
     TrailingData,
     VarintTooLarge,
+    InvalidP2pkLock(String),
 }
 
 impl std::fmt::Display for DecodeError {
@@ -126,6 +212,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::InvalidUtf8 => write!(f, "mint URL is not valid UTF-8"),
             DecodeError::TrailingData => write!(f, "unexpected trailing data in binary payload"),
             DecodeError::VarintTooLarge => write!(f, "varint is too large"),
+            DecodeError::InvalidP2pkLock(msg) => write!(f, "invalid P2PK lock metadata: {}", msg),
         }
     }
 }
@@ -145,7 +232,7 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
         return Err(DecodeError::BadMagic);
     }
     let version = r.read(1)?[0];
-    if version != 0x02 && version != 0x03 {
+    if version != 0x02 && version != VERSION_V3 && version != VERSION_V4 {
         return Err(DecodeError::UnsupportedVersion(version));
     }
     let face_bytes: [u8; 4] = r.read(4)?.try_into().map_err(|_| DecodeError::TooShort)?;
@@ -154,6 +241,61 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
     let block_height = u32::from_le_bytes(block_bytes) as u64;
     let validation_hash = hex::encode(r.read(32)?);
     let num_mints = r.read(1)?[0] as usize;
+
+    let p2pk_lock = if version == VERSION_V4 {
+        let flags = r.read(1)?[0];
+        if flags & !P2PK_KNOWN_FLAGS != 0 {
+            return Err(DecodeError::InvalidP2pkLock(format!(
+                "unknown lock flags 0x{:02x}",
+                flags
+            )));
+        }
+        let pubkey = hex::encode(r.read(33)?);
+
+        let (n_sigs, extra_pubkeys) = if flags & P2PK_FLAG_MULTISIG != 0 {
+            let n_sigs = r.read(1)?[0];
+            let extra_count = r.read(1)?[0] as usize;
+            let mut extra = Vec::with_capacity(extra_count);
+            for _ in 0..extra_count {
+                extra.push(hex::encode(r.read(33)?));
+            }
+            (n_sigs, extra)
+        } else {
+            (1, Vec::new())
+        };
+
+        let locktime = if flags & P2PK_FLAG_LOCKTIME != 0 {
+            let lt_bytes: [u8; 8] = r.read(8)?.try_into().map_err(|_| DecodeError::TooShort)?;
+            Some(u64::from_le_bytes(lt_bytes))
+        } else {
+            None
+        };
+
+        let refund_pubkeys = if flags & P2PK_FLAG_REFUND != 0 {
+            let refund_count = r.read(1)?[0] as usize;
+            let mut refunds = Vec::with_capacity(refund_count);
+            for _ in 0..refund_count {
+                refunds.push(hex::encode(r.read(33)?));
+            }
+            refunds
+        } else {
+            Vec::new()
+        };
+
+        let lock = P2pkLock {
+            pubkey,
+            extra_pubkeys,
+            n_sigs,
+            locktime,
+            refund_pubkeys,
+        }
+        .validated()
+        .map_err(|e| DecodeError::InvalidP2pkLock(e.to_string()))?;
+
+        Some(lock)
+    } else {
+        None
+    };
 
     let mut entries = Vec::with_capacity(num_mints);
 
@@ -204,6 +346,7 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
             entries,
             validation_hash,
             face_value_sats,
+            p2pk_lock,
         },
         face_value_sats,
         block_height,

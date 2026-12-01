@@ -29,6 +29,18 @@ pub async fn restore_proofs_for_seed_in_memory(
     start_idx: u64,
     end_idx: u64,
 ) -> Result<std::collections::HashMap<String, Vec<ecash_core::types::Proof>>> {
+    restore_proofs_for_seed_in_memory_with_lock(seed_hex, mint_urls, start_idx, end_idx, None).await
+}
+
+/// Restore unspent proofs (including optional NUT-11 P2PK-locked note outputs) for `seed_hex`
+/// strictly in memory without writing to the user's encrypted wallet file on disk.
+pub async fn restore_proofs_for_seed_in_memory_with_lock(
+    seed_hex: &str,
+    mint_urls: Vec<String>,
+    start_idx: u64,
+    end_idx: u64,
+    p2pk_lock: Option<&ecash_core::p2pk::P2pkLock>,
+) -> Result<std::collections::HashMap<String, Vec<ecash_core::types::Proof>>> {
     let mut restored_by_mint: std::collections::HashMap<String, Vec<ecash_core::types::Proof>> =
         std::collections::HashMap::new();
     let deriv = TokenDerivation::from_hex(seed_hex)?;
@@ -48,7 +60,11 @@ pub async fn restore_proofs_for_seed_in_memory(
         let mut output_json = Vec::new();
         let mut session_map = std::collections::HashMap::new();
         for idx in start_idx..=end_idx {
-            for sess in [deriv.session_at(idx), deriv.session_at_legacy(idx)] {
+            let mut candidates = vec![deriv.session_at(idx), deriv.session_at_legacy(idx)];
+            if let Some(lock) = p2pk_lock {
+                candidates.push(deriv.p2pk_session_at(idx, lock));
+            }
+            for sess in candidates {
                 let b_hex = sess.b_prime_hex();
                 let sess_hex = sess.to_session_hex();
                 if session_map.contains_key(&b_hex) {

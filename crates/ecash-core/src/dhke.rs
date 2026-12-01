@@ -323,6 +323,15 @@ impl BlindingSession {
 /// Compute a SHA-256 integrity hash over a set of token entries.
 /// Used to detect physical tampering of the note (front-side hash display).
 pub fn compute_validation_hash(entries: &[crate::types::PublicTokenEntry]) -> String {
+    compute_note_validation_hash(entries, None)
+}
+
+/// Compute a SHA-256 integrity hash over a set of token entries and optional P2PK lock metadata.
+/// When `p2pk_lock` is `None`, the hash is byte-for-byte identical to `compute_validation_hash`.
+pub fn compute_note_validation_hash(
+    entries: &[crate::types::PublicTokenEntry],
+    p2pk_lock: Option<&crate::p2pk::P2pkLock>,
+) -> String {
     let mut h = Sha256::new();
     for entry in entries {
         h.update(entry.mint.as_bytes());
@@ -330,6 +339,23 @@ pub fn compute_validation_hash(entries: &[crate::types::PublicTokenEntry]) -> St
             h.update(p.c.as_bytes());
             h.update(p.amount.to_le_bytes());
             h.update(p.id.as_bytes());
+        }
+    }
+    if let Some(lock) = p2pk_lock {
+        h.update(b"p2pk-lock-v1:");
+        h.update(lock.pubkey.as_bytes());
+        h.update([lock.n_sigs]);
+        for pk in &lock.extra_pubkeys {
+            h.update(b",");
+            h.update(pk.as_bytes());
+        }
+        if let Some(lt) = lock.locktime {
+            h.update(b"|lt:");
+            h.update(lt.to_le_bytes());
+        }
+        for rpk in &lock.refund_pubkeys {
+            h.update(b"|rf:");
+            h.update(rpk.as_bytes());
         }
     }
     hex::encode(h.finalize())

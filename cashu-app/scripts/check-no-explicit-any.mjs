@@ -9,6 +9,8 @@ export const MIGRATED_NATIVE_ADAPTERS = [
   'src/types/sendEcash.ts',
   'src/types/momo.ts',
   'src/services/ecashNativeAdapter.ts',
+  'src/services/noteNativeAdapter.ts',
+  'src/services/noteP2pk.ts',
   'src/services/momoFulfillmentOperations.ts',
   'src/services/momoProcessingAdapter.ts',
   'src/services/momoTransactionAccess.ts',
