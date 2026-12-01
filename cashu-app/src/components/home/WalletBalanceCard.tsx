@@ -310,6 +310,8 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
           >
             {/* Subtle botanical amber highlight along top border (matching tabs) */}
             <div className="absolute inset-x-8 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#f2a93b]/45 to-transparent rounded-full pointer-events-none" />
+            {/* Slight ambient glow in bottom-right corner */}
+            <div className="absolute -bottom-10 -right-10 w-44 h-44 rounded-full bg-[#f2a93b]/15 blur-3xl pointer-events-none" />
             {balanceTab !== 'btc' && (
               <button
                 type="button"
@@ -321,7 +323,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             )}
 
             <div
-              className={`flex items-center justify-between gap-3 w-full transition-all duration-200 ${showMintDropdown && !isClosingDropdown ? 'opacity-25 filter blur-[1px]' : 'opacity-100'
+              className={`flex items-center justify-between gap-2 w-full transition-all duration-200 ${showMintDropdown && !isClosingDropdown ? 'opacity-25 filter blur-[1px]' : 'opacity-100'
                 } ${balanceTab !== 'btc' ? 'pointer-events-none' : ''}`}
             >
               <div className="flex items-center gap-1.5 min-w-0">
@@ -358,16 +360,16 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             <div className={`w-full flex-1 flex flex-col justify-between gap-6 sm:gap-7 ${balanceTab !== 'btc' ? 'pointer-events-none' : ''}`}>
               {isLoading ? (
                 <div className="flex flex-col justify-between flex-1 w-full select-none gap-6 sm:gap-7">
-                  <div className="flex flex-wrap items-baseline gap-2.5">
-                    <Skeleton className="h-10 sm:h-12 md:h-14 w-40 sm:w-52 md:w-60 rounded-2xl" />
-                    <Skeleton className="h-4 w-20 sm:w-24 rounded-md opacity-60" />
+                  <div className="flex flex-col items-start gap-2">
+                    <Skeleton className="h-10 sm:h-12 md:h-14 w-44 sm:w-56 md:w-64 rounded-2xl" />
+                    <Skeleton className="h-3.5 sm:h-4 w-24 sm:w-28 rounded-md opacity-60" />
                   </div>
                   <Skeleton className="h-8 w-36 sm:w-40 rounded-full opacity-80" />
                 </div>
               ) : (
                 <>
                   <div
-                    className={`relative z-10 flex flex-wrap items-baseline justify-start gap-x-2.5 gap-y-1 max-w-full transition-all duration-200 ${showMintDropdown && !isClosingDropdown ? 'opacity-25 filter blur-[1px]' : 'opacity-100'
+                    className={`relative z-10 flex flex-col items-start gap-1 max-w-full transition-all duration-200 ${showMintDropdown && !isClosingDropdown ? 'opacity-25 filter blur-[1px]' : 'opacity-100'
                       }`}
                   >
                     <div className="flex items-center justify-start gap-0.5 sm:gap-1 min-w-0 max-w-full">
@@ -397,7 +399,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
                           ? 'animate-rwf-shimmer'
                           : isNumberAnimating
                             ? 'animate-rwf-updating font-semibold'
-                            : 'text-[#6f887b]'
+                            : 'text-[#8b9e94]'
                           }`}
                         title={bitcoinRateLoading ? 'Refreshing estimated rate...' : undefined}
                       >
@@ -444,6 +446,8 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
           >
             {/* Subtle emerald highlight along top border (matching tabs) */}
             <div className="absolute inset-x-8 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#34d399]/45 to-transparent rounded-full pointer-events-none" />
+            {/* Slight ambient glow in bottom-right corner */}
+            <div className="absolute -bottom-10 -right-10 w-44 h-44 rounded-full bg-[#34d399]/15 blur-3xl pointer-events-none" />
             {balanceTab !== 'usd' && (
               <button
                 type="button"
@@ -454,7 +458,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
               />
             )}
 
-            <div className={`flex items-center justify-between gap-3 w-full ${balanceTab !== 'usd' ? 'pointer-events-none' : ''}`}>
+            <div className={`flex items-center justify-between gap-2 w-full ${balanceTab !== 'usd' ? 'pointer-events-none' : ''}`}>
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-[#a3b5aa] text-[14px] sm:text-[15px] font-medium tracking-tight select-none truncate">
                   Dollar Balance
@@ -487,7 +491,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             </div>
 
             <div className={`w-full flex-1 flex flex-col justify-between gap-6 sm:gap-7 ${balanceTab !== 'usd' ? 'pointer-events-none' : ''}`}>
-              <div className="relative z-10 flex flex-wrap items-baseline justify-start gap-x-2.5 gap-y-1 max-w-full">
+              <div className="relative z-10 flex flex-col items-start gap-1 max-w-full">
                 <div className="flex items-center justify-start gap-0.5 sm:gap-1 min-w-0 max-w-full">
                   <span data-balance-symbol="usd" className={usdSymbolClass} aria-hidden="true">
                     $
@@ -526,7 +530,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
                 </div>
                 <span
                   data-dollar-equivalent
-                  className={`text-[13px] sm:text-[14px] font-medium tracking-tight select-none truncate max-w-full animate-rwf-in ${dollarRateLoading && !hideBalance ? 'animate-rwf-shimmer' : 'text-[#6f887b]'
+                  className={`text-[13px] sm:text-[14px] font-medium tracking-tight select-none truncate max-w-full animate-rwf-in ${dollarRateLoading && !hideBalance ? 'animate-rwf-shimmer' : 'text-[#8b9e94]'
                     }`}
                   aria-busy={!hideBalance && dollarRateLoading}
                   title={dollarRateLoading ? 'Refreshing estimated rate…' : `Estimated value in ${currentMeta.code}`}
