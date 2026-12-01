@@ -14,9 +14,10 @@ export interface Transaction extends WalletTransactionSummary {
 interface TransactionCardProps {
   tx: Transaction;
   onClick?: () => void;
+  compact?: boolean;
 }
 
-export const TransactionCard = ({ tx, onClick }: TransactionCardProps) => {
+export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCardProps) => {
   const isRequest = 'EcashRequest' in tx.tx_type;
   const isMint = 'Mint' in tx.tx_type;
   const isIssue = 'Issue' in tx.tx_type;
@@ -115,7 +116,7 @@ export const TransactionCard = ({ tx, onClick }: TransactionCardProps) => {
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={event => {if (onClick && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();onClick();}}}
-      className={`obsidian-card rounded-2xl p-4 sm:p-5 border group ${isInflow && tx.status === 'Success' ? 'border-primary/20' : 'border-outline-variant'} hover:border-outline-variant/60 hover:bg-surface-container-high/40 active:scale-[0.99] transition-all cursor-pointer relative overflow-hidden`}
+      className={`obsidian-card rounded-2xl ${compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'} border group ${isInflow && tx.status === 'Success' ? 'border-primary/20' : 'border-outline-variant'} hover:border-outline-variant/60 hover:bg-surface-container-high/40 active:scale-[0.99] transition-all cursor-pointer relative overflow-hidden`}
     >
       {isInflow && tx.status === 'Success' && (
         <>
@@ -125,15 +126,15 @@ export const TransactionCard = ({ tx, onClick }: TransactionCardProps) => {
       )}
       <div className="noise-overlay"></div>
       <div className="relative z-10 flex justify-between items-center gap-3">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className={`w-10 h-10 rounded-full flex items-center justify-center border shadow-sm flex-shrink-0 transition-transform group-hover:scale-105 ${iconInfo.bg}`}>
+        <div className={`flex items-center ${compact ? 'gap-3' : 'gap-3.5'} min-w-0`}>
+          <div className={`${compact ? 'w-9 h-9' : 'w-10 h-10'} rounded-full flex items-center justify-center border shadow-sm flex-shrink-0 transition-transform group-hover:scale-105 ${iconInfo.bg}`}>
             {iconInfo.icon}
           </div>
           <div className="min-w-0">
-            <h3 className="font-display-hero text-body-md font-semibold text-on-surface truncate group-hover:text-primary transition-colors">
+            <h3 className={`font-display-hero ${compact ? 'text-[13px] sm:text-[14px]' : 'text-body-md'} font-semibold text-on-surface truncate group-hover:text-primary transition-colors`}>
               {getTxTitle()}
             </h3>
-            <div className="flex items-center gap-1.5 mt-0.5 text-[12px] font-sans text-on-surface-variant">
+            <div className={`flex items-center gap-1.5 mt-0.5 ${compact ? 'text-[11px]' : 'text-[12px]'} font-sans text-on-surface-variant`}>
               {tx.status === 'Pending' && (
                 <span className="text-amber-400 font-medium">{isRequest ? tx.tx_type.EcashRequest.status === 'received' ? 'Claim needed' : 'Awaiting payment' : 'Pending'} ·</span>
               )}
@@ -148,7 +149,7 @@ export const TransactionCard = ({ tx, onClick }: TransactionCardProps) => {
           </div>
         </div>
         <div className="text-right flex-shrink-0">
-          <span className={`font-mono text-body-md block font-bold ${getAmountColor()}`}>
+          <span className={`font-mono ${compact ? 'text-[13px] sm:text-[14px]' : 'text-body-md'} block font-bold ${getAmountColor()}`}>
             {isRequest && tx.status === 'Pending' ? '' : isInflow ? '+' : isIssue ? '' : '-'}₿{tx.amount.toLocaleString()}
           </span>
           {tx.fee > 0 && (

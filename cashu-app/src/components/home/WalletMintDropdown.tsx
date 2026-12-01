@@ -53,7 +53,7 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
       triggerTop: rect.top,
       triggerLeft: rect.left,
       triggerWidth: rect.width,
-      left: Math.max(24, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 24)),
+      left: Math.max(24, Math.min(rect.left, window.innerWidth - width - 24)),
       maxHeight: Math.min(300, window.innerHeight - top - 12),
     });
   };
@@ -111,10 +111,8 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
       aria-expanded={open && !closing}
       aria-controls="wallet-mint-selector"
       onClick={toggle}
-      className={`flex items-center gap-2 bg-[#12261d] hover:bg-[#162f24] px-3 sm:px-3.5 py-1.5 rounded-full transition-all mb-3 border shadow-sm active:scale-95 max-w-[calc(100vw-64px)] sm:max-w-none cursor-pointer ${
-        open && !closing
-          ? 'border-primary/50 shadow-[0_0_16px_rgba(242,169,59,0.2)] bg-[#163024]'
-          : 'border-[#1e3c2e]'
+      className={`flex items-center gap-2 py-1 rounded-lg transition-all active:scale-95 max-w-full cursor-pointer ${
+        open && !closing ? 'opacity-100' : 'hover:opacity-85'
       }`}
     >
       {activeMint ? (
@@ -144,7 +142,7 @@ export const WalletMintDropdown: React.FC<WalletMintDropdownProps> = ({
   );
 
   return (
-    <div className="relative z-30 flex flex-col items-center max-w-full">
+    <div className="relative z-30 flex flex-col items-start max-w-full">
       {renderTrigger()}
 
       {open &&

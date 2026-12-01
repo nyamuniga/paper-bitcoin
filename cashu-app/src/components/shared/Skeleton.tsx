@@ -32,18 +32,9 @@ export const TransactionCardSkeleton: React.FC = () => (
  * Skeleton placeholder for RecentTransactions list on Home page
  */
 export const RecentTransactionsSkeleton: React.FC<{ count?: number }> = ({ count = 4 }) => (
-  <div className="relative z-10 divide-y divide-[rgba(247,244,235,0.03)] select-none">
+  <div className="flex flex-col gap-3.5 md:gap-5 select-none">
     {Array.from({ length: count }).map((_, i) => (
-      <div key={i} className="flex items-center gap-3.5 py-3.5">
-        <Skeleton className="w-10 h-10 rounded-full flex-shrink-0" />
-        <div className="flex-1 min-w-0 flex flex-col gap-2">
-          <Skeleton className="h-4 w-28 sm:w-36 rounded-md" />
-          <Skeleton className="h-3 w-16 sm:w-20 rounded-md opacity-60" />
-        </div>
-        <div className="flex flex-col items-end gap-1.5 flex-shrink-0">
-          <Skeleton className="h-4 w-16 sm:w-20 rounded-md" />
-        </div>
-      </div>
+      <TransactionCardSkeleton key={i} />
     ))}
   </div>
 );

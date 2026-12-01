@@ -40,6 +40,7 @@ export default function History() {
       <PageHeader 
         title="History" 
         subtitle="Recent and pending activity"
+        hideBack
         rightAction={
           <button
             onClick={() => {

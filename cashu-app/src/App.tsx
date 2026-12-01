@@ -29,8 +29,8 @@ const TransferFundsPage = lazy(() => import('./pages/TransferFunds').then((m) =>
 
 function AppFrame({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const isViewportForm = pathname === '/scan' || pathname === '/top-up' || pathname === '/cash-out' || pathname === '/send-bitcoin' || pathname === '/receive-bitcoin' || pathname === '/send-ecash' || pathname === '/receive-ecash' || pathname === '/convert';
-  return <div className={`app-frame bg-background relative z-10 flex flex-col ${isViewportForm ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen pb-8'}`}>
+  const isFixedViewport = pathname === '/' || pathname === '/scan' || pathname === '/top-up' || pathname === '/cash-out' || pathname === '/send-bitcoin' || pathname === '/receive-bitcoin' || pathname === '/send-ecash' || pathname === '/receive-ecash' || pathname === '/convert';
+  return <div className={`app-frame bg-background relative z-10 flex flex-col ${isFixedViewport ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen pb-24'}`}>
     {children}
   </div>;
 }
