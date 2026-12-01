@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from './store/wallet';
 import { Auth } from './pages/Auth';
 import { Home } from './pages/Home';
-import { TopNav } from './components/navigation/TopNav';
+import { TopNav, BOTTOM_NAV_PATHS } from './components/navigation/TopNav';
 import { PageTransition } from './components/navigation/PageTransition';
 import { TransactionProcessor } from './hooks/useTransactionProcessor';
 import { AppUpdatePrompt } from './components/shared/AppUpdatePrompt';
@@ -30,7 +30,8 @@ const TransferFundsPage = lazy(() => import('./pages/TransferFunds').then((m) =>
 function AppFrame({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const isFixedViewport = pathname === '/' || pathname === '/scan' || pathname === '/top-up' || pathname === '/cash-out' || pathname === '/send-bitcoin' || pathname === '/receive-bitcoin' || pathname === '/send-ecash' || pathname === '/receive-ecash' || pathname === '/convert';
-  return <div className={`app-frame bg-background relative z-10 flex flex-col ${isFixedViewport ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen pb-24'}`}>
+  const showBottomNav = BOTTOM_NAV_PATHS.has(pathname);
+  return <div className={`app-frame bg-background relative z-10 flex flex-col ${isFixedViewport ? 'h-dvh min-h-0 overflow-hidden' : showBottomNav ? 'min-h-screen pb-24' : 'min-h-screen'}`}>
     {children}
   </div>;
 }

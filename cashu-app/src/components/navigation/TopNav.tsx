@@ -14,20 +14,11 @@ interface NavTabItem {
 const BOTTOM_TABS: NavTabItem[] = [
   { path: '/', icon: Home, title: 'Wallet', match: (p) => p === '/' },
   { path: '/history', icon: Clock, title: 'History', badge: true, match: (p) => p === '/history' },
-  { path: '/mints', icon: Landmark, title: 'Trusted Mints', match: (p) => p === '/mints' || p === '/discover' },
+  { path: '/mints', icon: Landmark, title: 'Trusted Mints', match: (p) => p === '/mints' },
   { path: '/settings', icon: SettingsIcon, title: 'Settings', match: (p) => p === '/settings' },
 ];
 
-const HIDE_BOTTOM_NAV_ROUTES = new Set([
-  '/scan',
-  '/top-up',
-  '/cash-out',
-  '/send-bitcoin',
-  '/receive-bitcoin',
-  '/send-ecash',
-  '/receive-ecash',
-  '/convert',
-]);
+export const BOTTOM_NAV_PATHS = new Set(BOTTOM_TABS.map((tab) => tab.path));
 
 export const TopNav = () => {
   const location = useLocation();
@@ -91,7 +82,7 @@ export const TopNav = () => {
     };
   }, [location.pathname]);
 
-  const showBottomNav = !HIDE_BOTTOM_NAV_ROUTES.has(location.pathname);
+  const showBottomNav = BOTTOM_NAV_PATHS.has(location.pathname);
 
   return (
     <>
