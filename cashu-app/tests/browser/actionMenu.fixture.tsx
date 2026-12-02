@@ -15,16 +15,17 @@ function IsolatedMenu() {
   const [open, setOpen] = useState(false);
   const [presses, setPresses] = useState(0);
   const options = [
-    ...(title === 'Send' ? [{ label: 'Printable Note', icon: <Banknote size={22} /> }] : []),
-    { label: 'Ecash', icon: <Coins size={20} /> }, { label: 'Bitcoin', icon: <Bitcoin size={25} /> },
-    { label: title === 'Send' ? 'Cash Out' : 'Top Up', icon: <Phone size={20} /> },
+    ...(title === 'Send' ? [{ label: 'Paper Note', description: 'Print a physical note', icon: <Banknote size={22} /> }] : []),
+    { label: 'Ecash', description: title === 'Send' ? 'Instant & private' : 'Claim an ecash token', icon: <Coins size={20} /> },
+    { label: 'Bitcoin', description: 'Lightning or on-chain', icon: <Bitcoin size={25} /> },
+    { label: 'Mobile Money', description: title === 'Send' ? 'Withdraw to MoMo' : 'Top up via MoMo', icon: <Phone size={20} /> },
   ];
   Object.assign(window, { actionFixture: { events, unmount: () => setOpen(false) } });
   return <>
     <button id="opener" type="button" className="p-4" onClick={() => { setPresses(value => value + 1); setOpen(true); }}>Open {title}</button>
     <input id="outside" aria-label="Outside input" />
     <output hidden id="presses">{presses}</output>
-    {open && <ActionMenuModal title={title} onClose={() => { events.push('close'); setOpen(false); }}
+    {open && <ActionMenuModal title={title} subtitle={title === 'Send' ? 'Choose how to send' : 'Choose how to receive'} onClose={() => { events.push('close'); setOpen(false); }}
       options={options.map(option => ({ ...option, onClick: () => {
         events.push(option.label);
         if (query.has('probe-order')) {

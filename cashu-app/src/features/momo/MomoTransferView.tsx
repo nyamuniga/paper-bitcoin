@@ -552,8 +552,8 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
                     ? 'Review cashout'
                     : 'Review top-up'
                   : activeTab === 'send'
-                    ? 'Cash out'
-                    : 'Top up'
+                    ? 'Send Mobile Money'
+                    : 'Receive Mobile Money'
               }
               subtitle={
                 review

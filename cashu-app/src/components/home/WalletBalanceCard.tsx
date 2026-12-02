@@ -572,10 +572,12 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
       {showReceive && (
         <ActionMenuModal
           title="Receive"
+          subtitle="Choose how to receive"
           onClose={() => setShowReceive(false)}
           options={[
             {
               label: 'Ecash',
+              description: 'Claim an ecash token',
               icon: <Coins size={20} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -585,6 +587,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             },
             {
               label: 'Bitcoin',
+              description: 'Lightning or on-chain',
               icon: <Bitcoin size={25} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -593,7 +596,8 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
               },
             },
             {
-              label: 'Top Up',
+              label: 'Mobile Money',
+              description: 'Top up via MoMo',
               icon: <Phone size={20} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -607,10 +611,12 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
       {showSend && (
         <ActionMenuModal
           title="Send"
+          subtitle="Choose how to send"
           onClose={() => setShowSend(false)}
           options={[
             {
-              label: 'Printable Note',
+              label: 'Paper Note',
+              description: 'Print a physical note',
               icon: <Banknote size={22} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -619,6 +625,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             },
             {
               label: 'Ecash',
+              description: 'Instant & private',
               icon: <Coins size={20} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -628,6 +635,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
             },
             {
               label: 'Bitcoin',
+              description: 'Lightning or on-chain',
               icon: <Bitcoin size={25} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
@@ -636,7 +644,8 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
               },
             },
             {
-              label: 'Cash Out',
+              label: 'Mobile Money',
+              description: 'Withdraw to MoMo',
               icon: <Phone size={20} />,
               colorClass: 'bg-primary/20 text-primary',
               onClick: () => {
