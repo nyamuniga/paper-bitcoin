@@ -2,6 +2,26 @@
 
 All notable changes to the Bitnotes / Physical Ecash project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Optional NUT-11 P2PK Multi-Mint Physical Notes (`v0x04`):** Issue single- or multi-mint paper notes optionally locked to a recipient secp256k1/Nostr (`npub`) public key, with optional locktime expiry and issuer refund key across both Lightning-funded (Hub-and-Spoke) and direct wallet-balance issuance, plus CLI flags (`--p2pk`, `--locktime`, `--refund-pubkey`).
+- **Offline Verification & Schnorr Witness Redemption for P2PK Notes:** Public QR offline verification validates NUT-12 DLEQ proofs and lock-bound validation hashes without requiring a private key; redemption enforces recipient/refund authorization and attaches BIP-340 Schnorr witnesses automatically across direct sweeps, NUT-15 MPP melts, and legacy consolidation melts.
+- **Offline Ecash Pocket Change & Suggestions:** Online receives and swaps proactively maintain a `2×` buffer of `1`–`64` sat denominations (`split_for_pocket_change`), and offline sends suggest verified nearest lower/higher sendable amounts (`nearest_offline_amounts`) when exact proofs are unavailable.
+- **Conversion Review Fee Breakdown:** Protected conversion reviews display `Estimated spend`, `Fees`, and `Movement buffer` separately.
+
+### Changed
+- **Send/Receive Action Menu & Mobile Money Titles:** Clarified Send (`Choose how to send`: `Paper Note`, `Ecash`, `Bitcoin`, `Mobile Money`) and Receive (`Choose how to receive`: `Ecash`, `Bitcoin`, `Mobile Money`) action menus with concise descriptions and trailing chevrons, and renamed Mobile Money page titles to `Send Mobile Money` and `Receive Mobile Money`.
+- **Wallet Balance Carousel & Navigation Layout:** Redesigned the Home balance card as a swipeable BTC/USD carousel with the approximate rate below the balance, updated the Scan and My QR layouts, and scoped the floating bottom navigation strictly to bottom-nav routes (`/`, `/history`, `/mints`, `/settings`).
+- **Mint Discovery Registry:** Switched public mint discovery in `DiscoverMints` to `audit.imf.gg`.
+- **Codebase Cleanup & Guardrails:** Removed dead code, unused assets, and obsolete dependencies; finalized clean-code separation for wallet operations/storage (`WalletStorage`, explicit `normalize_proofs_for_persistence()`), bundle splitting, import-boundary/no-`any`/format guardrails, and the workspace coding standard skill.
+
+### Fixed
+- **Fund-Safety Hardening:** Hardened state persistence, recovery paths, and guards across the wallet engine, Mobile Money, physical notes, conversions, Bitcoin, NWC, and ecash flows, plus NUT-09 wallet recovery and quoted Spark sweep preservation.
+- **Pending Lightning Reconciliation & Backoff:** Fixed stuck pending Lightning transactions by adding `Mint` polling, limiting Cashu polling suppression strictly to active in-flight foreground MoMo transfers, and adding age-based intervals with exponential error backoff (capped at 60s).
+- **Conversion Quote Fitting:** Stopped double-counting swap fees in quote fitting, tightened funding quotes, and preserved valid quotes when an upward adjustment overshoots.
+- **Scanner, Bottom Sheets & Build Stability:** Surfaced invoice QR errors cleanly with re-scan support and QR-only camera filtering, fixed UR progress pill sizing on Scan, preserved immediate taps after Android bottom-sheet pull-down, and ensured the `Buffer` polyfill initializes before `vendor-ur` and `cbor-sync`.
+
 ## [0.1.20] - Source metadata alignment
 
 ### Fixed

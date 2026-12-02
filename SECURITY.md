@@ -15,7 +15,7 @@ Use [GitHub private vulnerability reporting](https://github.com/nyamuniga/paper-
 
 ## Financial boundaries
 
-Cashu balances depend on their issuing mint. Offline note verification does not prove that a note remains unspent. Relay acknowledgement does not prove that the recipient redeemed a payment. Dollar holdings use a dollar-linked digital asset and depend on its issuer/peg; they are not a bank deposit.
+Cashu balances depend on their issuing mint. Offline note verification (including NUT-12 DLEQ and lock-bound validation hashes on P2PK notes) confirms cryptographic integrity against cached mint keys, but does not prove that a note remains unspent. NUT-11 P2PK spending locks, locktimes, and issuer refund paths are enforced by the issuing mints and rely on mint compliance and mint wall-clock time; before locking funds, the wallet verifies that every selected mint advertises NUT-11 support. Relay acknowledgement does not prove that the recipient redeemed a payment. Dollar holdings use a dollar-linked digital asset and depend on its issuer/peg; they are not a bank deposit.
 
 Conversions require review and confirmation. Pending operations and invoice receiving keys are preserved in the encrypted wallet. Recovery must reconcile saved receipts/tokens, not repeat an ambiguous payment or discard a journal. Never delete wallet data to resolve a stuck screen.
 
