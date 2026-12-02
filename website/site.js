@@ -129,10 +129,18 @@ document.addEventListener("DOMContentLoaded", () => {
         if (apkLink) {
             const versionMatch = apkLink.match(/(v\d+\.\d+\.\d+)/);
             if (versionMatch && versionMatch[1]) {
+                const version = versionMatch[1];
                 const versionEl = document.getElementById('version-text');
-                if (versionEl) versionEl.innerText = versionMatch[1];
+                if (versionEl) versionEl.innerText = version;
                 const mobileVersionEl = document.getElementById('mobile-version-text');
-                if (mobileVersionEl) mobileVersionEl.innerText = versionMatch[1];
+                if (mobileVersionEl) mobileVersionEl.innerText = version;
+
+                const allDownloadLinks = document.querySelectorAll(
+                    '#download-link, #cta-download-link, #mac-download-link, #cta-mac-download-link'
+                );
+                allDownloadLinks.forEach(el => {
+                    el.dataset.umamiEventVersion = version;
+                });
             }
         }
     }
