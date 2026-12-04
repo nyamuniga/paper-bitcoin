@@ -1,6 +1,20 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SafeQRCode } from '../../src/components/shared/SafeQRCode';
+import { renderLightningQrCardPng, buildLightningQrFilename } from '../../src/utils/lightningQrExport';
+
+(window as Window & {
+  exportStyledQrPng?: (address: string) => Promise<{ filename: string; bytes: number; signature: number[] }>;
+}).exportStyledQrPng = async (address: string) => {
+  const svg = document.querySelector('#qr svg.fixture-qr') as SVGSVGElement | null;
+  if (!svg) throw new Error('Styled QR SVG not found');
+  const png = await renderLightningQrCardPng(address, svg);
+  return {
+    filename: buildLightningQrFilename(address),
+    bytes: png.byteLength,
+    signature: Array.from(png.slice(0, 4)),
+  };
+};
 
 const query = new URLSearchParams(location.search);
 document.documentElement.dataset.theme = query.get('theme') === 'light' ? 'light' : 'dark';
@@ -22,6 +36,7 @@ const initialValue = query.has('initial-error')
   ? payloads.failure
   : query.has('initial-large') ? payloads.oversized : payloads.first;
 const useDefaults = query.has('default-props');
+const variant = query.get('variant') === 'styled' ? 'styled' : 'default';
 
 function Fixture() {
   const [value, setValue] = useState(initialValue);
@@ -33,7 +48,13 @@ function Fixture() {
   return (
     <main style={{ padding: 24, maxWidth: 640, margin: '0 auto' }}>
       <section id="qr" className="flex justify-center">
-        <SafeQRCode value={value} size={size} className="fixture-qr" fallbackText={fallbackText} />
+        <SafeQRCode
+          value={value}
+          size={size}
+          variant={variant}
+          className="fixture-qr"
+          fallbackText={fallbackText}
+        />
       </section>
       <button
         id="copy"

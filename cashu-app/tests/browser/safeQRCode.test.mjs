@@ -165,6 +165,42 @@ test('SafeQRCode keeps a copy fallback and recovers when its payload changes', {
     await click('second');
     assert.equal((await state()).qr, true);
   });
+  await t.test('styled variant renders rounded finders, fluid modules, and lightning badge while preserving fallbacks', async () => {
+    await open('variant=styled');
+    const styled = await evaluate(`(() => {
+      const svg = document.querySelector('#qr svg.fixture-qr');
+      const rect = svg?.getBoundingClientRect();
+      const modulePath = svg?.querySelector('path[data-qr-modules="fluid"]')?.getAttribute('d') ?? '';
+      return {
+        variant: svg?.getAttribute('data-qr-variant') ?? null,
+        width: rect?.width ?? 0,
+        height: rect?.height ?? 0,
+        finders: svg?.querySelectorAll('g[data-qr-finder="true"]').length ?? 0,
+        hasBadge: !!svg?.querySelector('g[data-qr-badge="lightning"]'),
+        hasCurves: modulePath.includes('Q'),
+        modulePath,
+      };
+    })()`);
+    assert.equal(styled.variant, 'styled');
+    assert.equal(styled.width, 180);
+    assert.equal(styled.height, 180);
+    assert.equal(styled.finders, 3);
+    assert.equal(styled.hasBadge, true);
+    assert.equal(styled.hasCurves, true);
+
+    const exported = await evaluate(`window.exportStyledQrPng('satoshi@bitnotes.cash')`);
+    assert.equal(exported.filename, 'lightning-address-satoshi.png');
+    assert.deepEqual(exported.signature, [0x89, 0x50, 0x4e, 0x47]);
+    assert(exported.bytes > 10000);
+
+    await click('second');
+    const updatedPath = await evaluate(`document.querySelector('#qr svg.fixture-qr path[data-qr-modules="fluid"]')?.getAttribute('d') ?? ''`);
+    assert.notEqual(updatedPath, styled.modulePath);
+
+    await click('oversized');
+    await assertFallback('Data too large for QR');
+  });
+
   await t.test('consecutive failing payloads still allow later recovery', async () => {
     await open('initial-error');
     await click('anotherFailure');

@@ -25,3 +25,11 @@
   .scan-launch { gap:8px; }
   .scan-launch span { font-size:10px; }
 }
+@media print {
+  .scan-page { max-width:none; height:auto; overflow:visible; padding:32px; background:#fff; }
+  .scan-page-header, .scan-tabs-bar, .my-qr-subtitle, .my-qr-actions, .my-qr-editor-overlay { display:none !important; }
+  .scan-content { overflow:visible; }
+  .my-qr-view { gap:20px; align-items:center; }
+  .my-qr-address-pill { background:transparent !important; border:none !important; }
+  .my-qr-address-pill p { color:#0a2218 !important; font-size:16px; }
+}
