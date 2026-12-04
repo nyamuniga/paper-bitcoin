@@ -27,6 +27,7 @@ export const MIGRATED_NATIVE_ADAPTERS = [
   'src/services/momoService.ts',
   'src/services/currencyService.ts',
   'src/services/lnurlService.ts',
+  'src/services/nostrAddress.ts',
   'src/services/nostrService.ts',
   'src/services/updateService.ts',
   'src/hooks/useTransactionProcessor.ts',

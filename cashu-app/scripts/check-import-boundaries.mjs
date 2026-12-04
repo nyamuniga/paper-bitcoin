@@ -56,6 +56,7 @@ export const BOUNDARY_GROUPS = [
       'src/services/qrPayment.ts',
       'src/services/ecashRequestHistory.ts',
       'src/services/noteP2pk.ts',
+      'src/services/nostrAddress.ts',
     ],
   },
   {

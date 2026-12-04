@@ -13,6 +13,10 @@ import {
   fetchNpubCashUser,
 } from '../services/nostrService';
 import { NPUB_DOMAIN } from '../constants.local';
+import {
+  extractUsernameHandle,
+  normalizeLightningAddress,
+} from '../services/nostrAddress';
 import { toast } from 'react-hot-toast';
 
 const CLAIM_INTERVAL_MS = 60_000; // Poll every 60 seconds
@@ -214,18 +218,26 @@ export const useNostr = () => {
         try {
           const userInfo = await fetchNpubCashUser(keypair.privateKey);
           if (userInfo && userInfo.username) {
-            setCustomUsername(userInfo.username);
-            const customAddress = userInfo.username.includes('@')
-              ? userInfo.username
-              : `${userInfo.username}@${NPUB_DOMAIN}`;
-            setLightningAddress(customAddress);
+            const cleanHandle = extractUsernameHandle(userInfo.username);
+            setCustomUsername(cleanHandle);
+            setLightningAddress(normalizeLightningAddress(userInfo.username, NPUB_DOMAIN));
+          } else {
+            const persistedUsername = useNostrStore.getState().customUsername;
+            if (persistedUsername) {
+              setLightningAddress(normalizeLightningAddress(persistedUsername, NPUB_DOMAIN));
+            } else {
+              setCustomUsername(null);
+              setLightningAddress(fallbackAddress);
+            }
+          }
+        } catch (e) {
+          const persistedUsername = useNostrStore.getState().customUsername;
+          if (persistedUsername) {
+            setLightningAddress(normalizeLightningAddress(persistedUsername, NPUB_DOMAIN));
           } else {
             setCustomUsername(null);
             setLightningAddress(fallbackAddress);
           }
-        } catch (e) {
-          setCustomUsername(null);
-          setLightningAddress(fallbackAddress);
         }
 
         // Auto-select preferred mint if not set
@@ -333,9 +345,14 @@ export const useNostr = () => {
     try {
       const result = await claimUsernameApi(username, privateKeyRef.current);
       if (result.success) {
-        setCustomUsername(username);
-        setLightningAddress(result.address || `${username}@${NPUB_DOMAIN}`);
-        toast.success(`Username claimed! Your address: ${username}@${NPUB_DOMAIN}`);
+        const cleanHandle = extractUsernameHandle(username);
+        const normalizedAddress = normalizeLightningAddress(
+          result.address || cleanHandle,
+          NPUB_DOMAIN,
+        );
+        setCustomUsername(cleanHandle);
+        setLightningAddress(normalizedAddress);
+        toast.success(`Username claimed! Your address: ${normalizedAddress}`);
         return true;
       } else {
         toast.error(result.error || 'Failed to claim username');
