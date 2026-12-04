@@ -64,8 +64,8 @@ const generateNip98AuthHeader = async (
   privateKey: string,
   body?: string
 ): Promise<string> => {
-  // If we are calling our local Cloudflare Worker proxy at 28waves.com, we MUST
-  // sign the NIP-98 event for the actual backend (npubx.cash) that verifies the signature!
+  // If we are calling through our Cloudflare Worker proxy at bit-notes.com, we MUST
+  // sign the NIP-98 event for the actual backend (api.bit-notes.com) that verifies the signature!
   const audienceUrl = url.replace(NPUB_CASH_API_URL, NPUB_CASH_BACKEND_URL);
 
   const tags: string[][] = [
