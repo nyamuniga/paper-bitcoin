@@ -11,6 +11,8 @@ use ecash_core::types::PhysicalNote;
 use qrcode::render::svg;
 use qrcode::QrCode;
 
+pub mod sheet;
+
 const BLANK_NOTE_JPG: &[u8] = include_bytes!("../assets/blank-note.jpg");
 //legacy large notes
 // const BLANK_NOTE_LARGE_JPG: &[u8] = include_bytes!("../assets/blank-note-large.jpg");
@@ -99,10 +101,30 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
                 block,
             )
         } else {
+            let issuer_block = note
+                .public_data
+                .issuer_attestation
+                .as_ref()
+                .map(|att| {
+                    let short_pk = if att.issuer_pubkey.len() > 20 {
+                        format!(
+                            "{}…{}",
+                            &att.issuer_pubkey[..10],
+                            &att.issuer_pubkey[att.issuer_pubkey.len() - 8..]
+                        )
+                    } else {
+                        att.issuer_pubkey.clone()
+                    };
+                    format!(
+                        r#"<text x="640" y="422" class="lbl">SIGNED ISSUER</text>
+<text x="640" y="438" class="val">{short_pk}</text>"#
+                    )
+                })
+                .unwrap_or_default();
             (
                 "BEARER TOKEN • REDEEMABLE FOR BITCOIN",
                 "DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS",
-                String::new(),
+                issuer_block,
             )
         };
 

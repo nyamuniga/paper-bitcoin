@@ -7,6 +7,7 @@ exec rustfmt --edition 2021 --check \
   crates/ecash-wallet/src/outgoing.rs \
   crates/ecash-wallet/src/payment_quote.rs \
   crates/ecash-wallet/src/p2pk.rs \
+  crates/ecash-wallet/src/batch_issue.rs \
   crates/ecash-wallet/src/send_error.rs \
   crates/ecash-wallet/src/send.rs \
   crates/ecash-wallet/src/receive_input.rs \

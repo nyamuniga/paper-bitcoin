@@ -23,6 +23,11 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
   const isIssue = 'Issue' in tx.tx_type;
   const isMelt = 'Melt' in tx.tx_type;
   const isRedeem = 'Redeem' in tx.tx_type;
+  const isDeferredRedeem = isRedeem && tx.status === 'Pending' && Boolean(tx.tx_type.Redeem?.claim_deferred);
+  const partialClaimedSats =
+    isRedeem && tx.status === 'Pending' && !isDeferredRedeem
+      ? Number(tx.tx_type.Redeem?.claimed_amount_sats ?? 0)
+      : 0;
   const isSend = 'Send' in tx.tx_type;
   const isReceiveEcash = 'ReceiveEcash' in tx.tx_type;
   const isReceiveLightning = 'ReceiveLightning' in tx.tx_type;
@@ -57,6 +62,7 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
     if (isReceiveLightning) return 'Received Lightning';
     if (isReceiveOnchain) return 'Received Bitcoin';
     if (isIssue) return 'Exported Note';
+    if (isDeferredRedeem) return 'Saved Note';
     if (isRedeem) return 'Redeemed Note';
     if (isSend) return 'Sent eCash';
     if (isMelt) return 'Sent Lightning';
@@ -136,7 +142,17 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
             </h3>
             <div className={`flex items-center gap-1.5 mt-0.5 ${compact ? 'text-[11px]' : 'text-[12px]'} font-sans text-on-surface-variant`}>
               {tx.status === 'Pending' && (
-                <span className="text-amber-400 font-medium">{isRequest ? tx.tx_type.EcashRequest.status === 'received' ? 'Claim needed' : 'Awaiting payment' : 'Pending'} ·</span>
+                <span className="text-amber-400 font-medium">
+                  {isRequest
+                    ? tx.tx_type.EcashRequest.status === 'received'
+                      ? 'Claim needed'
+                      : 'Awaiting payment'
+                    : isDeferredRedeem
+                      ? 'Claim needed'
+                      : partialClaimedSats > 0
+                        ? `Partial (₿${partialClaimedSats.toLocaleString()} claimed)`
+                        : 'Pending'} ·
+                </span>
               )}
               {tx.status === 'Failed' && (
                 <span className="text-rose-400 font-medium">Failed ·</span>

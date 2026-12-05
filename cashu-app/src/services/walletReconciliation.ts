@@ -46,7 +46,12 @@ export function createTransactionStatusReader(readStatus: ReadStatus): ReadStatu
   };
 }
 
-const polledTypes = ['ReceiveLightning', 'ReceiveOnchain', 'Mint', 'Melt', 'Send', 'SendOnchain'];
+const polledTypes = ['ReceiveLightning', 'ReceiveOnchain', 'Mint', 'Melt', 'Send', 'SendOnchain', 'Redeem'];
+
+function isDeferredClaim(transaction: ReconciliationTransaction): boolean {
+  const redeem = transaction.tx_type.Redeem as { claim_deferred?: boolean } | undefined;
+  return Boolean(redeem?.claim_deferred);
+}
 const SCAN_INTERVAL_MS = 2000;
 const MAX_BACKOFF_MS = 60000;
 
@@ -134,6 +139,7 @@ export function startCashuReconciliation({ getTransactions, activeQuoteId, check
       if (mint) requestSpark(mint);
       for (const transaction of pending) {
         if (!polledTypes.some(type => type in transaction.tx_type)) continue;
+        if (isDeferredClaim(transaction)) continue;
         const dueAt = nextCheckAt.get(transaction.id) ?? 0;
         if (elapsedMs >= dueAt) void check(transaction);
       }

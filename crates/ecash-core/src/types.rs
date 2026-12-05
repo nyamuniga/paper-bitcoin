@@ -96,6 +96,9 @@ pub struct PublicNoteData {
     /// Optional NUT-11 P2PK spending lock applied to all proofs on this note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2pk_lock: Option<crate::p2pk::P2pkLock>,
+    /// Optional offline-verifiable Nostr BIP-340 issuer attestation signing `validation_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_attestation: Option<crate::attestation::IssuerAttestation>,
 }
 
 /// The data hidden UNDER the tamper-evident seal.
@@ -234,6 +237,9 @@ pub struct IssueTransactionData {
     /// Optional NUT-11 P2PK lock applied to the issued note proofs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2pk_lock: Option<crate::p2pk::P2pkLock>,
+    /// Optional shared identifier grouping notes created together in one batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +247,15 @@ pub struct RedeemTransactionData {
     pub public_data: PublicNoteData,
     pub master_seed_hex: String,
     pub external_invoice: String,
+    /// Saved offline for a later explicit claim; status recovery must not auto-sweep.
+    #[serde(default)]
+    pub claim_deferred: bool,
+    /// Mints whose proofs from this note have already been swept into the wallet.
+    #[serde(default)]
+    pub claimed_mints: Vec<String>,
+    /// Total sats credited so far across `claimed_mints`.
+    #[serde(default)]
+    pub claimed_amount_sats: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,5 +361,18 @@ mod payment_history_tests {
         let data = SendTransactionData { token_string: "fixture".into(), proofs: vec![], payment_request: Some("merchant-request".into()) };
         let restored: SendTransactionData = serde_json::from_str(&serde_json::to_string(&data).unwrap()).unwrap();
         assert_eq!(restored.payment_request.as_deref(), Some("merchant-request"));
+    }
+
+    #[test]
+    fn old_redeem_history_loads_without_deferred_or_partial_fields() {
+        let legacy = r#"{
+            "public_data": {"entries": [], "validation_hash": "abc", "face_value_sats": 100},
+            "master_seed_hex": "deadbeef",
+            "external_invoice": "Direct Wallet Redeem"
+        }"#;
+        let restored: super::RedeemTransactionData = serde_json::from_str(legacy).unwrap();
+        assert!(!restored.claim_deferred);
+        assert!(restored.claimed_mints.is_empty());
+        assert_eq!(restored.claimed_amount_sats, 0);
     }
 }

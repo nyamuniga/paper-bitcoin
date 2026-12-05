@@ -100,6 +100,7 @@ pub enum TransactionDiff {
     ReceiveLightningSuccess(Vec<ecash_core::types::Proof>),
     ReceiveLightningRestore(String), // mint_url
     RedeemSuccessRestore(Vec<String>), // mint_urls
+    RedeemResumeDirect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -653,6 +654,21 @@ pub async fn check_transaction_network(
             Ok(TransactionDiff::NoChange)
         },
         TransactionType::Redeem(redeem_data) => {
+            if redeem_data.claim_deferred {
+                return Ok(TransactionDiff::NoChange);
+            }
+            let is_direct = redeem_data.external_invoice.is_empty()
+                || redeem_data.external_invoice == "Direct Wallet Redeem";
+            if is_direct {
+                let has_unclaimed_mints = redeem_data
+                    .public_data
+                    .entries
+                    .iter()
+                    .any(|e| !e.proofs.is_empty() && !redeem_data.claimed_mints.contains(&e.mint));
+                if has_unclaimed_mints {
+                    return Ok(TransactionDiff::RedeemResumeDirect);
+                }
+            }
             let mut mint_urls: Vec<String> = redeem_data
                 .public_data
                 .entries
@@ -860,6 +876,25 @@ pub async fn apply_transaction_diff(
                 t.status = TransactionStatus::Success;
             }
             TransactionStatus::Success
+        }
+        TransactionDiff::RedeemResumeDirect => {
+            match crate::direct::claim_saved_note(state, wallet_path, passphrase, tx_id).await {
+                Ok(outcome) => {
+                    if outcome.status == "complete" {
+                        return Ok(TransactionStatus::Success);
+                    }
+                    return Ok(TransactionStatus::Pending);
+                }
+                Err(_) => {
+                    let current_status = state
+                        .transactions
+                        .iter()
+                        .find(|t| t.id == tx_id)
+                        .map(|t| t.status.clone())
+                        .unwrap_or(TransactionStatus::Pending);
+                    return Ok(current_status);
+                }
+            }
         }
     };
 

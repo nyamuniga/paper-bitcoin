@@ -23,6 +23,7 @@ interface TransactionDetailsModalProps {
   onRecover?: () => void;
   onCheckClaimed?: () => void;
   onRetryReceiveEcash?: () => void;
+  onClaimSavedNote?: () => void;
   onRetryMint?: (txId: string) => void;
   onCheckIssue?: (txId: string) => void;
   onDownloadNote?: (txId: string, amount: number, serial?: string) => void;
@@ -34,6 +35,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   onRecover,
   onCheckClaimed,
   onRetryReceiveEcash,
+  onClaimSavedNote,
   onRetryMint,
   onCheckIssue,
   onDownloadNote
@@ -47,6 +49,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   const isIssue = 'Issue' in tx.tx_type;
   const isMelt = 'Melt' in tx.tx_type;
   const isRedeem = 'Redeem' in tx.tx_type;
+  const isDeferredRedeem = isRedeem && status === 'Pending' && Boolean(tx.tx_type.Redeem?.claim_deferred);
   const isSend = 'Send' in tx.tx_type;
   const isReceiveEcash = 'ReceiveEcash' in tx.tx_type;
   const isDeferredReceive = isReceiveEcash && status === 'Pending' && Boolean(tx.tx_type.ReceiveEcash.claim_deferred);
@@ -95,6 +98,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
     if (isReceiveLightning) return 'Lightning Deposit';
     if (isReceiveOnchain) return 'Bitcoin Deposit';
     if (isIssue) return 'Exported Note';
+    if (isDeferredRedeem) return 'Saved Note';
     if (isRedeem) return 'Redeemed Note';
     if (isSend) return 'Sent eCash';
     if (isSendOnchain) return 'Bitcoin Payment';
@@ -137,8 +141,8 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   };
 
   const hasActions = Boolean(
-    isRequest || (isDeferredReceive && onRetryReceiveEcash) ||
-    (!isRequest && status === 'Pending' && (onRecover || (isMint && onRetryMint) || (isIssue && onCheckIssue))) ||
+    isRequest || (isDeferredReceive && onRetryReceiveEcash) || (isDeferredRedeem && onClaimSavedNote) ||
+    (!isRequest && !isDeferredRedeem && status === 'Pending' && (onRecover || (isMint && onRetryMint) || (isIssue && onCheckIssue))) ||
     (isIssue && status === 'Success' && onDownloadNote) ||
     (isSend && status === 'Success' && Boolean(tokenString)) ||
     (status !== 'Pending' && (isSend || isIssue || isRedeem) && onCheckClaimed) ||
@@ -562,7 +566,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 </button>
               )}
 
-              {!isRequest && !isDeferredReceive && status === 'Pending' && onRecover && !isMint && !isIssue && (
+              {!isRequest && !isDeferredReceive && !isDeferredRedeem && status === 'Pending' && onRecover && !isMint && !isIssue && (
                 <button
                   onClick={onRecover}
                   className="w-full py-3 bg-primary/20 hover:bg-primary/30 text-primary rounded-xl font-bold text-body-md transition-colors border border-primary/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
@@ -590,6 +594,17 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 onClick={async () => { setClaimingSaved(true); try { await onRetryReceiveEcash(); } finally { setClaimingSaved(false); } }}
                 className="w-full min-h-11 rounded-2xl bg-primary text-on-primary font-bold cursor-pointer disabled:opacity-40"
               >{claimingSaved ? 'Claiming…' : 'Claim now'}</button>}
+
+              {isDeferredRedeem && onClaimSavedNote && (
+                <button
+                  type="button"
+                  disabled={claimingSaved}
+                  onClick={async () => { setClaimingSaved(true); try { await onClaimSavedNote(); } finally { setClaimingSaved(false); } }}
+                  className="w-full min-h-11 rounded-2xl bg-primary text-on-primary font-bold cursor-pointer disabled:opacity-40"
+                >
+                  {claimingSaved ? 'Claiming Note…' : 'Claim Note'}
+                </button>
+              )}
 
               {isSend && status === 'Success' && tokenString && (
                 <button
@@ -622,7 +637,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 </button>
               )}
 
-              {((status !== 'Pending' && (isSend || isIssue || isRedeem)) || isDeferredReceive) && onCheckClaimed && (
+              {((status !== 'Pending' && (isSend || isIssue || isRedeem)) || isDeferredReceive || isDeferredRedeem) && onCheckClaimed && (
                 <button
                   onClick={onCheckClaimed}
                   disabled={claimingSaved}

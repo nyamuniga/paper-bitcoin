@@ -1,10 +1,12 @@
 import { useState, useEffect, useId } from 'react';
-import { QrCode, ScanLine } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { AlertTriangle, BookmarkCheck, Layers, QrCode, ScanLine } from 'lucide-react';
 import './Scan.css';
 import { ScanNoteForm } from '../components/scan/ScanNoteForm';
 import { MyQrView } from '../components/scan/MyQrView';
 import { NoteVerificationResult } from '../components/scan/NoteVerificationResult';
 import { RedeemNoteForm } from '../components/scan/RedeemNoteForm';
+import { BatchSweepTray } from '../components/scan/BatchSweepTray';
 import { PageHeader } from '../components/shared/PageHeader';
 import { SlidingSegmentedControl } from '../components/shared/SlidingSegmentedControl';
 import { useScan } from '../hooks/useScan';
@@ -15,6 +17,7 @@ import { FullScreenLoader } from '../components/shared/FullScreenLoader';
 type ScanTab = 'my-qr' | 'scan';
 
 export const Scan = () => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<ScanTab>('scan');
   const scanTabsId = useId();
   const {
@@ -22,6 +25,7 @@ export const Scan = () => {
     setBinB64,
     noteInfo,
     loading,
+    checkingOnline,
     error,
     setError,
     verified,
@@ -30,13 +34,26 @@ export const Scan = () => {
     setInvoice,
     redeeming,
     redeemSuccess,
+    redeemOutcome,
+    savingForLater,
+    savedForLater,
     showScanner,
     setShowScanner,
+    batchMode,
+    batchState,
+    batchNotice,
     redeemMethod,
     setRedeemMethod,
     handleDecode,
     handleVerify,
-    handleRedeem
+    handleRetryOnlineCheck,
+    handleResetScan,
+    handleRedeem,
+    handleSaveForLater,
+    handleBatchScan,
+    handleToggleBatchMode,
+    handleClearBatch,
+    handleCloseBatchMode
   } = useScan();
 
   const [stampStatus, setStampStatus] = useState<StampPaymentStatus | null>(null);
@@ -119,15 +136,39 @@ export const Scan = () => {
               aria-labelledby={`${scanTabsId}-scan`}
               className="flex flex-col flex-1 min-h-0 animate-tab-from-right"
             >
+              <div className="mb-3 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={handleToggleBatchMode}
+                  aria-pressed={batchMode}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                    batchMode
+                      ? 'bg-primary text-on-primary border-primary'
+                      : 'bg-surface-container-high text-on-surface-variant border-outline-variant/30 hover:text-on-surface'
+                  }`}
+                >
+                  <Layers size={13} />
+                  <span>{batchMode ? 'Batch Sweep: On' : 'Batch Sweep'}</span>
+                </button>
+              </div>
               <ScanNoteForm
                 showScanner={showScanner}
                 setShowScanner={setShowScanner}
+                keepScannerOpen={batchMode}
                 binB64={binB64}
                 setBinB64={setBinB64}
-                onDecode={handleDecode}
+                onDecode={batchMode ? handleBatchScan : handleDecode}
                 loading={loading}
                 error={error}
               />
+              {batchMode && (
+                <BatchSweepTray
+                  state={batchState}
+                  notice={batchNotice}
+                  onClear={handleClearBatch}
+                  onDone={handleCloseBatchMode}
+                />
+              )}
             </div>
           )
         ) : (
@@ -140,11 +181,78 @@ export const Scan = () => {
                 verified={verified}
                 verifyResult={verifyResult}
                 loading={loading}
+                checkingOnline={checkingOnline}
                 error={error}
                 onVerify={handleVerify}
+                onRetryOnlineCheck={handleRetryOnlineCheck}
+                onScanNext={() => handleResetScan(true)}
               />
 
-              {verified && noteInfo.type === 'full' && !redeemSuccess && (() => {
+              {verified && noteInfo.type === 'full' && savedForLater && !redeemSuccess && (
+                <div className="pt-4 border-t border-outline-variant/20 mt-4 flex flex-col gap-3">
+                  <div className="p-4 rounded-2xl bg-primary/10 border border-primary/30 text-on-surface flex items-start gap-3">
+                    <BookmarkCheck className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
+                    <div className="text-sm">
+                      <div className="font-bold">Saved to Redeem Later</div>
+                      <p className="text-xs text-on-surface-variant mt-1">
+                        Open History when you are back online to claim this note into your wallet balance.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate('/history')}
+                      className="py-3.5 rounded-2xl bg-surface-container-highest text-on-surface font-bold text-sm border border-outline-variant/30 cursor-pointer"
+                    >
+                      Open History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResetScan(true)}
+                      className="py-3.5 rounded-2xl btn-gradient text-on-primary font-bold text-sm cursor-pointer"
+                    >
+                      Scan Next Note
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {verified && noteInfo.type === 'full' && redeemOutcome && redeemOutcome.status !== 'complete' && !redeemSuccess && (
+                <div className="pt-4 border-t border-outline-variant/20 mt-4 flex flex-col gap-3">
+                  <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-on-surface flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="text-sm">
+                      <div className="font-bold">
+                        {redeemOutcome.status === 'partial'
+                          ? `Claimed ₿${redeemOutcome.credited_sats.toLocaleString()} (${redeemOutcome.claimed_mints.length} mint${redeemOutcome.claimed_mints.length === 1 ? '' : 's'})`
+                          : 'Mints Temporarily Offline'}
+                      </div>
+                      <p className="text-xs text-on-surface-variant mt-1">
+                        ₿{redeemOutcome.remaining_sats.toLocaleString()} across {redeemOutcome.failed_mints.length} offline mint{redeemOutcome.failed_mints.length === 1 ? '' : 's'} has been queued in History and will retry automatically when online.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => navigate('/history')}
+                      className="py-3.5 rounded-2xl bg-surface-container-highest text-on-surface font-bold text-sm border border-outline-variant/30 cursor-pointer"
+                    >
+                      View in History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResetScan(true)}
+                      className="py-3.5 rounded-2xl btn-gradient text-on-primary font-bold text-sm cursor-pointer"
+                    >
+                      Scan Next Note
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {verified && noteInfo.type === 'full' && !redeemSuccess && !savedForLater && (!redeemOutcome || redeemOutcome.status === 'complete') && (() => {
                 const lockAuth = verifyResult?.p2pk_lock
                   ? describeLockAuthorization(verifyResult.lock_authorization, verifyResult.p2pk_lock)
                   : null;
@@ -154,6 +262,8 @@ export const Scan = () => {
                     setInvoice={setInvoice}
                     redeeming={redeeming}
                     onRedeem={handleRedeem}
+                    savingForLater={savingForLater}
+                    onSaveForLater={handleSaveForLater}
                     noteAmount={noteAmount}
                     redeemMethod={redeemMethod}
                     setRedeemMethod={setRedeemMethod}

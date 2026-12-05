@@ -30,12 +30,19 @@
 //!
 //! Per-proof size: 212 bytes (vs ~600 bytes of JSON → 65% smaller).
 
+use crate::attestation::IssuerAttestation;
 use crate::p2pk::P2pkLock;
 use crate::types::{Dleq, PublicNoteData, PublicProof, PublicTokenEntry};
 
 const MAGIC: [u8; 2] = [0xEC, 0xA5];
 const VERSION_V3: u8 = 0x03;
 const VERSION_V4: u8 = 0x04;
+const VERSION_V5: u8 = 0x05;
+
+const V5_FLAG_P2PK: u8 = 0x01;
+const V5_FLAG_ISSUER_ATTESTATION: u8 = 0x02;
+const V5_KNOWN_FLAGS: u8 = V5_FLAG_P2PK | V5_FLAG_ISSUER_ATTESTATION;
+const ISSUER_ATTESTATION_WIRE_BYTES: usize = 96; // 32-byte x-only pubkey + 64-byte Schnorr sig
 
 const P2PK_FLAG_LOCKTIME: u8 = 0x01;
 const P2PK_FLAG_REFUND: u8 = 0x02;
@@ -67,12 +74,27 @@ pub fn check_note_qr_capacity(
     proof_count: usize,
     p2pk_lock: Option<&P2pkLock>,
 ) -> Result<(), EncodeError> {
+    check_note_qr_capacity_with_attestation(mint_urls, proof_count, p2pk_lock, false)
+}
+
+pub fn check_note_qr_capacity_with_attestation(
+    mint_urls: &[&str],
+    proof_count: usize,
+    p2pk_lock: Option<&P2pkLock>,
+    has_issuer_attestation: bool,
+) -> Result<(), EncodeError> {
     if proof_count > MAX_NOTE_PROOFS {
         return Err(EncodeError::PayloadTooLarge);
     }
     let mints_bytes: usize = mint_urls.iter().map(|u| 2 + u.len()).sum();
     let lock_bytes = p2pk_lock.map_or(0, p2pk_lock_wire_bytes);
-    let estimated_bytes = 44 + 56 + mints_bytes + lock_bytes + proof_count * 212;
+    let attestation_bytes = if has_issuer_attestation {
+        1 + ISSUER_ATTESTATION_WIRE_BYTES
+    } else {
+        0
+    };
+    let estimated_bytes =
+        44 + 56 + mints_bytes + lock_bytes + attestation_bytes + proof_count * 212;
     if estimated_bytes > MAX_ESTIMATED_FULL_NOTE_BYTES {
         return Err(EncodeError::PayloadTooLarge);
     }
@@ -109,7 +131,9 @@ impl std::error::Error for EncodeError {}
 pub fn encode_public_data(data: &PublicNoteData, face_value_sats: u64, block_height: u64) -> Result<Vec<u8>, EncodeError> {
     let mut buf = Vec::with_capacity(256);
 
-    let version = if data.p2pk_lock.is_some() {
+    let version = if data.issuer_attestation.is_some() {
+        VERSION_V5
+    } else if data.p2pk_lock.is_some() {
         VERSION_V4
     } else {
         VERSION_V3
@@ -123,7 +147,19 @@ pub fn encode_public_data(data: &PublicNoteData, face_value_sats: u64, block_hei
     buf.extend_from_slice(&hex_to_bytes32(&data.validation_hash)?);
     buf.push(data.entries.len() as u8);
 
-    // Optional v0x04 P2PK lock block
+    // v0x05 feature flags byte
+    if version == VERSION_V5 {
+        let mut ext_flags = 0u8;
+        if data.p2pk_lock.is_some() {
+            ext_flags |= V5_FLAG_P2PK;
+        }
+        if data.issuer_attestation.is_some() {
+            ext_flags |= V5_FLAG_ISSUER_ATTESTATION;
+        }
+        buf.push(ext_flags);
+    }
+
+    // Optional P2PK lock block (v0x04 or v0x05 with V5_FLAG_P2PK)
     if let Some(ref lock) = data.p2pk_lock {
         let mut flags = 0u8;
         if lock.locktime.is_some() {
@@ -154,6 +190,16 @@ pub fn encode_public_data(data: &PublicNoteData, face_value_sats: u64, block_hei
                 buf.extend_from_slice(&hex_to_bytes33(rpk)?);
             }
         }
+    }
+
+    // Optional v0x05 issuer attestation block (32-byte x-only pubkey + 64-byte Schnorr sig)
+    if let Some(ref att) = data.issuer_attestation {
+        buf.extend_from_slice(&hex_to_bytes32(&att.issuer_pubkey)?);
+        let sig_bytes = hex::decode(&att.signature).map_err(|_| EncodeError::InvalidHex)?;
+        if sig_bytes.len() != 64 {
+            return Err(EncodeError::InvalidLength);
+        }
+        buf.extend_from_slice(&sig_bytes);
     }
 
     for entry in &data.entries {
@@ -232,7 +278,7 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
         return Err(DecodeError::BadMagic);
     }
     let version = r.read(1)?[0];
-    if version != 0x02 && version != VERSION_V3 && version != VERSION_V4 {
+    if version != 0x02 && version != VERSION_V3 && version != VERSION_V4 && version != VERSION_V5 {
         return Err(DecodeError::UnsupportedVersion(version));
     }
     let face_bytes: [u8; 4] = r.read(4)?.try_into().map_err(|_| DecodeError::TooShort)?;
@@ -242,7 +288,18 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
     let validation_hash = hex::encode(r.read(32)?);
     let num_mints = r.read(1)?[0] as usize;
 
-    let p2pk_lock = if version == VERSION_V4 {
+    let v5_flags = if version == VERSION_V5 {
+        let f = r.read(1)?[0];
+        if f & !V5_KNOWN_FLAGS != 0 {
+            return Err(DecodeError::UnsupportedVersion(version));
+        }
+        f
+    } else {
+        0
+    };
+
+    let has_p2pk = version == VERSION_V4 || (version == VERSION_V5 && (v5_flags & V5_FLAG_P2PK) != 0);
+    let p2pk_lock = if has_p2pk {
         let flags = r.read(1)?[0];
         if flags & !P2PK_KNOWN_FLAGS != 0 {
             return Err(DecodeError::InvalidP2pkLock(format!(
@@ -297,6 +354,18 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
         None
     };
 
+    let issuer_attestation =
+        if version == VERSION_V5 && (v5_flags & V5_FLAG_ISSUER_ATTESTATION) != 0 {
+            let issuer_pubkey = hex::encode(r.read(32)?);
+            let signature = hex::encode(r.read(64)?);
+            Some(IssuerAttestation {
+                issuer_pubkey,
+                signature,
+            })
+        } else {
+            None
+        };
+
     let mut entries = Vec::with_capacity(num_mints);
 
     for _ in 0..num_mints {
@@ -347,6 +416,7 @@ fn decode_public_internal<'a>(r: &mut Reader<'a>) -> Result<DecodedPublicData, D
             validation_hash,
             face_value_sats,
             p2pk_lock,
+            issuer_attestation,
         },
         face_value_sats,
         block_height,
@@ -477,6 +547,60 @@ pub fn decode_full_note(bytes: &[u8]) -> Result<PhysicalNote, DecodeError> {
         public_data: data,
         private_data: PrivateNoteData { master_seed_hex },
     })
+}
+
+#[cfg(test)]
+mod v5_tests {
+    use super::*;
+    use crate::attestation::{sign_note_attestation, verify_note_attestation};
+
+    #[test]
+    fn v5_compact_roundtrips_attested_and_p2pk_attested_notes() {
+        let entries = vec![PublicTokenEntry {
+            mint: "https://mint.example".to_string(),
+            proofs: vec![PublicProof {
+                amount: 1000,
+                id: "009a1f293253e41e".to_string(),
+                c: "02".to_string() + &"11".repeat(32),
+                c_prime: Some("02".to_string() + &"22".repeat(32)),
+                b_prime: Some("02".to_string() + &"33".repeat(32)),
+                y: Some("02".to_string() + &"44".repeat(32)),
+                dleq: Some(Dleq {
+                    e: "55".repeat(32),
+                    s: "66".repeat(32),
+                }),
+                witness: None,
+                derivation_index: 0,
+            }],
+        }];
+        let lock = P2pkLock {
+            pubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                .to_string(),
+            extra_pubkeys: Vec::new(),
+            n_sigs: 1,
+            locktime: Some(1_800_000_000),
+            refund_pubkeys: vec![
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5".to_string(),
+            ],
+        };
+        let hash = crate::dhke::compute_note_validation_hash(&entries, Some(&lock));
+        let att = sign_note_attestation(&hash, &"11".repeat(32)).expect("sign");
+
+        let data = PublicNoteData {
+            entries,
+            validation_hash: hash.clone(),
+            face_value_sats: 1000,
+            p2pk_lock: Some(lock.clone()),
+            issuer_attestation: Some(att.clone()),
+        };
+
+        let encoded = encode_public_data(&data, 1000, 900_000).expect("encode v5");
+        assert_eq!(encoded[2], VERSION_V5);
+        let decoded = decode_public_data(&encoded).expect("decode v5");
+        assert_eq!(decoded.data.p2pk_lock, Some(lock));
+        assert_eq!(decoded.data.issuer_attestation, Some(att.clone()));
+        assert!(verify_note_attestation(&decoded.data.validation_hash, &att));
+    }
 }
 
 

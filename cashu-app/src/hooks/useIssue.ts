@@ -12,6 +12,7 @@ import {
   checkMintsNut11,
   issueNote,
   issueNoteDirect,
+  issueNoteDirectBatch,
   type IssuedNotePayload,
   type PendingIssuePayload,
 } from '../services/noteNativeAdapter';
@@ -23,10 +24,20 @@ export const useIssue = () => {
   const state = location.state as { pendingIssue?: PendingIssuePayload } | null;
 
   const [sats, setSats] = useState<string>('');
+  const [quantity, setQuantityState] = useState<number>(1);
   const [mintUrls, setMintUrls] = useState<string[]>([]);
   const [strategy, setStrategy] = useState<'dynamic' | 'static'>('dynamic');
   const [fundMethod, setFundMethod] = useState<'lightning' | 'wallet'>('lightning');
+
+  const setQuantity = (next: number) => {
+    const clamped = Math.max(1, Math.min(20, Math.floor(next)));
+    setQuantityState(clamped);
+    if (clamped > 1) {
+      setFundMethod('wallet');
+    }
+  };
   const [p2pkEnabled, setP2pkEnabled] = useState<boolean>(false);
+  const [signAsIssuer, setSignAsIssuer] = useState<boolean>(false);
   const [p2pkRecipient, setP2pkRecipient] = useState<string>('');
   const [p2pkRefundEnabled, setP2pkRefundEnabled] = useState<boolean>(false);
   const [p2pkLocktimePreset, setP2pkLocktimePreset] = useState<LocktimePreset>('90d');
@@ -36,6 +47,7 @@ export const useIssue = () => {
   const [loading, setLoading] = useState(false);
   const [invoicePayload, setInvoicePayload] = useState<PendingIssuePayload | null>(state?.pendingIssue || null);
   const [issuedNote, setIssuedNote] = useState<IssuedNotePayload | null>(null);
+  const [issuedNotes, setIssuedNotes] = useState<IssuedNotePayload[]>([]);
   const [pollTrigger, setPollTrigger] = useState(0);
   const [error, setError] = useState<string>('');
   const [debugLogs, setDebugLogs] = useState<string[]>([]);
@@ -123,20 +135,36 @@ export const useIssue = () => {
     setError('');
     setInvoicePayload(null);
     setIssuedNote(null);
+    setIssuedNotes([]);
     setDebugLogs([]);
     addLog(
-      `Calling issue_note with amt=${amt}, mintUrls=${mintUrls.join(', ')}, p2pk=${Boolean(lockResult.lock)}`,
+      `Calling issue_note with amt=${amt}, qty=${quantity}, mintUrls=${mintUrls.join(', ')}, p2pk=${Boolean(lockResult.lock)}`,
     );
 
     try {
-      if (fundMethod === 'wallet') {
+      if (quantity > 1) {
+        addLog(`Calling issue_note_direct_batch with amt=${amt}, qty=${quantity}`);
+        const notes = await issueNoteDirectBatch({
+          sats: amt,
+          mintUrls,
+          quantity,
+          p2pkLock: lockResult.lock,
+          signAsIssuer,
+        });
+        addLog(`issue_note_direct_batch succeeded (${notes.length} notes)!`);
+        setIssuedNotes(notes);
+        setIssuedNote(notes[0] ?? null);
+        await refreshWallet();
+      } else if (fundMethod === 'wallet') {
         addLog(`Calling issue_note_direct with amt=${amt}, mintUrls=${mintUrls.join(', ')}`);
         const res = await issueNoteDirect({
           sats: amt,
           mintUrls,
           p2pkLock: lockResult.lock,
+          signAsIssuer,
         });
         addLog('issue_note_direct succeeded!');
+        setIssuedNotes([res]);
         setIssuedNote(res);
         await refreshWallet();
       } else {
@@ -223,6 +251,8 @@ export const useIssue = () => {
   return {
     sats,
     setSats,
+    quantity,
+    setQuantity,
     mintUrls,
     setMintUrls,
     strategy,
@@ -231,6 +261,8 @@ export const useIssue = () => {
     setFundMethod,
     p2pkEnabled,
     setP2pkEnabled,
+    signAsIssuer,
+    setSignAsIssuer,
     p2pkRecipient,
     setP2pkRecipient,
     p2pkRefundEnabled,
@@ -248,6 +280,7 @@ export const useIssue = () => {
     setInvoicePayload,
     cancelInvoice,
     issuedNote,
+    issuedNotes,
     error,
     setError,
     debugLogs,

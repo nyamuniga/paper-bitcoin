@@ -30,6 +30,8 @@ import {
 
 interface IssueSummaryStepProps {
   sats: string;
+  quantity: number;
+  setQuantity: (qty: number) => void;
   mintUrls: string[];
   strategy: 'dynamic' | 'static';
   setStrategy: (strategy: 'dynamic' | 'static') => void;
@@ -37,6 +39,8 @@ interface IssueSummaryStepProps {
   setFundMethod: (method: 'lightning' | 'wallet') => void;
   p2pkEnabled: boolean;
   setP2pkEnabled: (enabled: boolean) => void;
+  signAsIssuer: boolean;
+  setSignAsIssuer: (enabled: boolean) => void;
   p2pkRecipient: string;
   setP2pkRecipient: (val: string) => void;
   p2pkRefundEnabled: boolean;
@@ -56,6 +60,8 @@ interface IssueSummaryStepProps {
 
 export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
   sats,
+  quantity,
+  setQuantity,
   mintUrls,
   strategy,
   setStrategy,
@@ -63,6 +69,8 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
   setFundMethod,
   p2pkEnabled,
   setP2pkEnabled,
+  signAsIssuer,
+  setSignAsIssuer,
   p2pkRecipient,
   setP2pkRecipient,
   p2pkRefundEnabled,
@@ -107,17 +115,83 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
 
               <div className="flex items-baseline justify-center">
                 <span className="font-display-hero text-3xl sm:text-4xl font-extrabold tracking-tight text-on-surface">
-                  ₿{amount.toLocaleString()}
+                  ₿{(amount * quantity).toLocaleString()}
                 </span>
               </div>
+              {quantity > 1 && (
+                <div className="text-xs text-on-surface-variant font-mono mt-1">
+                  {quantity} notes × ₿{amount.toLocaleString()} each
+                </div>
+              )}
 
               <div className="mt-2.5">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold tracking-wide border shadow-sm bg-primary/10 border-primary/25 text-primary">
                   <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                  {p2pkEnabled ? 'P2PK Locked Note' : 'Physical Note'}
+                  {quantity > 1
+                    ? `Batch Print Sheet (${quantity} Notes)`
+                    : p2pkEnabled
+                      ? 'P2PK Locked Note'
+                      : 'Physical Note'}
                 </span>
               </div>
             </div>
+
+            {/* Batch Quantity Selector */}
+            <div className="pt-3 border-t border-outline-variant/20">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+                  Quantity
+                </span>
+                <span className="text-[11px] text-on-surface-variant">
+                  {quantity > 1 ? '4 notes per A4/Letter sheet · Wallet funded' : 'Single note'}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                {[1, 2, 4, 8, 12].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setQuantity(preset)}
+                    className={`py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                      quantity === preset
+                        ? 'bg-primary text-on-primary border-primary'
+                        : 'bg-surface-container-lowest text-on-surface-variant border-outline-variant/30 hover:text-on-surface'
+                    }`}
+                  >
+                    ×{preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Optional Issuer Attestation (Wallet-funded notes) */}
+            {fundMethod === 'wallet' && hasIssuerNostrKey && (
+              <div className="pt-3 border-t border-outline-variant/20 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-on-surface">
+                    Sign with my Nostr identity
+                  </div>
+                  <div className="text-[11px] text-on-surface-variant mt-0.5">
+                    Lets recipients verify offline that you printed this note.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={signAsIssuer}
+                  onClick={() => setSignAsIssuer(!signAsIssuer)}
+                  className={`flex-shrink-0 w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${
+                    signAsIssuer ? 'bg-primary' : 'bg-surface-container-highest border border-outline-variant/40'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      signAsIssuer ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <div className="border-b border-outline-variant/20" />
 

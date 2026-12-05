@@ -101,6 +101,7 @@ async fn test_check_redeem_status_spent_marks_success() {
         face_value_sats: 100,
         validation_hash: "hash123".to_string(),
         p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     state.transactions.push(Transaction {
@@ -109,6 +110,9 @@ async fn test_check_redeem_status_spent_marks_success() {
             public_data,
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string(),
             external_invoice: "lnbc1...".to_string(),
+            claim_deferred: false,
+            claimed_mints: Vec::new(),
+            claimed_amount_sats: 0,
         }),
         amount: 100,
         fee: 0,
@@ -156,6 +160,7 @@ async fn test_check_redeem_status_unspent_marks_failed() {
         face_value_sats: 100,
         validation_hash: "hash123".to_string(),
         p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     state.transactions.push(Transaction {
@@ -164,6 +169,9 @@ async fn test_check_redeem_status_unspent_marks_failed() {
             public_data,
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string(),
             external_invoice: "lnbc1...".to_string(),
+            claim_deferred: false,
+            claimed_mints: Vec::new(),
+            claimed_amount_sats: 0,
         }),
         amount: 100,
         fee: 0,
@@ -848,6 +856,7 @@ async fn test_direct_issue_recovery_never_overwrites_wallet_seed_on_disk() {
             hub_outputs: vec![],
             child_quotes: vec![],
             p2pk_lock: None,
+            batch_id: None,
         }),
         amount: 64,
         fee: 0,

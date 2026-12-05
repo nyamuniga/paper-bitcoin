@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Loader2, Zap, Wallet, QrCode } from 'lucide-react';
+import { Loader2, Zap, Wallet, QrCode, Bookmark } from 'lucide-react';
 import { LazyQrScanner as Scanner } from '../shared/LazyQrScanner';
 import { readClipboardText } from '../../utils/clipboard';
 import { getInvoiceAmountSats } from '../../services/lnurlService';
@@ -9,6 +9,8 @@ interface RedeemNoteFormProps {
   setInvoice: (val: string) => void;
   redeeming: boolean;
   onRedeem: () => void;
+  savingForLater?: boolean;
+  onSaveForLater?: () => void;
   noteAmount: number;
   redeemMethod: 'lightning' | 'wallet';
   setRedeemMethod: (method: 'lightning' | 'wallet') => void;
@@ -18,7 +20,7 @@ interface RedeemNoteFormProps {
 }
 
 export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({ 
-  invoice, setInvoice, redeeming, onRedeem, noteAmount, redeemMethod, setRedeemMethod, hasExtraProofs, isSpent, lockBlockedReason
+  invoice, setInvoice, redeeming, onRedeem, savingForLater = false, onSaveForLater, noteAmount, redeemMethod, setRedeemMethod, hasExtraProofs, isSpent, lockBlockedReason
 }) => {
   const [showScanner, setShowScanner] = useState(false);
   const isLockedOut = Boolean(lockBlockedReason);
@@ -185,13 +187,34 @@ export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({
 
           <button
             onClick={onRedeem}
-            disabled={isBlocked || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount))}
+            disabled={isBlocked || redeeming || savingForLater || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount))}
             className={`w-full btn-gradient py-4 rounded-2xl text-on-primary font-headline-lg-mobile text-[18px] shadow-lg transition-all duration-200 flex justify-center items-center ${
-              isBlocked || redeeming || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount)) ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98] cursor-pointer'
+              isBlocked || redeeming || savingForLater || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount)) ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98] cursor-pointer'
             }`}
           >
             {redeeming ? <Loader2 className="animate-spin w-6 h-6" /> : isSpent ? 'Note Already Spent' : isLockedOut ? 'Key Required to Redeem' : redeemMethod === 'wallet' ? 'Redeem to Wallet' : 'Pay to Invoice'}
           </button>
+
+          {redeemMethod === 'wallet' && !isBlocked && onSaveForLater && (
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={onSaveForLater}
+                disabled={redeeming || savingForLater}
+                className="w-full py-3.5 rounded-2xl bg-surface-container-highest hover:bg-surface-bright text-on-surface font-bold text-sm border border-outline-variant/30 transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {savingForLater ? (
+                  <Loader2 className="animate-spin w-4 h-4" />
+                ) : (
+                  <Bookmark size={16} className="text-primary" />
+                )}
+                <span>{savingForLater ? 'Saving Note...' : 'Save to Redeem Later'}</span>
+              </button>
+              <p className="text-[11px] text-on-surface-variant text-center leading-relaxed px-2">
+                Saved notes are stored encrypted on this device and are not a credited balance until claimed online with each issuing mint.
+              </p>
+            </div>
+          )}
         </div>
     </div>
   );

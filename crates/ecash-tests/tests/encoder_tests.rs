@@ -15,6 +15,7 @@ fn test_encoder_generates_svg_without_panic() {
             validation_hash: "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234".to_string(),
             face_value_sats: 1000,
             p2pk_lock: None,
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string(),
@@ -79,6 +80,7 @@ fn test_encoder_rejects_oversized_qr_payload_instead_of_silently_corrupting() {
                 .to_string(),
             face_value_sats: 10000,
             p2pk_lock: None,
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
@@ -118,6 +120,7 @@ fn test_encoder_renders_p2pk_locked_note_metadata() {
             validation_hash: "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234".to_string(),
             face_value_sats: 2100,
             p2pk_lock: Some(lock),
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string(),

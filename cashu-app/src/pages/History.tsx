@@ -28,7 +28,8 @@ export default function History() {
     handleCheckIssue,
     handleDownloadNote,
     handleCheckTokenSpendStatus,
-    handleRetryReceiveEcash
+    handleRetryReceiveEcash,
+    handleClaimSavedNote
   } = useHistory();
 
   const handleCardClick = (tx: Transaction) => {
@@ -89,6 +90,11 @@ export default function History() {
           onRetryReceiveEcash={
             'ReceiveEcash' in selectedTx.tx_type
               ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash.token_string)
+              : undefined
+          }
+          onClaimSavedNote={
+            'Redeem' in selectedTx.tx_type && selectedTx.tx_type.Redeem?.claim_deferred
+              ? () => handleClaimSavedNote(selectedTx.id)
               : undefined
           }
           onRetryMint={handleRetryMint}

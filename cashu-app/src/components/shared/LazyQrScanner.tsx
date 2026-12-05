@@ -1,5 +1,9 @@
-import { useEffect, useState, type ComponentProps, type ComponentType } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ComponentType } from 'react';
 import type { Scanner as QrScanner } from '@yudiel/react-qr-scanner';
+import {
+  acquireCameraStreamGuard,
+  stopAllCameraStreams,
+} from '../../services/cameraStreamGuard';
 
 export type LazyQrScannerProps = ComponentProps<typeof QrScanner>;
 
@@ -17,8 +21,21 @@ function loadScanner(): Promise<ComponentType<LazyQrScannerProps>> {
 }
 
 export function LazyQrScanner(props: LazyQrScannerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const [ScannerComponent, setScannerComponent] =
     useState<ComponentType<LazyQrScannerProps> | null>(() => cachedScanner);
+
+  useEffect(() => {
+    const release = acquireCameraStreamGuard();
+    const handlePageHide = () => {
+      stopAllCameraStreams();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      release(containerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (ScannerComponent) return;
@@ -31,6 +48,9 @@ export function LazyQrScanner(props: LazyQrScannerProps) {
     };
   }, [ScannerComponent]);
 
-  if (!ScannerComponent) return null;
-  return <ScannerComponent {...props} />;
+  return (
+    <div ref={containerRef} className="w-full h-full">
+      {ScannerComponent ? <ScannerComponent {...props} /> : null}
+    </div>
+  );
 }

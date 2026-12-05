@@ -35,6 +35,7 @@ pub mod send;
 pub mod send_error;
 pub mod payment_quote;
 pub mod p2pk;
+pub mod batch_issue;
 pub mod receive;
 pub mod receive_input;
 

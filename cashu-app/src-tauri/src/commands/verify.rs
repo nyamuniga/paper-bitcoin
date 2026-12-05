@@ -1,7 +1,6 @@
-use crate::error::CommandResult;
-use std::collections::HashSet;
 use crate::commands::auth::AppState;
-use std::collections::HashMap;
+use crate::error::CommandResult;
+use std::collections::{HashMap, HashSet};
 use tauri::State;
 
 // ─── Keyset helper ────────────────────────────────────────────────────────────
@@ -46,6 +45,211 @@ async fn fetch_mint_keysets(url: &str) -> Option<KeysetMap> {
     Some(out)
 }
 
+struct DecodedVerifyPayload {
+    pub_data: ecash_core::types::PublicNoteData,
+    block_height: u64,
+    serial: String,
+    key_ids: Vec<String>,
+}
+
+fn decode_verify_payload(bin_b64: &str) -> Result<DecodedVerifyPayload, crate::error::CommandError> {
+    let bin_data = crate::utils::decode_qr_payload(bin_b64)
+        .map_err(|e| anyhow::anyhow!("Invalid QR payload: {}", e))?;
+
+    let (pub_data, block_height) =
+        if let Ok(note) = ecash_core::compact::decode_full_note(&bin_data) {
+            (note.public_data, note.block_height)
+        } else if let Ok(dec) = ecash_core::compact::decode_public_data(&bin_data) {
+            (dec.data, dec.block_height)
+        } else {
+            return Err(crate::error::CommandError(
+                "Could not decode verification payload.".to_string(),
+            ));
+        };
+
+    let hash = &pub_data.validation_hash;
+    let chars: Vec<char> = hash.to_uppercase().chars().take(12).collect();
+    let serial = if chars.len() >= 12 {
+        format!(
+            "{}-{}-{}",
+            chars[..4].iter().collect::<String>(),
+            chars[4..8].iter().collect::<String>(),
+            chars[8..12].iter().collect::<String>()
+        )
+    } else {
+        hash.to_uppercase()
+    };
+
+    let mut key_ids = Vec::new();
+    for entry in &pub_data.entries {
+        for proof in &entry.proofs {
+            if !key_ids.contains(&proof.id) {
+                key_ids.push(proof.id.clone());
+            }
+        }
+    }
+
+    Ok(DecodedVerifyPayload {
+        pub_data,
+        block_height,
+        serial,
+        key_ids,
+    })
+}
+
+fn missing_keysets_for_entry(
+    entry: &ecash_core::types::PublicTokenEntry,
+    trusted_keys: &HashMap<String, KeysetMap>,
+) -> bool {
+    let needed: HashSet<&str> = entry
+        .proofs
+        .iter()
+        .map(|p| p.id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
+    match trusted_keys.get(&entry.mint) {
+        Some(cached) => !needed.iter().all(|id| cached.contains_key(*id)),
+        None => true,
+    }
+}
+
+/// Pure offline verification using only locally cached keysets (zero network I/O).
+fn run_local_verification(
+    pub_data: &ecash_core::types::PublicNoteData,
+    trusted_keys: &HashMap<String, KeysetMap>,
+    known_mints: &[String],
+) -> (ecash_verifier::VerificationResult, Vec<String>) {
+    let mut verifier = ecash_verifier::OfflineVerifier::new();
+    let mut missing_keyset_mints = Vec::new();
+
+    for entry in &pub_data.entries {
+        let url = &entry.mint;
+        if missing_keysets_for_entry(entry, trusted_keys) {
+            missing_keyset_mints.push(url.clone());
+        }
+        if let Some(keysets) = trusted_keys.get(url) {
+            if !keysets.is_empty() {
+                let name = if known_mints.contains(url) {
+                    "Trusted Mint"
+                } else {
+                    "Mint"
+                };
+                verifier.trust_mint(url.clone(), name.to_string(), keysets.clone());
+            }
+        }
+    }
+
+    (verifier.verify(pub_data), missing_keyset_mints)
+}
+
+async fn read_wallet_verify_context(
+    state: &State<'_, AppState>,
+) -> (HashMap<String, KeysetMap>, Vec<String>, Option<String>) {
+    match state.lock_and_get_wallet().await {
+        Ok((wallet_guard, _, _)) => {
+            if let Some(ref w_state) = *wallet_guard {
+                (
+                    w_state.trusted_keys.clone(),
+                    w_state.mints.clone(),
+                    w_state.get_nostr_privkey().map(str::to_string),
+                )
+            } else {
+                (HashMap::new(), Vec::new(), None)
+            }
+        }
+        Err(_) => (HashMap::new(), Vec::new(), None),
+    }
+}
+
+fn build_verify_json(
+    res: ecash_verifier::VerificationResult,
+    decoded: &DecodedVerifyPayload,
+    missing_keyset_mints: Vec<String>,
+    spend_state_str: &str,
+    nostr_privkey: Option<&str>,
+) -> CommandResult<serde_json::Value> {
+    let now_secs = ecash_wallet::p2pk::current_unix_secs();
+    let (issuer_attestation_status, issuer_pubkey) =
+        match decoded.pub_data.issuer_attestation.as_ref() {
+            Some(att) => {
+                let valid = ecash_core::verify_note_attestation(
+                    &decoded.pub_data.validation_hash,
+                    att,
+                );
+                (
+                    if valid { "valid" } else { "invalid" },
+                    Some(att.issuer_pubkey.clone()),
+                )
+            }
+            None => ("none", None),
+        };
+
+    match res {
+        ecash_verifier::VerificationResult::Valid {
+            face_value_sats,
+            proof_total_sats,
+            mint_urls,
+            p2pk_lock,
+        } => {
+            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
+                p2pk_lock.as_ref(),
+                nostr_privkey,
+                now_secs,
+            );
+            Ok(serde_json::json!({
+                "success": true,
+                "untrusted": false,
+                "mints": mint_urls,
+                "missing_keyset_mints": missing_keyset_mints,
+                "face_value_sats": face_value_sats,
+                "proof_total_sats": proof_total_sats,
+                "spend_state": spend_state_str,
+                "validation_hash": decoded.pub_data.validation_hash,
+                "serial_number": decoded.serial,
+                "block_height": decoded.block_height,
+                "key_ids": decoded.key_ids,
+                "p2pk_lock": p2pk_lock,
+                "lock_authorization": lock_authorization,
+                "issuer_attestation_status": issuer_attestation_status,
+                "issuer_pubkey": issuer_pubkey,
+            }))
+        }
+        ecash_verifier::VerificationResult::ValidUntrusted {
+            face_value_sats,
+            proof_total_sats,
+            mint_urls,
+            p2pk_lock,
+        } => {
+            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
+                p2pk_lock.as_ref(),
+                nostr_privkey,
+                now_secs,
+            );
+            Ok(serde_json::json!({
+                "success": true,
+                "untrusted": true,
+                "mints": mint_urls,
+                "missing_keyset_mints": missing_keyset_mints,
+                "face_value_sats": face_value_sats,
+                "proof_total_sats": proof_total_sats,
+                "spend_state": spend_state_str,
+                "validation_hash": decoded.pub_data.validation_hash,
+                "serial_number": decoded.serial,
+                "block_height": decoded.block_height,
+                "key_ids": decoded.key_ids,
+                "p2pk_lock": p2pk_lock,
+                "lock_authorization": lock_authorization,
+                "issuer_attestation_status": issuer_attestation_status,
+                "issuer_pubkey": issuer_pubkey,
+            }))
+        }
+        _ => Err(crate::error::CommandError(format!(
+            "Verification failed: {:?}",
+            res
+        ))),
+    }
+}
+
 // ─── Commands ─────────────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -81,127 +285,76 @@ pub async fn decode_bin(bin_b64: String) -> CommandResult<serde_json::Value> {
     ))
 }
 
+/// Instant offline-only note verification using cached mint keysets (zero network I/O).
 #[tauri::command]
-pub async fn verify_note(
+pub async fn verify_note_offline(
     bin_b64: String,
     state: State<'_, AppState>,
 ) -> CommandResult<serde_json::Value> {
-    let bin_data = crate::utils::decode_qr_payload(&bin_b64)
-        .map_err(|e| anyhow::anyhow!("Invalid QR payload: {}", e))?;
-    // In verify_note, we must accept EITHER the full note OR the public note data
-    // because verification only requires public data!
-    let (pub_data, block_height) =
-        if let Ok(note) = ecash_core::compact::decode_full_note(&bin_data) {
-            (note.public_data, note.block_height)
-        } else if let Ok(dec) = ecash_core::compact::decode_public_data(&bin_data) {
-            (dec.data, dec.block_height)
-        } else {
-            return Err(crate::error::CommandError(
-                "Could not decode verification payload.".to_string(),
-            ));
-        };
+    let decoded = decode_verify_payload(&bin_b64)?;
+    let (trusted_keys, known_mints, nostr_privkey) = read_wallet_verify_context(&state).await;
+    let (res, missing_keyset_mints) =
+        run_local_verification(&decoded.pub_data, &trusted_keys, &known_mints);
 
-    let hash = &pub_data.validation_hash;
-    let chars: Vec<char> = hash.to_uppercase().chars().take(12).collect();
-    let serial = format!(
-        "{}-{}-{}",
-        chars[..4].iter().collect::<String>(),
-        chars[4..8].iter().collect::<String>(),
-        chars[8..12].iter().collect::<String>()
-    );
+    build_verify_json(
+        res,
+        &decoded,
+        missing_keyset_mints,
+        "checking",
+        nostr_privkey.as_deref(),
+    )
+}
 
-    let mut key_ids = Vec::new();
-    for entry in &pub_data.entries {
-        for proof in &entry.proofs {
-            if !key_ids.contains(&proof.id) {
-                key_ids.push(proof.id.clone());
+/// Asynchronous online check: fetches any missing mint keysets for DLEQ upgrade
+/// and queries each mint for spend status without blocking offline verification.
+#[tauri::command]
+pub async fn check_note_spend_state(
+    bin_b64: String,
+    state: State<'_, AppState>,
+) -> CommandResult<serde_json::Value> {
+    let decoded = decode_verify_payload(&bin_b64)?;
+    let (mut trusted_keys, known_mints, _) = read_wallet_verify_context(&state).await;
+
+    let mut fetched_any = false;
+    for entry in &decoded.pub_data.entries {
+        if !missing_keysets_for_entry(entry, &trusted_keys) {
+            continue;
+        }
+        if let Some(fresh) = fetch_mint_keysets(&entry.mint).await {
+            let merged = trusted_keys.entry(entry.mint.clone()).or_default();
+            for (id, keys) in fresh {
+                merged.insert(id, keys);
+            }
+            fetched_any = true;
+        }
+    }
+
+    let mut persistence_warning: Option<String> = None;
+    if fetched_any {
+        if let Ok((mut wg, path, pass)) = state.lock_and_get_wallet().await {
+            if let Some(ref mut ws) = *wg {
+                for entry in &decoded.pub_data.entries {
+                    if let Some(merged) = trusted_keys.get(&entry.mint) {
+                        ws.trusted_keys.insert(entry.mint.clone(), merged.clone());
+                    }
+                }
+                ws.normalize_proofs_for_persistence();
+                if let Err(save_err) = ws.save_encrypted(&path, &pass) {
+                    persistence_warning = Some(format!("Failed to cache mint keysets: {save_err}"));
+                }
             }
         }
     }
 
-    // Cached trusted keys: mint_url -> keyset_id -> (amount -> pk).
-    let (trusted_keys, known_mints, nostr_privkey): (
-        HashMap<String, KeysetMap>,
-        Vec<String>,
-        Option<String>,
-    ) = match state.lock_and_get_wallet().await {
-        Ok((wallet_guard, _, _)) => {
-            if let Some(ref w_state) = *wallet_guard {
-                (
-                    w_state.trusted_keys.clone(),
-                    w_state.mints.clone(),
-                    w_state.get_nostr_privkey().map(str::to_string),
-                )
-            } else {
-                (HashMap::new(), Vec::new(), None)
-            }
-        }
-        Err(_) => (HashMap::new(), Vec::new(), None),
-    };
+    let (res, missing_keyset_mints) =
+        run_local_verification(&decoded.pub_data, &trusted_keys, &known_mints);
+    let untrusted = matches!(res, ecash_verifier::VerificationResult::ValidUntrusted { .. });
+    let dleq_verified = matches!(res, ecash_verifier::VerificationResult::Valid { .. });
 
-    let mut verifier = ecash_verifier::OfflineVerifier::new();
-    
-    for entry in &pub_data.entries {
-        let url = &entry.mint;
-    
-        // Which keysets do THIS entry's proofs actually need?
-        let needed: HashSet<&str> = entry.proofs
-            .iter()
-            .map(|p| p.id.as_str())
-            .filter(|id| !id.is_empty())
-            .collect();
-    
-        // Is the cache complete for those keysets?
-        let cache_complete = match trusted_keys.get(url) {
-            Some(cached) => needed.iter().all(|id| cached.contains_key(*id)),
-            None => false,
-        };
-    
-        let keysets = if cache_complete {
-            trusted_keys.get(url).cloned().unwrap_or_default()
-        } else {
-            // Cache is missing at least one keyset. Fetch ALL keysets from the mint
-            // (including inactive ones — NUT-02 requires they remain served),
-            // merge with whatever we had, and persist.
-            match fetch_mint_keysets(url).await {
-                Some(fresh) => {
-                    let mut merged = trusted_keys.get(url).cloned().unwrap_or_default();
-                    for (id, keys) in fresh {
-                        merged.insert(id, keys);
-                    }
-                    // Best-effort persist so next verify is offline.
-                    if let Ok((mut wg, path, pass)) = state.lock_and_get_wallet().await {
-                        if let Some(ref mut ws) = *wg {
-                            ws.trusted_keys.insert(url.clone(), merged.clone());
-                            ws.normalize_proofs_for_persistence();
-                            let _ = ws.save_encrypted(&path, &pass);
-                        }
-                    }
-                    merged
-                }
-                None => {
-                    // Mint unreachable: fall back to whatever we have.
-                    // If it's still incomplete, the verifier will report the same
-                    // "no longer serves keyset" error — which is then accurate.
-                    trusted_keys.get(url).cloned().unwrap_or_default()
-                }
-            }
-        };
-    
-        if !keysets.is_empty() {
-            let name = if known_mints.contains(url) { "Trusted Mint" } else { "Mint" };
-            verifier.trust_mint(url.clone(), name.to_string(), keysets);
-        }
-    }
-
-
-    let res = verifier.verify(&pub_data);
-
-    // Check spend state if the note is valid or valid untrusted
     let spend_state_str = match &res {
         ecash_verifier::VerificationResult::Valid { .. }
         | ecash_verifier::VerificationResult::ValidUntrusted { .. } => {
-            match ecash_verifier::OfflineVerifier::check_spend_state(&pub_data).await {
+            match ecash_verifier::OfflineVerifier::check_spend_state(&decoded.pub_data).await {
                 Ok(ecash_verifier::SpentStatus::Unspent) => "unspent",
                 Ok(ecash_verifier::SpentStatus::Spent) => "spent",
                 Ok(ecash_verifier::SpentStatus::PartiallySpent) => "partially_spent",
@@ -211,64 +364,133 @@ pub async fn verify_note(
         _ => "unknown",
     };
 
-    let now_secs = ecash_wallet::p2pk::current_unix_secs();
+    Ok(serde_json::json!({
+        "spend_state": spend_state_str,
+        "untrusted": untrusted,
+        "dleq_verified": dleq_verified,
+        "missing_keyset_mints": missing_keyset_mints,
+        "warning": persistence_warning,
+    }))
+}
 
-    match res {
-        ecash_verifier::VerificationResult::Valid {
-            face_value_sats,
-            proof_total_sats,
-            mint_urls,
-            p2pk_lock,
-        } => {
-            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
-                p2pk_lock.as_ref(),
-                nostr_privkey.as_deref(),
-                now_secs,
-            );
-            Ok(serde_json::json!({
-                "success": true,
-                "untrusted": false,
-                "mints": mint_urls,
-                "face_value_sats": face_value_sats,
-                "proof_total_sats": proof_total_sats,
-                "spend_state": spend_state_str,
-                "validation_hash": hash,
-                "serial_number": serial,
-                "block_height": block_height,
-                "key_ids": key_ids,
-                "p2pk_lock": p2pk_lock,
-                "lock_authorization": lock_authorization,
-            }))
+#[tauri::command]
+pub async fn verify_note(
+    bin_b64: String,
+    state: State<'_, AppState>,
+) -> CommandResult<serde_json::Value> {
+    let decoded = decode_verify_payload(&bin_b64)?;
+    let (mut trusted_keys, known_mints, nostr_privkey) = read_wallet_verify_context(&state).await;
+
+    let mut fetched_any = false;
+    for entry in &decoded.pub_data.entries {
+        if !missing_keysets_for_entry(entry, &trusted_keys) {
+            continue;
         }
-        ecash_verifier::VerificationResult::ValidUntrusted {
-            face_value_sats,
-            proof_total_sats,
-            mint_urls,
-            p2pk_lock,
-        } => {
-            let lock_authorization = ecash_wallet::p2pk::evaluate_wallet_lock_authorization(
-                p2pk_lock.as_ref(),
-                nostr_privkey.as_deref(),
-                now_secs,
-            );
-            Ok(serde_json::json!({
-                "success": true,
-                "untrusted": true,
-                "mints": mint_urls,
-                "face_value_sats": face_value_sats,
-                "proof_total_sats": proof_total_sats,
-                "spend_state": spend_state_str,
-                "validation_hash": hash,
-                "serial_number": serial,
-                "block_height": block_height,
-                "key_ids": key_ids,
-                "p2pk_lock": p2pk_lock,
-                "lock_authorization": lock_authorization,
-            }))
+        if let Some(fresh) = fetch_mint_keysets(&entry.mint).await {
+            let merged = trusted_keys.entry(entry.mint.clone()).or_default();
+            for (id, keys) in fresh {
+                merged.insert(id, keys);
+            }
+            fetched_any = true;
         }
-        _ => Err(crate::error::CommandError(format!(
-            "Verification failed: {:?}",
-            res
-        ))),
+    }
+
+    if fetched_any {
+        if let Ok((mut wg, path, pass)) = state.lock_and_get_wallet().await {
+            if let Some(ref mut ws) = *wg {
+                for entry in &decoded.pub_data.entries {
+                    if let Some(merged) = trusted_keys.get(&entry.mint) {
+                        ws.trusted_keys.insert(entry.mint.clone(), merged.clone());
+                    }
+                }
+                ws.normalize_proofs_for_persistence();
+                if let Err(save_err) = ws.save_encrypted(&path, &pass) {
+                    return Err(crate::error::CommandError(format!(
+                        "Verified note but failed to persist cached mint keysets: {save_err}"
+                    )));
+                }
+            }
+        }
+    }
+
+    let (res, missing_keyset_mints) =
+        run_local_verification(&decoded.pub_data, &trusted_keys, &known_mints);
+
+    // Check spend state if the note is valid or valid untrusted
+    let spend_state_str = match &res {
+        ecash_verifier::VerificationResult::Valid { .. }
+        | ecash_verifier::VerificationResult::ValidUntrusted { .. } => {
+            match ecash_verifier::OfflineVerifier::check_spend_state(&decoded.pub_data).await {
+                Ok(ecash_verifier::SpentStatus::Unspent) => "unspent",
+                Ok(ecash_verifier::SpentStatus::Spent) => "spent",
+                Ok(ecash_verifier::SpentStatus::PartiallySpent) => "partially_spent",
+                Err(_) => "unknown",
+            }
+        }
+        _ => "unknown",
+    };
+
+    build_verify_json(
+        res,
+        &decoded,
+        missing_keyset_mints,
+        spend_state_str,
+        nostr_privkey.as_deref(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecash_core::types::{PublicNoteData, PublicProof, PublicTokenEntry};
+
+    fn sample_public_note(mint: &str, keyset_id: &str) -> PublicNoteData {
+        let entries = vec![PublicTokenEntry {
+            mint: mint.to_string(),
+            proofs: vec![PublicProof {
+                amount: 64,
+                id: keyset_id.to_string(),
+                c: "02".to_string() + &"11".repeat(32),
+                c_prime: None,
+                b_prime: None,
+                witness: None,
+                dleq: None,
+                y: Some("02".to_string() + &"22".repeat(32)),
+                derivation_index: 0,
+            }],
+        }];
+        let validation_hash = ecash_core::dhke::compute_note_validation_hash(&entries, None);
+        PublicNoteData {
+            entries,
+            validation_hash,
+            face_value_sats: 64,
+            p2pk_lock: None,
+            issuer_attestation: None,
+        }
+    }
+
+    #[test]
+    fn offline_verification_reports_missing_keysets_without_network() {
+        let pub_data = sample_public_note("https://mint.example", "009a1f293253e41e");
+        let (res, missing) = run_local_verification(&pub_data, &HashMap::new(), &[]);
+        assert!(matches!(
+            res,
+            ecash_verifier::VerificationResult::ValidUntrusted {
+                face_value_sats: 64,
+                proof_total_sats: 64,
+                ..
+            }
+        ));
+        assert_eq!(missing, vec!["https://mint.example".to_string()]);
+    }
+
+    #[test]
+    fn missing_keysets_check_passes_when_required_keyset_is_cached() {
+        let pub_data = sample_public_note("https://mint.example", "009a1f293253e41e");
+        let mut keysets = HashMap::new();
+        keysets.insert("009a1f293253e41e".to_string(), HashMap::new());
+        let mut trusted = HashMap::new();
+        trusted.insert("https://mint.example".to_string(), keysets);
+        assert!(!missing_keysets_for_entry(&pub_data.entries[0], &trusted));
     }
 }

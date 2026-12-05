@@ -1,24 +1,42 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useWalletStore } from '../store/wallet';
 import { useNavigate } from 'react-router-dom';
 import { parseBitcoinInput } from '../utils/bitcoinValidation';
 import { validateLnurlPay } from './useLnurlValidation';
 import { isCashuRequest } from '../services/cashuRequests';
 import {
+  checkNoteSpendState,
   decodeNoteBin,
   redeemNoteDirect,
   redeemNoteLightning,
-  verifyNoteBin,
+  saveNoteForLater,
+  verifyNoteOffline,
   type DecodedNoteInfo,
+  type DirectRedeemOutcome,
   type NoteVerifyResult,
 } from '../services/noteNativeAdapter';
+import {
+  defaultNoteRedeemMethod,
+  isStaleVerificationRequest,
+  markSpendCheckOffline,
+  mergeOnlineSpendCheck,
+  type NoteRedeemMethod,
+} from '../services/noteVerificationState';
 
-export type { DecodedNoteInfo, NoteVerifyResult };
+import {
+  beginBatchSweepItem,
+  classifyDirectRedeemError,
+  createBatchSweepState,
+  hasScannedHash,
+  settleBatchSweepItem,
+  type BatchSweepState,
+} from '../services/merchantBatchSweep';
 
 export const useScan = () => {
   const [binB64, setBinB64] = useState<string>('');
   const [noteInfo, setNoteInfo] = useState<DecodedNoteInfo | null>(null);
   const [loading, setLoading] = useState(false);
+  const [checkingOnline, setCheckingOnline] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [verified, setVerified] = useState<boolean | null>(null);
@@ -27,11 +45,38 @@ export const useScan = () => {
   const [invoice, setInvoice] = useState<string>('');
   const [redeeming, setRedeeming] = useState(false);
   const [redeemSuccess, setRedeemSuccess] = useState(false);
+  const [redeemOutcome, setRedeemOutcome] = useState<DirectRedeemOutcome | null>(null);
+  const [savingForLater, setSavingForLater] = useState(false);
+  const [savedForLater, setSavedForLater] = useState(false);
 
   const [showScanner, setShowScanner] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchState, setBatchState] = useState<BatchSweepState>(createBatchSweepState);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [redeemMethod, setRedeemMethod] = useState<NoteRedeemMethod>(defaultNoteRedeemMethod);
+  const verifyGenRef = useRef(0);
+  const batchSeenRef = useRef<Set<string>>(new Set());
+  const lastBatchPayloadRef = useRef<{ payload: string; at: number } | null>(null);
 
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const navigate = useNavigate();
+
+  const runOnlineSpendCheck = async (payload: string, gen: number) => {
+    setCheckingOnline(true);
+    setVerifyResult((prev) => (prev ? { ...prev, spend_state: 'checking' } : prev));
+    try {
+      const update = await checkNoteSpendState(payload);
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
+      setVerifyResult((prev) => mergeOnlineSpendCheck(prev, update));
+    } catch {
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
+      setVerifyResult((prev) => markSpendCheckOffline(prev));
+    } finally {
+      if (!isStaleVerificationRequest(verifyGenRef.current, gen)) {
+        setCheckingOnline(false);
+      }
+    }
+  };
 
   const handleDecode = async (base64Payload: string) => {
     if (!base64Payload) return;
@@ -76,54 +121,256 @@ export const useScan = () => {
       return;
     }
 
+    verifyGenRef.current += 1;
+    const gen = verifyGenRef.current;
+
     setLoading(true);
+    setCheckingOnline(false);
     setError(null);
     setVerified(null);
     setVerifyResult(null);
     setNoteInfo(null);
+    setRedeemSuccess(false);
+    setRedeemOutcome(null);
+    setSavedForLater(false);
+    setRedeemMethod(defaultNoteRedeemMethod());
+
     try {
       const res = await decodeNoteBin(trimmed);
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
       setNoteInfo(res);
       setBinB64(trimmed);
+
+      const offlineRes = await verifyNoteOffline(trimmed);
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
+      setVerified(Boolean(offlineRes.success));
+      setVerifyResult(offlineRes);
+      setLoading(false);
+
+      if (offlineRes.success) {
+        void runOnlineSpendCheck(trimmed, gen);
+      }
     } catch (e: unknown) {
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
       setError(String(e));
+      setVerified(false);
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleVerify = async () => {
+    if (!binB64) return;
+    verifyGenRef.current += 1;
+    const gen = verifyGenRef.current;
     setLoading(true);
+    setError(null);
     try {
-      const res = await verifyNoteBin(binB64);
-      if (res.success) {
-        setVerified(true);
-        setVerifyResult(res);
+      const offlineRes = await verifyNoteOffline(binB64);
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
+      setVerified(Boolean(offlineRes.success));
+      setVerifyResult(offlineRes);
+      setLoading(false);
+      if (offlineRes.success) {
+        void runOnlineSpendCheck(binB64, gen);
       }
     } catch (e: unknown) {
+      if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
       setError('Verification failed: ' + String(e));
       setVerified(false);
+      setLoading(false);
     }
-    setLoading(false);
   };
 
-  const [redeemMethod, setRedeemMethod] = useState<'lightning' | 'wallet'>('lightning');
+  const handleRetryOnlineCheck = () => {
+    if (!binB64 || checkingOnline) return;
+    void runOnlineSpendCheck(binB64, verifyGenRef.current);
+  };
+
+  const handleResetScan = (openCamera = false) => {
+    verifyGenRef.current += 1;
+    setBinB64('');
+    setNoteInfo(null);
+    setVerified(null);
+    setVerifyResult(null);
+    setError(null);
+    setInvoice('');
+    setRedeemSuccess(false);
+    setRedeemOutcome(null);
+    setSavedForLater(false);
+    setSavingForLater(false);
+    setCheckingOnline(false);
+    setLoading(false);
+    setRedeemMethod(defaultNoteRedeemMethod());
+    setShowScanner(openCamera);
+  };
 
   const handleRedeem = async () => {
     if (redeemMethod === 'lightning' && !invoice) return;
     setRedeeming(true);
     setError(null);
+    setRedeemOutcome(null);
     try {
       if (redeemMethod === 'wallet') {
-        await redeemNoteDirect(binB64);
+        const outcome = await redeemNoteDirect(binB64);
+        setRedeemOutcome(outcome);
+        if (outcome.status === 'complete') {
+          setRedeemSuccess(true);
+        }
       } else {
         await redeemNoteLightning(binB64, invoice.trim());
+        setRedeemSuccess(true);
       }
-      setRedeemSuccess(true);
       await refreshWallet();
     } catch (e: unknown) {
       setError('Redeem failed: ' + String(e));
     }
     setRedeeming(false);
+  };
+
+  const handleSaveForLater = async () => {
+    if (!binB64 || savingForLater) return;
+    setSavingForLater(true);
+    setError(null);
+    try {
+      await saveNoteForLater(binB64);
+      setSavedForLater(true);
+      await refreshWallet();
+    } catch (e: unknown) {
+      setError('Failed to save note: ' + String(e));
+    }
+    setSavingForLater(false);
+  };
+
+  const handleBatchScan = async (rawPayload: string) => {
+    const trimmed = rawPayload.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    if (
+      lastBatchPayloadRef.current &&
+      lastBatchPayloadRef.current.payload === trimmed &&
+      now - lastBatchPayloadRef.current.at < 1500
+    ) {
+      return;
+    }
+    lastBatchPayloadRef.current = { payload: trimmed, at: now };
+    setBatchNotice(null);
+
+    try {
+      const decoded = await decodeNoteBin(trimmed);
+      if (decoded.type !== 'full') {
+        setBatchNotice('Public QR scanned — peel the scratch seal and scan the Private QR to sweep.');
+        return;
+      }
+
+      const hash = decoded.validation_hash || trimmed.slice(0, 24);
+      if (batchSeenRef.current.has(hash) || hasScannedHash(batchState, hash)) {
+        setBatchNotice('Already scanned in this batch.');
+        return;
+      }
+      batchSeenRef.current.add(hash);
+
+      const amountSats = decoded.amount_sats ?? decoded.amount ?? decoded.face_value_sats ?? 0;
+      const serial =
+        decoded.serial ||
+        (hash.length >= 12
+          ? `${hash.slice(0, 4)}-${hash.slice(4, 8)}-${hash.slice(8, 12)}`.toUpperCase()
+          : hash.toUpperCase());
+
+      setBatchState((prev) =>
+        beginBatchSweepItem(prev, {
+          validationHash: hash,
+          serial,
+          amountSats,
+        }),
+      );
+
+      try {
+        const outcome = await redeemNoteDirect(trimmed);
+        if (outcome.status === 'complete') {
+          setBatchState((prev) =>
+            settleBatchSweepItem(prev, hash, {
+              status: 'claimed',
+              creditedSats: outcome.credited_sats,
+              remainingSats: 0,
+              message: `Claimed ₿${outcome.credited_sats.toLocaleString()}`,
+            }),
+          );
+        } else if (outcome.status === 'partial') {
+          setBatchState((prev) =>
+            settleBatchSweepItem(prev, hash, {
+              status: 'partial',
+              creditedSats: outcome.credited_sats,
+              remainingSats: outcome.remaining_sats,
+              message: `Claimed ₿${outcome.credited_sats.toLocaleString()} · ₿${outcome.remaining_sats.toLocaleString()} pending`,
+            }),
+          );
+        } else {
+          setBatchState((prev) =>
+            settleBatchSweepItem(prev, hash, {
+              status: 'saved_offline',
+              creditedSats: 0,
+              remainingSats: outcome.remaining_sats || amountSats,
+              message: 'Mints offline — queued in History',
+            }),
+          );
+        }
+        await refreshWallet();
+      } catch (redeemErr: unknown) {
+        const msg = String(redeemErr);
+        const kind = classifyDirectRedeemError(msg);
+        if (kind === 'offline') {
+          try {
+            await saveNoteForLater(trimmed);
+            setBatchState((prev) =>
+              settleBatchSweepItem(prev, hash, {
+                status: 'saved_offline',
+                creditedSats: 0,
+                remainingSats: amountSats,
+                message: 'Saved offline — claim later in History',
+              }),
+            );
+            await refreshWallet();
+            return;
+          } catch {
+            // Fall through to error state below
+          }
+        }
+        setBatchState((prev) =>
+          settleBatchSweepItem(prev, hash, {
+            status: kind === 'spent' ? 'spent' : 'error',
+            creditedSats: 0,
+            remainingSats: 0,
+            message: kind === 'spent' ? 'Already spent' : msg,
+          }),
+        );
+      }
+    } catch {
+      setBatchNotice('Not a valid BitNotes physical note QR.');
+    }
+  };
+
+  const handleToggleBatchMode = () => {
+    setBatchMode((prev) => {
+      const next = !prev;
+      setBatchNotice(null);
+      if (next) {
+        setShowScanner(true);
+      }
+      return next;
+    });
+  };
+
+  const handleClearBatch = () => {
+    batchSeenRef.current.clear();
+    lastBatchPayloadRef.current = null;
+    setBatchState(createBatchSweepState());
+    setBatchNotice(null);
+  };
+
+  const handleCloseBatchMode = () => {
+    setBatchMode(false);
+    setShowScanner(false);
+    setBatchNotice(null);
   };
 
   return {
@@ -132,6 +379,7 @@ export const useScan = () => {
     noteInfo,
     setNoteInfo,
     loading,
+    checkingOnline,
     error,
     setError,
     verified,
@@ -140,12 +388,25 @@ export const useScan = () => {
     setInvoice,
     redeeming,
     redeemSuccess,
+    redeemOutcome,
+    savingForLater,
+    savedForLater,
     showScanner,
     setShowScanner,
+    batchMode,
+    batchState,
+    batchNotice,
     redeemMethod,
     setRedeemMethod,
     handleDecode,
     handleVerify,
+    handleRetryOnlineCheck,
+    handleResetScan,
     handleRedeem,
+    handleSaveForLater,
+    handleBatchScan,
+    handleToggleBatchMode,
+    handleClearBatch,
+    handleCloseBatchMode,
   };
 };

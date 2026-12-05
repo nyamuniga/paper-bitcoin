@@ -72,6 +72,7 @@ fn test_compact_codec_roundtrip() {
             validation_hash: "abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234".to_string(),
             face_value_sats: 1024,
             p2pk_lock: None,
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff".to_string(), // 32 bytes
@@ -183,6 +184,7 @@ fn test_compact_codec_v04_p2pk_roundtrip_and_v03_compat() {
             validation_hash: validation_hash.clone(),
             face_value_sats: 1024,
             p2pk_lock: Some(lock.clone()),
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData {
             master_seed_hex: note_seed.to_string(),

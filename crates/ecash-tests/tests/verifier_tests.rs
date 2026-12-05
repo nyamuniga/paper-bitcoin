@@ -39,6 +39,7 @@ fn create_valid_note(mint_url: &str) -> (OfflineVerifier, PublicNoteData) {
         validation_hash,
         face_value_sats: 64,
         p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     (verifier, note)
@@ -119,6 +120,7 @@ fn test_verify_untrusted_with_online_keys_and_forged_face_value() {
         validation_hash,
         face_value_sats: 64,
         p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     let mut verifier = OfflineVerifier::new();
@@ -180,6 +182,7 @@ fn test_verify_p2pk_public_qr_offline_for_anyone_and_detects_lock_tampering() {
         validation_hash,
         face_value_sats: 64,
         p2pk_lock: Some(lock.clone()),
+        issuer_attestation: None,
     };
 
     // Offline verification succeeds for ANYONE without needing the recipient's private key

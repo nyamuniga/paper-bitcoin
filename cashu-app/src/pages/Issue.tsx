@@ -15,6 +15,8 @@ export const Issue = () => {
   const {
     sats,
     setSats,
+    quantity,
+    setQuantity,
     mintUrls,
     setMintUrls,
     strategy,
@@ -23,6 +25,8 @@ export const Issue = () => {
     setFundMethod,
     p2pkEnabled,
     setP2pkEnabled,
+    signAsIssuer,
+    setSignAsIssuer,
     p2pkRecipient,
     setP2pkRecipient,
     p2pkRefundEnabled,
@@ -39,6 +43,7 @@ export const Issue = () => {
     invoicePayload,
     cancelInvoice,
     issuedNote,
+    issuedNotes,
     error,
     setError,
     debugLogs,
@@ -50,6 +55,7 @@ export const Issue = () => {
     return (
       <IssuedNoteSuccess 
         issuedNote={issuedNote}
+        issuedNotes={issuedNotes.length > 0 ? issuedNotes : [issuedNote]}
         error={error}
         onError={setError}
       />
@@ -115,6 +121,8 @@ export const Issue = () => {
   return (
     <IssueSummaryStep
       sats={sats}
+      quantity={quantity}
+      setQuantity={setQuantity}
       mintUrls={mintUrls}
       strategy={strategy}
       setStrategy={setStrategy}
@@ -122,6 +130,8 @@ export const Issue = () => {
       setFundMethod={setFundMethod}
       p2pkEnabled={p2pkEnabled}
       setP2pkEnabled={setP2pkEnabled}
+      signAsIssuer={signAsIssuer}
+      setSignAsIssuer={setSignAsIssuer}
       p2pkRecipient={p2pkRecipient}
       setP2pkRecipient={setP2pkRecipient}
       p2pkRefundEnabled={p2pkRefundEnabled}

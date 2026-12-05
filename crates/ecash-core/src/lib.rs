@@ -1,9 +1,14 @@
+pub mod attestation;
 pub mod compact;
 pub mod dhke;
 pub mod derivation;
 pub mod error;
 pub mod p2pk;
 pub mod types;
+
+pub use attestation::{
+    IssuerAttestation, attestation_digest, sign_note_attestation, verify_note_attestation,
+};
 
 pub use dhke::{
     hash_to_curve, point_to_hex, point_from_hex,

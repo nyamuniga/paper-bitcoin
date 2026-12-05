@@ -178,6 +178,7 @@ pub async fn prepare_issue_multimint_note_with_lock(
             hub_outputs: outputs.clone(),
             child_quotes: other_quotes,
             p2pk_lock: validated_lock,
+            batch_id: None,
         }),
         amount: total_face_value,
         fee: total_hub_needed - total_face_value,
@@ -479,6 +480,7 @@ pub async fn resume_issue_note(
             validation_hash: validation_hash.clone(),
             face_value_sats: original_amount,
             p2pk_lock: issue_data.p2pk_lock.clone(),
+            issuer_attestation: None,
         },
         private_data: PrivateNoteData { master_seed_hex: issue_data.master_seed_hex.clone() },
     };

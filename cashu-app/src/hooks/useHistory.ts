@@ -10,6 +10,7 @@ import { listEcashInvoices } from '../services/savedEcashInvoices';
 import type { EcashInvoiceSummary } from '../services/savedEcashInvoices';
 import { mergeEcashRequests } from '../services/ecashRequestHistory';
 import { checkHistoryTransactionStatus } from '../services/walletReconciliationAdapter';
+import { claimSavedNote } from '../services/noteNativeAdapter';
 
 export const useHistory = () => {
   const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
@@ -255,6 +256,27 @@ export const useHistory = () => {
     }
   };
 
+  const handleClaimSavedNote = async (txId: string) => {
+    try {
+      toast.loading('Claiming saved note...', { id: txId });
+      const outcome = await claimSavedNote(txId);
+      if (outcome.status === 'complete') {
+        toast.success(`Claimed ₿${outcome.credited_sats.toLocaleString()} into your wallet!`, { id: txId });
+      } else if (outcome.status === 'partial') {
+        toast.success(
+          `Claimed ₿${outcome.credited_sats.toLocaleString()}; ₿${outcome.remaining_sats.toLocaleString()} pending offline mint recovery.`,
+          { id: txId },
+        );
+      } else {
+        toast.error('Backing mints are still offline. Saved for retry.', { id: txId });
+      }
+      fetchHistory();
+      await refreshWallet();
+    } catch (e: unknown) {
+      toast.error(`Failed to claim note: ${e}`, { id: txId });
+    }
+  };
+
   return {
     transactions,
     loading,
@@ -264,6 +286,7 @@ export const useHistory = () => {
     handleCheckIssue,
     handleDownloadNote,
     handleCheckTokenSpendStatus,
-    handleRetryReceiveEcash
+    handleRetryReceiveEcash,
+    handleClaimSavedNote
   };
 };

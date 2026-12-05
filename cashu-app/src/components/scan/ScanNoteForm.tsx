@@ -13,6 +13,7 @@ import { AddressBookAutocomplete } from '../addressBook/AddressBookAutocomplete'
 interface ScanNoteFormProps {
   showScanner: boolean;
   setShowScanner: (show: boolean) => void;
+  keepScannerOpen?: boolean;
   binB64: string;
   setBinB64: (val: string) => void;
   onDecode: (val: string) => void;
@@ -21,7 +22,7 @@ interface ScanNoteFormProps {
 }
 
 export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
-  showScanner, setShowScanner, binB64, setBinB64, onDecode, loading, error
+  showScanner, setShowScanner, keepScannerOpen = false, binB64, setBinB64, onDecode, loading, error
 }) => {
   const urDecoder = useUrDecoder();
   const [showAddressBook, setShowAddressBook] = useState(false);
@@ -45,12 +46,13 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
                 if (text.toLowerCase().startsWith('ur:')) {
                   const decoded = urDecoder.receivePart(text);
                   if (decoded) {
-                    setShowScanner(false);
+                    if (!keepScannerOpen) setShowScanner(false);
+                    urDecoder.reset();
                     onDecode(decoded);
                   }
                 } else {
                   if (text) {
-                    setShowScanner(false);
+                    if (!keepScannerOpen) setShowScanner(false);
                     onDecode(text);
                   }
                 }
