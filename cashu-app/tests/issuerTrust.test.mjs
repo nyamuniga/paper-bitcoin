@@ -47,3 +47,25 @@ test('resolveIssuerTrust handles unattested notes cleanly', () => {
   assert.equal(result.tone, 'none');
   assert.equal(result.canTrust, false);
 });
+
+test('resolveIssuerTrust recognizes own Nostr identity and omits Trust Issuer action', () => {
+  const npub = formatPubkeyAsNpub(SAMPLE_XONLY);
+  const byNpub = resolveIssuerTrust({
+    status: 'valid',
+    issuerPubkey: SAMPLE_XONLY,
+    contacts: [],
+    ownPubkeyOrNpub: npub,
+  });
+  assert.equal(byNpub.tone, 'trusted');
+  assert.equal(byNpub.headline, 'Issued by You');
+  assert.equal(byNpub.canTrust, false);
+
+  const byHex = resolveIssuerTrust({
+    status: 'valid',
+    issuerPubkey: SAMPLE_XONLY,
+    contacts: [],
+    ownPubkeyOrNpub: SAMPLE_XONLY,
+  });
+  assert.equal(byHex.tone, 'trusted');
+  assert.equal(byHex.canTrust, false);
+});

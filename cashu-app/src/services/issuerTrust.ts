@@ -31,6 +31,7 @@ export function resolveIssuerTrust(params: {
   status: IssuerAttestationStatus | undefined;
   issuerPubkey: string | null | undefined;
   contacts: readonly IssuerContactCandidate[];
+  ownPubkeyOrNpub?: string | null;
 }): IssuerTrustPresentation {
   const status = params.status ?? 'none';
   const rawPubkey = params.issuerPubkey?.trim().toLowerCase() ?? '';
@@ -56,6 +57,18 @@ export function resolveIssuerTrust(params: {
       detail: 'The issuer signature does not match this note. It may have been tampered with.',
       npub,
       matchedName: null,
+      canTrust: false,
+    };
+  }
+
+  const ownHex = params.ownPubkeyOrNpub ? normalizeToXonlyHex(params.ownPubkeyOrNpub) : null;
+  if (ownHex && ownHex === rawPubkey) {
+    return {
+      tone: 'trusted',
+      headline: 'Issued by You',
+      detail: `Verified offline with your Nostr issuer key (${shortId}).`,
+      npub,
+      matchedName: 'You',
       canTrust: false,
     };
   }

@@ -134,7 +134,7 @@ export const Scan = () => {
               role="tabpanel"
               id={`${scanTabsId}-scan-panel`}
               aria-labelledby={`${scanTabsId}-scan`}
-              className="flex flex-col flex-1 min-h-0 animate-tab-from-right"
+              className={`flex flex-col flex-1 min-h-0 animate-tab-from-right${batchMode ? ' scan-batch-active' : ''}`}
             >
               <div className="mb-3 flex items-center justify-end">
                 <button

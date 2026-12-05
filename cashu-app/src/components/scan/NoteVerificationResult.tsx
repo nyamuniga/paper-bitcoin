@@ -23,6 +23,7 @@ import { describeSpendStatus } from '../../services/noteVerificationState';
 import { resolveIssuerTrust } from '../../services/issuerTrust';
 import { useCurrencyStore } from '../../store/currencyStore';
 import { useAddressBookStore } from '../../store/addressBookStore';
+import { useNostrStore } from '../../store/nostrStore';
 
 interface NoteVerificationResultProps {
   noteInfo: DecodedNoteInfo;
@@ -52,6 +53,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
   const convertSats = useCurrencyStore((s) => s.convert);
   const contacts = useAddressBookStore((s) => s.contacts);
   const addContact = useAddressBookStore((s) => s.addContact);
+  const ownNpub = useNostrStore((s) => s.npub);
 
   const lock = verifyResult?.p2pk_lock ?? noteInfo.p2pk_lock ?? null;
   const lockAuth = lock
@@ -65,6 +67,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
         status: verifyResult.issuer_attestation_status,
         issuerPubkey: verifyResult.issuer_pubkey,
         contacts,
+        ownPubkeyOrNpub: ownNpub,
       })
     : null;
 
