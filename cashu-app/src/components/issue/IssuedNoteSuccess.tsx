@@ -124,17 +124,22 @@ export const IssuedNoteSuccess: React.FC<IssuedNoteSuccessProps> = ({
         </p>
       </div>
 
-      <div className="w-full max-w-2xl mx-auto bg-surface-container-high rounded-xl p-8 relative overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] border border-outline-variant/30 flex flex-col space-y-6">
+      <div className="w-full max-w-2xl mx-auto bg-surface-container-high rounded-xl p-5 sm:p-8 relative overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] border border-outline-variant/30 flex flex-col space-y-5 sm:space-y-6">
         <div className="noise-overlay"></div>
-        <div className="relative z-10 flex flex-col space-y-6 w-full items-center h-full">
-          <div className="w-full flex items-center justify-between gap-2">
-            <div className="font-label-caps text-label-caps text-on-surface-variant tracking-widest">
-              {isBatch
-                ? `NOTE ${activeIndex + 1} OF ${notes.length} · ${activeNote.serial ?? ''}`
-                : 'YOUR PHYSICAL NOTE'}
+        <div className="relative z-10 flex flex-col space-y-5 sm:space-y-6 w-full items-center h-full">
+          <div className="w-full flex items-center justify-between gap-3">
+            <div className="min-w-0 flex flex-col gap-0.5">
+              <span className="font-label-caps text-label-caps text-on-surface-variant tracking-widest">
+                {isBatch ? `NOTE ${activeIndex + 1} OF ${notes.length}` : 'YOUR PHYSICAL NOTE'}
+              </span>
+              {isBatch && activeNote.serial && (
+                <span className="font-mono text-xs text-on-surface-variant/80 tracking-wider whitespace-nowrap truncate">
+                  {activeNote.serial}
+                </span>
+              )}
             </div>
             {isBatch && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
@@ -166,9 +171,9 @@ export const IssuedNoteSuccess: React.FC<IssuedNoteSuccessProps> = ({
           </div>
 
           {isBatch && (
-            <div className="w-full flex items-center justify-between gap-3 px-1">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 px-1">
               <span className="text-xs font-bold text-on-surface-variant">Print Sheet Size</span>
-              <div className="inline-flex rounded-xl bg-surface-container-lowest p-1 border border-outline-variant/30">
+              <div className="inline-flex shrink-0 rounded-xl bg-surface-container-lowest p-1 border border-outline-variant/30">
                 <button
                   type="button"
                   onClick={() => setSheetFormat('a4')}
@@ -191,26 +196,23 @@ export const IssuedNoteSuccess: React.FC<IssuedNoteSuccessProps> = ({
             </div>
           )}
 
-          <div className="w-full mt-2 flex-grow flex flex-col justify-end">
+          <div className="w-full mt-1 flex-grow flex flex-col justify-end">
             {saveSuccess ? (
-              <div className="w-full bg-emerald-500/10 text-emerald-400 font-bold py-4 rounded-full text-base text-center border border-emerald-500/20 shadow-inner">
+              <div className="w-full bg-emerald-500/10 text-emerald-400 font-bold px-4 py-3.5 rounded-2xl text-sm sm:text-base text-center border border-emerald-500/20 shadow-inner">
                 {saveSuccess}
               </div>
             ) : (
               <button
                 onClick={handleSave}
                 disabled={saving}
-                className="w-full btn-gradient text-on-primary font-bold py-4 rounded-full text-lg flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer"
+                className="w-full btn-gradient text-on-primary font-extrabold px-5 py-3.5 sm:py-4 rounded-2xl text-[15px] sm:text-[16px] flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer"
               >
                 {saving ? (
-                  <Loader2 className="animate-spin w-6 h-6" />
+                  <Loader2 className="animate-spin w-5 h-5 shrink-0" />
                 ) : isBatch ? (
                   <>
-                    <Printer size={18} />
-                    <span>
-                      Save Print Sheet PDF ({Math.ceil(notes.length / 4)}{' '}
-                      {Math.ceil(notes.length / 4) === 1 ? 'page' : 'pages'})
-                    </span>
+                    <Printer size={18} className="shrink-0" />
+                    <span className="leading-snug text-center">Save Print Sheet PDF</span>
                   </>
                 ) : (
                   'Save Note as PDF'

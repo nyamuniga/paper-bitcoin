@@ -138,11 +138,11 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
 
             {/* Batch Quantity Selector */}
             <div className="pt-3 border-t border-outline-variant/20">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2 mb-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant shrink-0">
                   Quantity
                 </span>
-                <span className="text-[11px] text-on-surface-variant">
+                <span className="text-[11px] text-on-surface-variant leading-snug">
                   {quantity > 1 ? '4 notes per A4/Letter sheet · Wallet funded' : 'Single note'}
                 </span>
               </div>
@@ -487,6 +487,8 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
         >
           {loading ? (
             <Loader2 className="animate-spin w-5 h-5 text-on-primary" />
+          ) : quantity > 1 ? (
+            p2pkEnabled ? `Create ${quantity} Locked Notes` : `Create ${quantity} Notes`
           ) : p2pkEnabled ? (
             'Create Locked Note'
           ) : (
