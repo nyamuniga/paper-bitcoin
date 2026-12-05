@@ -120,25 +120,25 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
         </div>
       ) : verified && verifyResult ? (
         <div
-          className={`w-full px-4 py-3.5 rounded-2xl border flex items-center justify-between gap-3 ${
+          className={`w-full px-4 py-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
             verifyResult.untrusted
               ? 'bg-primary/10 border-primary/30 text-primary'
               : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-start gap-2.5 min-w-0">
             {verifyResult.untrusted ? (
-              <AlertTriangle className="w-5 h-5 flex-shrink-0" />
+              <AlertTriangle className="w-5 h-5 mt-0.5 flex-shrink-0" />
             ) : (
-              <ShieldCheck className="w-5 h-5 flex-shrink-0" />
+              <ShieldCheck className="w-5 h-5 mt-0.5 flex-shrink-0" />
             )}
             <div className="text-left min-w-0">
-              <div className="font-bold text-sm leading-tight">
+              <div className="font-bold text-sm leading-snug">
                 {verifyResult.untrusted
                   ? 'Note Decoded (Keysets Not Cached)'
                   : 'Authentic Note (Verified Offline)'}
               </div>
-              <div className="text-xs opacity-85 mt-0.5">
+              <div className="text-xs opacity-85 mt-0.5 leading-snug">
                 {verifyResult.untrusted
                   ? 'Waiting for mint keysets to verify DLEQ signatures.'
                   : 'NUT-12 DLEQ proofs and validation hash match.'}
@@ -149,9 +149,9 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
             <button
               type="button"
               onClick={onScanNext}
-              className="flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-surface-container-highest text-on-surface text-xs font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer"
+              className="w-full sm:w-auto flex-shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-container-highest text-on-surface text-xs font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer"
             >
-              <ScanLine size={14} />
+              <ScanLine size={14} className="shrink-0" />
               <span>Scan Next</span>
             </button>
           )}
@@ -173,7 +173,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
 
       {verified && verifyResult && issuerTrust && issuerTrust.tone !== 'none' && (
         <div
-          className={`rounded-xl px-4 py-3 border flex items-center justify-between gap-3 ${
+          className={`rounded-xl px-4 py-3 border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
             issuerTrust.tone === 'trusted'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
               : issuerTrust.tone === 'invalid'
@@ -188,8 +188,8 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
               <ShieldCheck className="w-4 h-4 mt-0.5 flex-shrink-0" />
             )}
             <div className="min-w-0">
-              <div className="text-xs font-bold leading-tight">{issuerTrust.headline}</div>
-              <div className="text-[11px] opacity-85 mt-0.5">{issuerTrust.detail}</div>
+              <div className="text-xs font-bold leading-snug break-words">{issuerTrust.headline}</div>
+              <div className="text-[11px] opacity-85 mt-0.5 leading-snug">{issuerTrust.detail}</div>
             </div>
           </div>
           {issuerTrust.canTrust && issuerTrust.npub && (
@@ -203,7 +203,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
                   notes: 'Trusted BitNotes physical note issuer',
                 });
               }}
-              className="flex-shrink-0 px-2.5 py-1.5 rounded-lg bg-surface-container-highest text-on-surface text-[11px] font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer"
+              className="w-full sm:w-auto flex-shrink-0 inline-flex items-center justify-center px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-surface-container-highest text-on-surface text-xs sm:text-[11px] font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer"
             >
               Trust Issuer
             </button>
@@ -213,7 +213,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
 
       {verified && verifyResult && spendStatus && (
         <div
-          className={`rounded-xl px-4 py-3 border flex items-center justify-between gap-3 ${
+          className={`rounded-xl px-4 py-3 border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
             spendStatus.tone === 'success'
               ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
               : spendStatus.tone === 'danger'
@@ -236,8 +236,8 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
               <WifiOff className="w-4 h-4 mt-0.5 flex-shrink-0" />
             )}
             <div className="min-w-0">
-              <div className="text-xs font-bold leading-tight">{spendStatus.headline}</div>
-              <div className="text-[11px] opacity-85 mt-0.5">{spendStatus.detail}</div>
+              <div className="text-xs font-bold leading-snug">{spendStatus.headline}</div>
+              <div className="text-[11px] opacity-85 mt-0.5 leading-snug">{spendStatus.detail}</div>
             </div>
           </div>
           {spendStatus.canRetryOnline && onRetryOnlineCheck && (
@@ -245,7 +245,7 @@ export const NoteVerificationResult: React.FC<NoteVerificationResultProps> = ({
               type="button"
               onClick={onRetryOnlineCheck}
               disabled={checkingOnline}
-              className="flex-shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-surface-container-highest text-on-surface text-[11px] font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto flex-shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg bg-surface-container-highest text-on-surface text-xs sm:text-[11px] font-bold border border-outline-variant/30 hover:border-primary/40 transition-colors cursor-pointer disabled:opacity-50"
             >
               <RefreshCw size={12} className={checkingOnline ? 'animate-spin' : ''} />
               <span>Retry</span>
