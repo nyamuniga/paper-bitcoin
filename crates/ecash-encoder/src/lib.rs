@@ -63,13 +63,9 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
         "#33691E" // Green for Dynamic strategy
     };
 
-    let (subtitle_text, priv_warn_text, lock_svg_block) =
+    let (subtitle_text, priv_warn_text, mut lock_svg_block, issuer_y_base) =
         if let Some(ref lock) = note.public_data.p2pk_lock {
-            let short_pk = if lock.pubkey.len() > 20 {
-                format!("{}…{}", &lock.pubkey[..12], &lock.pubkey[lock.pubkey.len() - 8..])
-            } else {
-                lock.pubkey.clone()
-            };
+            let short_pk = format_short_npub(&lock.pubkey);
             let lock_target = if lock.is_multisig() {
                 format!(
                     "{}-OF-{} MULTISIG ({})",
@@ -95,38 +91,33 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
 <text x="640" y="438" class="val">{lock_target}</text>
 {refund_line}"#
             );
+            let next_y = if lock.locktime.is_some() { 478 } else { 458 };
             (
                 "P2PK LOCKED NOTE • KEY-GATED REDEMPTION",
                 "SEALED SEED • REQUIRES AUTHORIZED KEY TO REDEEM",
                 block,
+                next_y,
             )
         } else {
-            let issuer_block = note
-                .public_data
-                .issuer_attestation
-                .as_ref()
-                .map(|att| {
-                    let short_pk = if att.issuer_pubkey.len() > 20 {
-                        format!(
-                            "{}…{}",
-                            &att.issuer_pubkey[..10],
-                            &att.issuer_pubkey[att.issuer_pubkey.len() - 8..]
-                        )
-                    } else {
-                        att.issuer_pubkey.clone()
-                    };
-                    format!(
-                        r#"<text x="640" y="422" class="lbl">SIGNED ISSUER</text>
-<text x="640" y="438" class="val">{short_pk}</text>"#
-                    )
-                })
-                .unwrap_or_default();
             (
                 "BEARER TOKEN • REDEEMABLE FOR BITCOIN",
                 "DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS",
-                issuer_block,
+                String::new(),
+                422,
             )
         };
+
+    if let Some(ref att) = note.public_data.issuer_attestation {
+        let short_npub = format_short_npub(&att.issuer_pubkey);
+        let issuer_val_y = issuer_y_base + 16;
+        if !lock_svg_block.is_empty() {
+            lock_svg_block.push('\n');
+        }
+        lock_svg_block.push_str(&format!(
+            r#"<text x="640" y="{issuer_y_base}" class="lbl">SIGNED ISSUER</text>
+<text x="640" y="{issuer_val_y}" class="val">{short_npub}</text>"#
+        ));
+    }
 
     Ok(build_svg(
         &bg_b64,
@@ -191,6 +182,88 @@ fn truncate(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         format!("{}…", &s[..n])
+    }
+}
+
+/// Encode a 32-byte x-only hex pubkey (or 33-byte compressed SEC1 hex pubkey) as NIP-19 `npub1...`.
+pub fn encode_npub_from_hex(pubkey_hex: &str) -> Option<String> {
+    let trimmed = pubkey_hex.trim();
+    let xonly_hex = match trimmed.len() {
+        64 => trimmed,
+        66 if trimmed.starts_with("02") || trimmed.starts_with("03") => &trimmed[2..],
+        _ => return None,
+    };
+
+    let mut bytes = [0u8; 32];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&xonly_hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+
+    // Convert 8-bit bytes -> 5-bit Bech32 data groups
+    let mut data5 = Vec::with_capacity(52);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in bytes {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            data5.push(((acc >> bits) & 31) as u8);
+        }
+    }
+    if bits > 0 {
+        data5.push(((acc << (5 - bits)) & 31) as u8);
+    }
+
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const HRP: &str = "npub";
+
+    fn polymod(values: &[u8]) -> u32 {
+        const GEN: [u32; 5] = [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3];
+        let mut chk: u32 = 1;
+        for &v in values {
+            let top = chk >> 25;
+            chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(v);
+            for (i, g) in GEN.iter().enumerate() {
+                if (top >> i) & 1 != 0 {
+                    chk ^= g;
+                }
+            }
+        }
+        chk
+    }
+
+    let mut poly_input = Vec::with_capacity(HRP.len() * 2 + 1 + data5.len() + 6);
+    for b in HRP.bytes() {
+        poly_input.push(b >> 5);
+    }
+    poly_input.push(0);
+    for b in HRP.bytes() {
+        poly_input.push(b & 31);
+    }
+    poly_input.extend_from_slice(&data5);
+    poly_input.extend_from_slice(&[0u8; 6]);
+
+    let checksum = polymod(&poly_input) ^ 1;
+    let mut out = String::with_capacity(HRP.len() + 1 + data5.len() + 6);
+    out.push_str(HRP);
+    out.push('1');
+    for v in data5 {
+        out.push(CHARSET[v as usize] as char);
+    }
+    for i in 0..6 {
+        let idx = ((checksum >> (5 * (5 - i))) & 31) as usize;
+        out.push(CHARSET[idx] as char);
+    }
+    Some(out)
+}
+
+fn format_short_npub(pubkey_hex: &str) -> String {
+    let full = encode_npub_from_hex(pubkey_hex).unwrap_or_else(|| pubkey_hex.to_string());
+    if full.len() > 22 {
+        format!("{}…{}", &full[..12], &full[full.len() - 8..])
+    } else {
+        full
     }
 }
 
@@ -614,3 +687,78 @@ MINT ENDPOINT
 //         amt_color = amt_color,
 //     )
 // }
+
+#[cfg(test)]
+mod npub_tests {
+    use super::*;
+
+    #[test]
+    fn encodes_xonly_and_compressed_hex_to_nip19_npub() {
+        let g_xonly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let expected = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+        assert_eq!(encode_npub_from_hex(g_xonly).as_deref(), Some(expected));
+        assert_eq!(
+            encode_npub_from_hex(&format!("02{g_xonly}")).as_deref(),
+            Some(expected)
+        );
+        assert_eq!(format_short_npub(g_xonly), "npub10xlxvlh…vqpkge6d");
+    }
+
+    #[test]
+    fn renders_both_p2pk_lock_and_signed_issuer_in_svg() {
+        let g_xonly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let entries = vec![ecash_core::types::PublicTokenEntry {
+            mint: "https://mint.example".to_string(),
+            proofs: vec![ecash_core::types::PublicProof {
+                amount: 1000,
+                id: "009a1f293253e41e".to_string(),
+                c: "02".to_string() + &"11".repeat(32),
+                c_prime: Some("02".to_string() + &"22".repeat(32)),
+                b_prime: Some("02".to_string() + &"33".repeat(32)),
+                witness: None,
+                dleq: Some(ecash_core::types::Dleq {
+                    e: "44".repeat(32),
+                    s: "55".repeat(32),
+                }),
+                y: Some("02".to_string() + &"66".repeat(32)),
+                derivation_index: 0,
+            }],
+        }];
+        let lock = ecash_core::p2pk::P2pkLock {
+            pubkey: format!("02{g_xonly}"),
+            extra_pubkeys: vec![],
+            n_sigs: 1,
+            locktime: Some(1_800_000_000),
+            refund_pubkeys: vec![],
+        };
+        let validation_hash =
+            ecash_core::dhke::compute_note_validation_hash(&entries, Some(&lock));
+        let note = PhysicalNote {
+            amount_sats: 1000,
+            mint_urls: vec!["https://mint.example".to_string()],
+            serial: "TEST-1234-5678".to_string(),
+            validation_hash: validation_hash.clone(),
+            block_height: 900_000,
+            fee_strategy: "direct".to_string(),
+            public_data: ecash_core::types::PublicNoteData {
+                entries,
+                validation_hash,
+                face_value_sats: 1000,
+                p2pk_lock: Some(lock),
+                issuer_attestation: Some(ecash_core::IssuerAttestation {
+                    issuer_pubkey: g_xonly.to_string(),
+                    signature: "aa".repeat(64),
+                }),
+            },
+            private_data: ecash_core::types::PrivateNoteData {
+                master_seed_hex: "bb".repeat(32),
+            },
+        };
+
+        let svg = generate_note_svg(&note).expect("svg");
+        assert!(svg.contains("P2PK LOCKED TO"));
+        assert!(svg.contains("REFUND AFTER"));
+        assert!(svg.contains("SIGNED ISSUER"));
+        assert!(svg.contains("npub10xlxvlh…vqpkge6d"));
+    }
+}
