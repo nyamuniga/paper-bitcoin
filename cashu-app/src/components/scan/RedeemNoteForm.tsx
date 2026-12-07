@@ -188,7 +188,7 @@ export const RedeemNoteForm: React.FC<RedeemNoteFormProps> = ({
           <button
             onClick={onRedeem}
             disabled={isBlocked || redeeming || savingForLater || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount))}
-            className={`w-full btn-gradient py-4 rounded-2xl text-on-primary font-headline-lg-mobile text-[18px] shadow-lg transition-all duration-200 flex justify-center items-center ${
+            className={`w-full btn-gradient py-3.5 sm:py-4 rounded-2xl text-on-primary font-extrabold text-[15px] sm:text-[16px] shadow-lg transition-all duration-200 flex justify-center items-center ${
               isBlocked || redeeming || savingForLater || (redeemMethod === 'lightning' && (!invoice || isInvalidAmount)) ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98] cursor-pointer'
             }`}
           >

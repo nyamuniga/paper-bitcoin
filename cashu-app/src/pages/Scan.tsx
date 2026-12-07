@@ -172,9 +172,9 @@ export const Scan = () => {
             </div>
           )
         ) : (
-          <div className="w-full bg-surface-container-high rounded-xl p-6 relative overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] border border-outline-variant/30 flex flex-col space-y-6">
+          <div className="w-full bg-surface-container-high rounded-xl p-5 sm:p-6 relative overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] border border-outline-variant/30 flex flex-col space-y-4 sm:space-y-5">
             <div className="noise-overlay"></div>
-            <div className="flex flex-col space-y-6">
+            <div className="flex flex-col space-y-4 sm:space-y-5">
 
               <NoteVerificationResult
                 noteInfo={noteInfo}
@@ -256,6 +256,9 @@ export const Scan = () => {
                 const lockAuth = verifyResult?.p2pk_lock
                   ? describeLockAuthorization(verifyResult.lock_authorization, verifyResult.p2pk_lock)
                   : null;
+                const isSpent = verifyResult?.spend_state === 'spent';
+                const isLockedToOther = Boolean(lockAuth && !lockAuth.canRedeem);
+                if (isSpent || isLockedToOther) return null;
                 return (
                   <RedeemNoteForm
                     invoice={invoice}
@@ -268,8 +271,8 @@ export const Scan = () => {
                     redeemMethod={redeemMethod}
                     setRedeemMethod={setRedeemMethod}
                     hasExtraProofs={verifyResult ? verifyResult.proof_total_sats > verifyResult.face_value_sats : false}
-                    isSpent={verifyResult?.spend_state === 'spent'}
-                    lockBlockedReason={lockAuth && !lockAuth.canRedeem ? lockAuth.detail : null}
+                    isSpent={false}
+                    lockBlockedReason={null}
                   />
                 );
               })()}

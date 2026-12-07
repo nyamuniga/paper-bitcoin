@@ -3,7 +3,7 @@ import {
   Loader2,
   Gauge,
   Shield,
-  Coins,
+  Banknote,
   Wallet,
   Zap,
   Lock,
@@ -103,13 +103,13 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
         <div className="bg-surface-container-high rounded-2xl sm:rounded-[28px] p-5 sm:p-6 relative overflow-hidden border border-outline-variant/30 shadow-[0_8px_32px_rgba(0,0,0,0.4)]">
           <div className="relative z-10 flex flex-col gap-5">
 
-            {/* 1. Centered Hero: Icon + Amount + Badge */}
+            {/* 1. Centered Hero: Icon + Amount */}
             <div className="flex flex-col items-center text-center pt-1">
               <div className="w-14 h-14 rounded-full flex items-center justify-center border mb-3 shadow-md bg-surface-container-highest border-outline-variant/40 text-primary">
                 {p2pkEnabled ? (
                   <Lock className="w-7 h-7 stroke-[2.25] text-primary" />
                 ) : (
-                  <Coins className="w-7 h-7 stroke-[2.25] text-primary" />
+                  <Banknote className="w-7 h-7 stroke-[2.25] text-primary" />
                 )}
               </div>
 
@@ -123,17 +123,6 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
                   {quantity} notes × ₿{amount.toLocaleString()} each
                 </div>
               )}
-
-              <div className="mt-2.5">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold tracking-wide border shadow-sm bg-primary/10 border-primary/25 text-primary">
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                  {quantity > 1
-                    ? `Batch Print Sheet (${quantity} Notes)`
-                    : p2pkEnabled
-                      ? 'P2PK Locked Note'
-                      : 'Physical Note'}
-                </span>
-              </div>
             </div>
 
             {/* Batch Quantity Selector */}

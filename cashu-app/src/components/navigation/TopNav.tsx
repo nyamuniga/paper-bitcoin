@@ -1,6 +1,6 @@
 import React, { useState, useRef, useLayoutEffect, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Home, Clock, Settings as SettingsIcon, Landmark, ScanQrCode } from 'lucide-react';
+import { Home, Clock, Settings as SettingsIcon, Landmark } from 'lucide-react';
 import { useWalletStore } from '../../store/wallet';
 
 interface NavTabItem {
@@ -119,7 +119,31 @@ export const TopNav = () => {
               location.pathname === '/scan' ? 'text-primary' : 'text-[#8b9e94] hover:text-primary'
             }`}
           >
-            <ScanQrCode className="w-[32px] h-[32px]" strokeWidth={1.75} />
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              className="w-7 h-7"
+              aria-hidden="true"
+            >
+              {/* Four crisp corner viewfinder brackets */}
+              <path
+                d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {/* Three QR finder squares */}
+              <rect x="6.5" y="6.5" width="4.25" height="4.25" rx="0.9" stroke="currentColor" strokeWidth="1.65" />
+              <rect x="13.25" y="6.5" width="4.25" height="4.25" rx="0.9" stroke="currentColor" strokeWidth="1.65" />
+              <rect x="6.5" y="13.25" width="4.25" height="4.25" rx="0.9" stroke="currentColor" strokeWidth="1.65" />
+              {/* Bottom-right QR data modules */}
+              <rect x="13" y="13" width="2" height="2" rx="0.5" fill="currentColor" />
+              <rect x="16" y="13" width="2" height="2" rx="0.5" fill="currentColor" />
+              <rect x="13" y="16" width="2" height="2" rx="0.5" fill="currentColor" />
+              <rect x="16" y="16" width="2" height="2" rx="0.5" fill="currentColor" />
+            </svg>
           </Link>
         </div>
       </header>

@@ -46,7 +46,7 @@ export const RecentTransactions: React.FC = () => {
 
       <div data-recent-txs-scroll className="flex-1 min-h-0 overflow-y-auto overscroll-contain pb-24">
         {loading ? (
-          <RecentTransactionsSkeleton count={4} />
+          <RecentTransactionsSkeleton count={3} />
         ) : transactions.length === 0 ? (
           <div className="text-center text-[#627d70] py-8 text-body-md font-sans obsidian-card rounded-2xl border border-outline-variant/40">
             No recent activity

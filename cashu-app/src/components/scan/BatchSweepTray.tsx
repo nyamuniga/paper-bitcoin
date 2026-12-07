@@ -28,6 +28,7 @@ export const BatchSweepTray: React.FC<BatchSweepTrayProps> = ({
 }) => {
   const summary = summarizeBatchSweep(state);
   const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
+  useCurrencyStore((s) => s.rates);
   const convertSats = useCurrencyStore((s) => s.convert);
   const fiatTotal = convertSats(summary.creditedSats);
   const showFiat = preferredCurrency !== 'BTC' && fiatTotal.value > 0;
