@@ -82,7 +82,7 @@ export function pendingOnchainMint(transactions: readonly ReconciliationTransact
 }
 
 /** One slow native status request must not hold up other receipts or the next scan. */
-export function startCashuReconciliation({ getTransactions, activeQuoteId, checkTransaction, requestSpark, scheduler, refreshWallet, reportError, now = Date.now }: {
+export function startCashuReconciliation({ getTransactions, activeQuoteId, checkTransaction, requestSpark, scheduler, refreshWallet, reportError, now = Date.now, isHidden = () => false }: {
   getTransactions: () => Promise<readonly ReconciliationTransaction[]>;
   activeQuoteId: () => string | null | undefined;
   checkTransaction: (transaction: ReconciliationTransaction, isCurrent: () => boolean) => ReturnType<ReadStatus>;
@@ -91,10 +91,12 @@ export function startCashuReconciliation({ getTransactions, activeQuoteId, check
   refreshWallet: () => Promise<void>;
   reportError: (error: unknown, transactionId?: string) => void;
   now?: () => number;
+  isHidden?: () => boolean;
 }) {
   let stopped = false;
   let cancelTimer: (() => void) | undefined;
   let elapsedMs = 0;
+  let hadPending = true;
   const inFlight = new Set<string>();
   const nextCheckAt = new Map<string, number>();
   const failures = new Map<string, number>();
@@ -123,11 +125,16 @@ export function startCashuReconciliation({ getTransactions, activeQuoteId, check
   const scan = async (isScheduledTick = false) => {
     if (stopped) return;
     if (isScheduledTick) elapsedMs += SCAN_INTERVAL_MS;
+    if (isScheduledTick && !hadPending && inFlight.size === 0 && isHidden()) {
+      cancelTimer = scheduler.schedule(() => { void scan(true); }, SCAN_INTERVAL_MS);
+      return;
+    }
     try {
       const transactions = await getTransactions();
       if (stopped) return;
       const ownedQuote = activeQuoteId();
       const pending = transactions.filter(transaction => transaction.status === 'Pending' && transaction.id !== ownedQuote);
+      hadPending = pending.length > 0;
       const pendingIds = new Set(pending.map(transaction => transaction.id));
       for (const id of nextCheckAt.keys()) {
         if (!pendingIds.has(id)) {

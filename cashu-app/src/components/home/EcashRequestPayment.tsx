@@ -89,8 +89,10 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
     const request = parseCashuRequest(raw);
     qrRequestTransport(request); // Reject unsupported transports before preparing funds.
     const key = paymentRequestKey(request);
-    const prepared = (await resumeEcashPayment(key)) ||
-      (key !== raw ? await resumeEcashPayment(raw) : null);
+    const [byKey, byRaw] = key !== raw
+      ? await Promise.all([resumeEcashPayment(key), resumeEcashPayment(raw)])
+      : [await resumeEcashPayment(key), null];
+    const prepared = byKey || byRaw;
     if (!current(id)) return;
     if (prepared) {
       setMerchant({ raw, request, mint: prepared.mint_url, prepared, key });
@@ -127,7 +129,7 @@ export function EcashRequestPayment({ mintUrl, paused, onPrepared, onBusy, onSta
           paymentRequest: selected.key, paymentMaxTotal: selected.quote.total,
         });
         prepared = { token: result.token_v4, token_v3: result.token_v3, tx_id: result.tx_id, mint_url: selected.mint };
-        await useWalletStore.getState().refreshWallet();
+        void useWalletStore.getState().refreshWallet().catch(() => {});
         if (!current(id)) return;
         setMerchant({ ...selected, prepared });
         onPrepared(prepared, selected.request.amount);

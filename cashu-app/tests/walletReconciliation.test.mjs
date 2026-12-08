@@ -174,3 +174,29 @@ test('activeInFlightQuoteId suppresses only active MoMo transfers, not failed or
   }
   assert.equal(activeInFlightQuoteId(null),null);
 });
+
+test('idle reconciliation skips scheduled scans while hidden and resumes immediately when visible',async()=>{
+  const clock=createManualScheduler();
+  let hidden=true,reads=0;
+  let list=[];
+  const stop=startCashuReconciliation({
+    scheduler:clock.scheduler,
+    getTransactions:async()=>{reads++;return list;},
+    activeQuoteId:()=>null,
+    checkTransaction:async()=>'Pending',
+    requestSpark:()=>{},
+    refreshWallet:async()=>{},
+    reportError:()=>{},
+    isHidden:()=>hidden,
+  });
+  await flush();assert.equal(reads,1);
+  // Hidden and idle -> scheduled ticks do not call getTransactions.
+  clock.advanceBy(2000);await flush();
+  clock.advanceBy(2000);await flush();
+  assert.equal(reads,1);
+  // Becoming visible resumes scheduled scans on the next tick.
+  hidden=false;
+  clock.advanceBy(2000);await flush();
+  assert.equal(reads,2);
+  stop();
+});

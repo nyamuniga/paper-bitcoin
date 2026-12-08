@@ -102,3 +102,32 @@ test('recognizes QR Cashu requests before Bitcoin routing and validates Nostr de
   const bad = new PaymentRequest([{ type: 'nostr', target: localTarget, tags: [['n','17']] }], 'x', 1, 'sat').toEncodedCreqA();
   assert.throws(() => qrRequestTransport(parseCashuRequest(bad)), /relay/i);
 });
+
+test('qrRequestTransport caches validated transports defensively and invalidates on encoded change', async () => {
+  const { qrRequestTransport } = await import('../src/services/cashuRequests.ts');
+  const { nip19, generateSecretKey, getPublicKey } = await import('nostr-tools');
+  const pk1 = getPublicKey(generateSecretKey());
+  const pk2 = getPublicKey(generateSecretKey());
+  const qr1 = new PaymentRequest(
+    [{ type: 'nostr', target: nip19.nprofileEncode({ pubkey: pk1, relays: ['wss://r1.example'] }), tags: [['n', '17']] }],
+    'order-cache-1',
+    50,
+    'sat',
+  ).toEncodedCreqA();
+  const qr2 = new PaymentRequest(
+    [{ type: 'nostr', target: nip19.nprofileEncode({ pubkey: pk2, relays: ['wss://r2.example'] }), tags: [['n', '17']] }],
+    'order-cache-2',
+    50,
+    'sat',
+  ).toEncodedCreqA();
+
+  const parsed = parseCashuRequest(qr1);
+  const first = qrRequestTransport(parsed);
+  first.relays.push('wss://mutated.example');
+  const second = qrRequestTransport(parsed);
+  assert.deepEqual(second, { pubkey: pk1, relays: ['wss://r1.example'] });
+
+  // Mutating encoded on the same object must bypass the cached entry.
+  parsed.encoded = qr2;
+  assert.deepEqual(qrRequestTransport(parsed), { pubkey: pk2, relays: ['wss://r2.example'] });
+});

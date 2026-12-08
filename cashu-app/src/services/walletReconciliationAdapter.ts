@@ -39,6 +39,7 @@ export function startWalletReconciliation(refreshWallet: () => Promise<void>) {
     scheduler: timeoutScheduler,
     refreshWallet,
     reportError: (error, id) => console.error(id ? `Error polling backend tx ${id}` : 'Failed to fetch transactions for polling', error),
+    isHidden: () => typeof document !== 'undefined' && document.hidden,
   });
   return () => { stopCashu(); spark.stop(); };
 }

@@ -19,31 +19,61 @@ export const useEcash = (mintUrl?: string) => {
   const unresolvedSendRef = useRef<SendEcashFailure | null>(null);
 
   React.useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
+    if (!currentTxId || isClaimed) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    const delaysMs = [1500, 2500, 5000];
+
+    const scheduleNext = (delayMs?: number) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      const wait = delayMs ?? delaysMs[Math.min(attempt, delaysMs.length - 1)];
+      timer = setTimeout(() => {
+        void checkClaimedStatus();
+      }, wait);
+    };
 
     const checkClaimedStatus = async () => {
-      if (currentTxId && !isClaimed) {
-        try {
-          const status = await invoke<string>('check_token_spend_status', { txId: currentTxId });
-          if (status === 'Spent') {
-            setIsClaimed(true);
-            await refreshWallet();
-          }
-        } catch (e) {
-          // ignore
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      attempt += 1;
+      try {
+        const status = await invoke<string>('check_token_spend_status', { txId: currentTxId });
+        if (cancelled) return;
+        if (status === 'Spent') {
+          setIsClaimed(true);
+          void refreshWallet().catch(() => {});
+          return;
         }
+      } catch {
+        // ignore transient network errors and retry on next cadence tick
+      }
+      scheduleNext();
+    };
+
+    const onVisibilityChange = () => {
+      if (!cancelled && typeof document !== 'undefined' && !document.hidden) {
+        scheduleNext(300);
       }
     };
 
-    if (currentTxId && !isClaimed) {
-      checkClaimedStatus();
-      interval = setInterval(checkClaimedStatus, 5000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
+    scheduleNext();
 
     return () => {
-      if (interval) clearInterval(interval);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
-  }, [currentTxId, isClaimed]);
+  }, [currentTxId, isClaimed, refreshWallet]);
 
   const sendEcash = async (
     amount: number,
@@ -86,12 +116,10 @@ export const useEcash = (mintUrl?: string) => {
       }
 
       setCurrentTxId(result.tx_id);
-      try {
-        await refreshWallet();
-      } catch {
+      void refreshWallet().catch(() => {
         // The token is already confirmed; balance refresh cannot change its outcome.
         if (!opts?.silent) toast.error('Token created, but the balance could not be refreshed. Check History.');
-      }
+      });
       return result;
     } finally {
       setSending(false);
@@ -130,7 +158,7 @@ export const useEcash = (mintUrl?: string) => {
         tokenString: cleanToken,
         nostrKey: nostrKey || undefined,
       });
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       if (!opts?.silent) toast.success(`Received ₿${amount.toLocaleString()} sats!`);
       return amount;
     } catch (e: unknown) {

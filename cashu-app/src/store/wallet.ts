@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
-import type { WalletInfoResponse, WalletTransactionSummary } from '../types/wallet';
+import type { Transaction } from '../components/history/TransactionCard';
+import type { WalletInfoResponse } from '../types/wallet';
 
 interface WalletState {
   isInitialized: boolean;
@@ -9,6 +10,7 @@ interface WalletState {
   balanceView: 'btc' | 'usd';
   setBalanceView: (view: 'btc' | 'usd') => void;
   mintBalances: Record<string, number>;
+  transactions: Transaction[];
   pendingTxs: number;
   hasUnreadTxs: boolean;
   latestTxId: string | null;
@@ -47,78 +49,71 @@ function setLastSeenTxInfo(id: string | null, time: number): void {
 }
 
 let currentRefreshSeq = 0;
+let inFlightRefresh: Promise<void> | null = null;
+let queuedRefresh: Promise<void> | null = null;
 
-export const useWalletStore = create<WalletState>()((set, get) => ({
-  isInitialized: false,
-  isLoading: false,
-  balanceSats: 0,
-  balanceView: 'btc',
-  setBalanceView: (balanceView) => set({balanceView}),
-  mintBalances: {},
-  pendingTxs: 0,
-  hasUnreadTxs: false,
-  latestTxId: null,
-  lastUpdate: 0,
-  setInitialized: (val) => set({ isInitialized: val }),
-  setBalance: (sats) => set({ balanceSats: sats }),
-  setMintBalances: (balances) => set({ mintBalances: balances }),
-  clearWalletState: () => {
-    currentRefreshSeq++;
-    set({
-      isInitialized: false,
-      isLoading: false,
-      balanceSats: 0,
-      balanceView: 'btc',
-      mintBalances: {},
-      pendingTxs: 0,
-      hasUnreadTxs: false,
-      latestTxId: null,
-    });
-  },
-  markHistorySeen: () => {
-    const state = get();
-    setLastSeenTxInfo(state.latestTxId, Date.now());
-    set({ hasUnreadTxs: false });
-  },
-  refreshWallet: async () => {
+export const useWalletStore = create<WalletState>()((set, get) => {
+  const executeRefresh = async () => {
     const seq = currentRefreshSeq;
+    const wasInitialized = get().isInitialized;
     set((state) => ({ isLoading: state.lastUpdate === 0 }));
     try {
-      const res = await invoke<WalletInfoResponse>('wallet_info');
+      let res: WalletInfoResponse;
+      let txs: Transaction[] | null = null;
+
+      if (wasInitialized) {
+        const [infoRes, txsRes] = await Promise.all([
+          invoke<WalletInfoResponse>('wallet_info'),
+          invoke<Transaction[]>('get_transactions').catch((e) => {
+            console.error('Failed to load txs', e);
+            return null;
+          }),
+        ]);
+        res = infoRes;
+        txs = infoRes.is_initialized ? txsRes : [];
+      } else {
+        res = await invoke<WalletInfoResponse>('wallet_info');
+        if (res.is_initialized) {
+          try {
+            txs = await invoke<Transaction[]>('get_transactions');
+          } catch (e) {
+            console.error('Failed to load txs', e);
+          }
+        } else {
+          txs = [];
+        }
+      }
 
       let pendingCount = 0;
       let hasUnread = false;
       let newestTxId: string | null = null;
+      const resolvedTxs = txs ?? get().transactions;
 
-      if (res.is_initialized) {
-        try {
-          const txs = await invoke<WalletTransactionSummary[]>('get_transactions');
-          pendingCount = txs.filter((t) => t.status === 'Pending').length;
+      if (res.is_initialized && txs !== null) {
+        pendingCount = txs.filter((t) => t.status === 'Pending').length;
 
-          const { id: lastSeenId, time: lastSeenTime } = getLastSeenTxInfo();
-          const isFirstRun = localStorage.getItem(LAST_SEEN_TX_TIME_KEY) === null;
-          const isCurrentlyViewingHistory = typeof window !== 'undefined' && window.location.pathname === '/history';
+        const { id: lastSeenId, time: lastSeenTime } = getLastSeenTxInfo();
+        const isFirstRun = localStorage.getItem(LAST_SEEN_TX_TIME_KEY) === null;
+        const isCurrentlyViewingHistory =
+          typeof window !== 'undefined' && window.location.pathname === '/history';
 
-          if (txs.length > 0) {
-            const newestTx = txs[0];
-            newestTxId = newestTx.id;
-            const newestTime = (newestTx.timestamp || 0) * 1000;
+        if (txs.length > 0) {
+          const newestTx = txs[0];
+          newestTxId = newestTx.id;
+          const newestTime = (newestTx.timestamp || 0) * 1000;
 
-            if (isFirstRun || isCurrentlyViewingHistory) {
-              setLastSeenTxInfo(newestTx.id, Math.max(newestTime, Date.now()));
-              hasUnread = false;
-            } else {
-              // Unread if newest transaction is newer than lastSeenTime and its ID is not lastSeenId
-              hasUnread = newestTime > lastSeenTime && newestTx.id !== lastSeenId;
-            }
-          } else {
-            if (isFirstRun) {
-              setLastSeenTxInfo(null, Date.now());
-            }
+          if (isFirstRun || isCurrentlyViewingHistory) {
+            setLastSeenTxInfo(newestTx.id, Math.max(newestTime, Date.now()));
             hasUnread = false;
+          } else {
+            // Unread if newest transaction is newer than lastSeenTime and its ID is not lastSeenId
+            hasUnread = newestTime > lastSeenTime && newestTx.id !== lastSeenId;
           }
-        } catch (e) {
-          console.error("Failed to load txs", e);
+        } else {
+          if (isFirstRun) {
+            setLastSeenTxInfo(null, Date.now());
+          }
+          hasUnread = false;
         }
       }
 
@@ -129,6 +124,7 @@ export const useWalletStore = create<WalletState>()((set, get) => ({
         isLoading: false,
         balanceSats: res.balance_sats,
         mintBalances: res.mint_balances,
+        transactions: res.is_initialized ? resolvedTxs : [],
         pendingTxs: pendingCount,
         hasUnreadTxs: hasUnread,
         latestTxId: newestTxId,
@@ -136,17 +132,91 @@ export const useWalletStore = create<WalletState>()((set, get) => ({
       });
     } catch (e) {
       if (seq !== currentRefreshSeq) return;
-      console.error("Failed to refresh wallet (likely locked):", e);
+      console.error('Failed to refresh wallet (likely locked):', e);
       set({
         isInitialized: false,
         isLoading: false,
         balanceSats: 0,
         mintBalances: {},
+        transactions: [],
         pendingTxs: 0,
         hasUnreadTxs: false,
         latestTxId: null,
         lastUpdate: Date.now(),
       });
     }
-  },
-}));
+  };
+
+  return {
+    isInitialized: false,
+    isLoading: false,
+    balanceSats: 0,
+    balanceView: 'btc',
+    setBalanceView: (balanceView) => set({ balanceView }),
+    mintBalances: {},
+    transactions: [],
+    pendingTxs: 0,
+    hasUnreadTxs: false,
+    latestTxId: null,
+    lastUpdate: 0,
+    setInitialized: (val) => set({ isInitialized: val }),
+    setBalance: (sats) => set({ balanceSats: sats }),
+    setMintBalances: (balances) => set({ mintBalances: balances }),
+    clearWalletState: () => {
+      currentRefreshSeq++;
+      inFlightRefresh = null;
+      queuedRefresh = null;
+      set({
+        isInitialized: false,
+        isLoading: false,
+        balanceSats: 0,
+        balanceView: 'btc',
+        mintBalances: {},
+        transactions: [],
+        pendingTxs: 0,
+        hasUnreadTxs: false,
+        latestTxId: null,
+        lastUpdate: 0,
+      });
+    },
+    markHistorySeen: () => {
+      const state = get();
+      setLastSeenTxInfo(state.latestTxId, Date.now());
+      set({ hasUnreadTxs: false });
+    },
+    refreshWallet: () => {
+      if (!inFlightRefresh) {
+        const run = executeRefresh().finally(() => {
+          if (inFlightRefresh === run) {
+            inFlightRefresh = null;
+          }
+        });
+        inFlightRefresh = run;
+        return run;
+      }
+      if (!queuedRefresh) {
+        const current = inFlightRefresh;
+        const seq = currentRefreshSeq;
+        const trailing = current
+          .catch(() => undefined)
+          .then(() => {
+            if (seq !== currentRefreshSeq) return;
+            const run = executeRefresh().finally(() => {
+              if (inFlightRefresh === run) {
+                inFlightRefresh = null;
+              }
+            });
+            inFlightRefresh = run;
+            return run;
+          })
+          .finally(() => {
+            if (queuedRefresh === trailing) {
+              queuedRefresh = null;
+            }
+          });
+        queuedRefresh = trailing;
+      }
+      return queuedRefresh;
+    },
+  };
+});

@@ -113,33 +113,28 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
   const urDecoder = useUrDecoder();
 
   const mintBalances = useWalletStore((s) => s.mintBalances);
-  const mintUrls = Object.keys(mintBalances || {});
   const availableBalance = mintBalances[mintUrl] || 0;
 
   const handleTokenInput = (text: string) => {
     setReceiveToken(text);
-    let extractedMint: string | null = null;
-    try {
-      extractedMint = parseReceivedTokenPreview(text).mint;
-    } catch {
-      /* Incomplete input remains editable. */
-    }
-    if (extractedMint) {
-      const normalizedExtracted = extractedMint.replace(/\/$/, '');
-      const matchedMint = mintUrls.find((m) => m.replace(/\/$/, '') === normalizedExtracted) || extractedMint;
-      if (matchedMint !== mintUrl) {
-        setMintUrl(matchedMint);
-      }
-    }
   };
+
+  useEffect(() => {
+    const extractedMint = receivePreview?.mint;
+    if (!extractedMint) return;
+    const mintUrls = Object.keys(mintBalances || {});
+    const normalizedExtracted = extractedMint.replace(/\/$/, '');
+    const matchedMint = mintUrls.find((m) => m.replace(/\/$/, '') === normalizedExtracted) || extractedMint;
+    setMintUrl((prev) => (matchedMint !== prev ? matchedMint : prev));
+  }, [receivePreview?.mint, mintBalances]);
 
   React.useEffect(() => {
     if (initialToken) {
-      handleTokenInput(initialToken);
+      setReceiveToken(initialToken);
     }
   }, [initialToken]);
 
-  const { currentFrame, isAnimated, currentFrameIndex, totalFrames } = useUrEncoder(token || '', 150, 400);
+  const { currentFrame, isAnimated, currentFrameIndex, totalFrames } = useUrEncoder(token || '', 150, 250);
 
   const parsedAmount = parseInt(amount) || 0;
   const isInsufficient = parsedAmount > availableBalance;
@@ -269,7 +264,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
       } else if (isOfflineReceiveError(mintErr)) {
         try {
           await saveEcashForLater(trimmed);
-          await refreshWallet();
+          void refreshWallet().catch(() => {});
           toast.success("You're offline — token saved in History. Claim it when you're back online.");
           navigate('/');
           return;
@@ -294,7 +289,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     setSavingToken(true);
     try {
       await saveEcashForLater(receivePreview.token);
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       toast.success('Token saved in History. Claim it whenever you’re ready.');
       navigate('/');
     } catch {

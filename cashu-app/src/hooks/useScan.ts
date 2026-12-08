@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWalletStore } from '../store/wallet';
 import { useNavigate } from 'react-router-dom';
 import { parseBitcoinInput } from '../utils/bitcoinValidation';
@@ -56,10 +56,43 @@ export const useScan = () => {
   const [redeemMethod, setRedeemMethod] = useState<NoteRedeemMethod>(defaultNoteRedeemMethod);
   const verifyGenRef = useRef(0);
   const batchSeenRef = useRef<Set<string>>(new Set());
+  const batchRawPayloadsRef = useRef<Set<string>>(new Set());
+  const batchRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastBatchPayloadRef = useRef<{ payload: string; at: number } | null>(null);
 
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const navigate = useNavigate();
+
+  const resolveActiveMint = (): string | null => {
+    const mintUrls = Object.keys(useWalletStore.getState().mintBalances || {});
+    let preferred: string | null = null;
+    try {
+      preferred = localStorage.getItem('preferred_mint_url');
+    } catch {
+      preferred = null;
+    }
+    return preferred && mintUrls.includes(preferred) ? preferred : mintUrls[0] ?? null;
+  };
+
+  const scheduleBatchRefresh = () => {
+    if (batchRefreshTimerRef.current) {
+      clearTimeout(batchRefreshTimerRef.current);
+    }
+    batchRefreshTimerRef.current = setTimeout(() => {
+      batchRefreshTimerRef.current = null;
+      void refreshWallet().catch(() => {});
+    }, 400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (batchRefreshTimerRef.current) {
+        clearTimeout(batchRefreshTimerRef.current);
+        batchRefreshTimerRef.current = null;
+        void refreshWallet().catch(() => {});
+      }
+    };
+  }, [refreshWallet]);
 
   const runOnlineSpendCheck = async (payload: string, gen: number) => {
     setCheckingOnline(true);
@@ -84,26 +117,27 @@ export const useScan = () => {
     const lower = trimmed.toLowerCase();
 
     if (isCashuRequest(trimmed)) {
-      navigate('/', { state: { ecashRequest: trimmed } });
+      navigate('/send-ecash', { state: { mintUrl: resolveActiveMint(), ecashRequest: trimmed } });
       return;
     }
 
     if (lower.startsWith('cashua') || lower.startsWith('cashub')) {
-      navigate('/', { state: { ecashToken: trimmed } });
+      navigate('/receive-ecash', { state: { mintUrl: resolveActiveMint(), ecashToken: trimmed } });
       return;
     }
 
     const parsed = parseBitcoinInput(trimmed);
     if (parsed.type === 'lightning') {
-      navigate('/', { state: { lnbcInvoice: parsed.addressOrInvoice } });
+      navigate('/send-bitcoin', { state: { mintUrl: resolveActiveMint(), invoice: parsed.addressOrInvoice } });
       return;
     }
 
     if (parsed.type === 'onchain') {
-      navigate('/', {
+      navigate('/send-bitcoin', {
         state: {
-          lnbcInvoice: parsed.addressOrInvoice,
-          onchainAmountSats: parsed.amountSats ?? undefined,
+          mintUrl: resolveActiveMint(),
+          invoice: parsed.addressOrInvoice,
+          amountSats: parsed.amountSats ?? undefined,
         },
       });
       return;
@@ -117,7 +151,7 @@ export const useScan = () => {
         setBinB64(trimmed);
         return;
       }
-      navigate('/', { state: { lnbcInvoice: parsed.addressOrInvoice } });
+      navigate('/send-bitcoin', { state: { mintUrl: resolveActiveMint(), invoice: parsed.addressOrInvoice } });
       return;
     }
 
@@ -136,13 +170,19 @@ export const useScan = () => {
     setRedeemMethod(defaultNoteRedeemMethod());
 
     try {
+      const verifyPromise = verifyNoteOffline(trimmed).then(
+        (value) => ({ ok: true as const, value }),
+        (reason: unknown) => ({ ok: false as const, reason }),
+      );
       const res = await decodeNoteBin(trimmed);
       if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
       setNoteInfo(res);
       setBinB64(trimmed);
 
-      const offlineRes = await verifyNoteOffline(trimmed);
+      const verifySettled = await verifyPromise;
       if (isStaleVerificationRequest(verifyGenRef.current, gen)) return;
+      if (!verifySettled.ok) throw verifySettled.reason;
+      const offlineRes = verifySettled.value;
       setVerified(Boolean(offlineRes.success));
       setVerifyResult(offlineRes);
       setLoading(false);
@@ -220,7 +260,7 @@ export const useScan = () => {
         await redeemNoteLightning(binB64, invoice.trim());
         setRedeemSuccess(true);
       }
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
     } catch (e: unknown) {
       setError('Redeem failed: ' + String(e));
     }
@@ -234,7 +274,7 @@ export const useScan = () => {
     try {
       await saveNoteForLater(binB64);
       setSavedForLater(true);
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
     } catch (e: unknown) {
       setError('Failed to save note: ' + String(e));
     }
@@ -255,6 +295,11 @@ export const useScan = () => {
     lastBatchPayloadRef.current = { payload: trimmed, at: now };
     setBatchNotice(null);
 
+    if (batchRawPayloadsRef.current.has(trimmed)) {
+      setBatchNotice('Already scanned in this batch.');
+      return;
+    }
+
     try {
       const decoded = await decodeNoteBin(trimmed);
       if (decoded.type !== 'full') {
@@ -264,10 +309,12 @@ export const useScan = () => {
 
       const hash = decoded.validation_hash || trimmed.slice(0, 24);
       if (batchSeenRef.current.has(hash) || hasScannedHash(batchState, hash)) {
+        batchRawPayloadsRef.current.add(trimmed);
         setBatchNotice('Already scanned in this batch.');
         return;
       }
       batchSeenRef.current.add(hash);
+      batchRawPayloadsRef.current.add(trimmed);
 
       const amountSats = decoded.amount_sats ?? decoded.amount ?? decoded.face_value_sats ?? 0;
       const serial =
@@ -314,7 +361,7 @@ export const useScan = () => {
             }),
           );
         }
-        await refreshWallet();
+        scheduleBatchRefresh();
       } catch (redeemErr: unknown) {
         const msg = String(redeemErr);
         const kind = classifyDirectRedeemError(msg);
@@ -329,7 +376,7 @@ export const useScan = () => {
                 message: 'Saved offline — claim later in History',
               }),
             );
-            await refreshWallet();
+            scheduleBatchRefresh();
             return;
           } catch {
             // Fall through to error state below
@@ -362,6 +409,7 @@ export const useScan = () => {
 
   const handleClearBatch = () => {
     batchSeenRef.current.clear();
+    batchRawPayloadsRef.current.clear();
     lastBatchPayloadRef.current = null;
     setBatchState(createBatchSweepState());
     setBatchNotice(null);

@@ -13,24 +13,35 @@ import { checkHistoryTransactionStatus } from '../services/walletReconciliationA
 import { claimSavedNote } from '../services/noteNativeAdapter';
 
 export const useHistory = () => {
-  const [rawTransactions, setRawTransactions] = useState<Transaction[]>([]);
+  const storeTransactions = useWalletStore((s) => s.transactions);
+  const lastUpdate = useWalletStore((s) => s.lastUpdate);
+  const [fallbackTransactions, setFallbackTransactions] = useState<Transaction[] | null>(null);
   const [requests, setRequests] = useState<EcashInvoiceSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(lastUpdate === 0);
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const momoHistory = useTransactionStore((state) => state.history);
   const activeTransaction = useTransactionStore((state) => state.activeTransaction);
 
-  const fetchHistory = async () => {
+  const rawTransactions = fallbackTransactions ?? storeTransactions;
+
+  const fetchHistory = async (forceNativeTransactions = true) => {
     try {
-      const [txs, invoices] = await Promise.allSettled([
-        invoke<Transaction[]>('get_transactions'), listEcashInvoices(),
-      ]);
-      if (txs.status === 'fulfilled') setRawTransactions(txs.value);
-      else toast.error('Failed to load history');
-      if (invoices.status === 'fulfilled') setRequests(invoices.value);
-      else toast.error('Failed to load saved ecash requests');
-    } catch (e) {
-      toast.error('Failed to load history');
+      if (forceNativeTransactions) {
+        const [txs, invoices] = await Promise.allSettled([
+          invoke<Transaction[]>('get_transactions'),
+          listEcashInvoices(),
+        ]);
+        if (txs.status === 'fulfilled') setFallbackTransactions(txs.value);
+        else toast.error('Failed to load history');
+        if (invoices.status === 'fulfilled') setRequests(invoices.value);
+        else toast.error('Failed to load saved ecash requests');
+      } else {
+        setFallbackTransactions(null);
+        const invoices = await listEcashInvoices();
+        setRequests(invoices);
+      }
+    } catch {
+      toast.error('Failed to load saved ecash requests');
     } finally {
       setLoading(false);
     }
@@ -116,10 +127,9 @@ export const useHistory = () => {
     });
   }, [rawTransactions, requests, momoHistory, activeTransaction]);
 
-  const lastUpdate = useWalletStore((s) => s.lastUpdate);
-
   useEffect(() => {
-    fetchHistory();
+    // Reuse transactions already fetched by refreshWallet() instead of firing a duplicate get_transactions IPC.
+    void fetchHistory(lastUpdate === 0);
   }, [lastUpdate]);
 
   const handleRetryMint = async (txId: string) => {
@@ -127,7 +137,6 @@ export const useHistory = () => {
       toast.loading('Retrying mint...', { id: txId });
       await invoke<void>('retry_mint', { txId });
       toast.success('Tokens minted safely!', { id: txId });
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(String(e), { id: txId });
@@ -148,7 +157,6 @@ export const useHistory = () => {
       } else if (status === 'Pending') {
         toast.error('Transaction is still pending.', { id: txId });
       }
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(String(e), { id: txId });
@@ -165,7 +173,6 @@ export const useHistory = () => {
       } else {
         toast.error('Issue is still pending.', { id: txId });
       }
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(String(e), { id: txId });
@@ -215,7 +222,6 @@ export const useHistory = () => {
       } else {
         toast.error('Tokens are still unspent.', { id: txId });
       }
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(`Error checking status: ${e}`, { id: txId });
@@ -249,7 +255,6 @@ export const useHistory = () => {
         nostrKey: nostrKey || undefined,
       });
       toast.success('Successfully claimed eCash!', { id: txId });
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(`Failed to claim: ${e}`, { id: txId });
@@ -270,7 +275,6 @@ export const useHistory = () => {
       } else {
         toast.error('Backing mints are still offline. Saved for retry.', { id: txId });
       }
-      fetchHistory();
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(`Failed to claim note: ${e}`, { id: txId });
