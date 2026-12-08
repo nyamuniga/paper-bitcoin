@@ -194,6 +194,8 @@ test('recovery status checks never re-fund or re-submit an uncertain cashout',as
 });
 test('recovery confirms funding for an interrupted unsubmitted cashout so payout can be retried',async()=>{
   const f=fixture({...base,invoicePaid:false,momoSubmission:'not_started'});
+  let blinkChecks=0;
+  f.checkInvoiceStatus=async()=>{blinkChecks++;return {isPaid:true};};
   f.invoke=async (cmd,args)=>{f.invocations.push(cmd);f.callArgs.push(args);return cmd==='check_transaction_status'?'Success':undefined;};
   await flow.checkMomoRecovery();
   assert.equal(f.store.activeTransaction.currentPhase,AppPhase.RECOVERY_REQUIRED);
@@ -201,6 +203,7 @@ test('recovery confirms funding for an interrupted unsubmitted cashout so payout
   assert.equal(f.store.activeTransaction.momoSubmission,'not_started');
   assert.match(f.store.activeTransaction.recoveryMessage,/without paying again/);
   assert.equal(f.posts,0);
+  assert.equal(blinkChecks,0);
   assert.deepEqual(f.invocations,['check_transaction_status']);
 });
 test('provider success completes a saved cashout without sending again',async()=>{

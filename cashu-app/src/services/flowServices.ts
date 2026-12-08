@@ -80,7 +80,9 @@ export const checkMomoRecovery = async (id?: string) => {
               : matchedMelt.status;
           }
         }
-        const blinkStatus = tx.invoice ? await checkInvoiceStatus(tx.invoice).catch(() => ({ isPaid: false })) : { isPaid: false };
+        const blinkStatus = meltStatus === 'Success'
+          ? { isPaid: true }
+          : (tx.invoice ? await checkInvoiceStatus(tx.invoice).catch(() => ({ isPaid: false })) : { isPaid: false });
         if (meltStatus === 'Success' || blinkStatus.isPaid) {
           confirmedInvoicePaid = true;
         } else if (meltStatus === 'Failed' && !blinkStatus.isPaid) {

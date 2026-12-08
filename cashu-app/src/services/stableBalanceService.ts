@@ -13,10 +13,25 @@ const getStableOperations = () => invoke<StableOperation[]>('stable_operations')
 export const getActiveConversion = async () => (await getStableOperations()).find(o => !['complete', 'cancelled', 'refunded'].includes(o.stage)) ?? null;
 function isUsdb(id: string): boolean { return id === USDB_TOKEN_ID || id === USDB_TOKEN_HEX; }
 const verifiedAssets = new WeakMap<BreezSdk, Promise<void>>();
+const cachedSparkAddresses = new WeakMap<BreezSdk, Promise<string>>();
 const limitCache = new WeakMap<BreezSdk, Map<StableDirection, {expires: number; request: Promise<FetchConversionLimitsResponse>}>>();
 const previewContexts = new WeakMap<StableOperation, {sdk: BreezSdk; sourceBudget: bigint | undefined}>();
 const fittingCache = new WeakMap<BreezSdk, Map<string, {expires:number; output:bigint; principal:bigint; debit:bigint}>>();
 const MAX_FIT_QUOTES = 5;
+
+async function getOwnSparkAddress(sdk: BreezSdk): Promise<string> {
+  let pending = cachedSparkAddresses.get(sdk);
+  if (!pending) {
+    pending = sdk.receivePayment({ paymentMethod: { type: 'sparkAddress' } }).then((res) => res.paymentRequest);
+    cachedSparkAddresses.set(sdk, pending);
+  }
+  try {
+    return await pending;
+  } catch (error) {
+    if (cachedSparkAddresses.get(sdk) === pending) cachedSparkAddresses.delete(sdk);
+    throw error;
+  }
+}
 
 async function checkedSdk(): Promise<BreezSdk> {
   const sdk = await getSparkSdk();
@@ -84,21 +99,26 @@ export async function quoteStableConversion(direction: StableDirection, outputAm
   const prepare = async (): Promise<StableOperation> => {
     mode?.signal?.throwIfAborted();
     if (mode?.protected && (sourceBudget === undefined || mode.refresh)) throw new Error('Protected reviews require a fixed spending budget.');
-    const active = await getActiveConversion();
+    const [active, isSending] = await Promise.all([
+      getActiveConversion(),
+      invoke<boolean>('spark_is_sending'),
+    ]);
     if (mode?.refresh) {
       if (!active || active.id !== mode.refresh.id || active.stage !== 'quoted' || active.quote_json !== mode.refresh.quote_json || active.expires_at !== mode.refresh.expires_at) throw new Error('The review quote changed. Reopen its latest status.');
     } else if (active) throw new Error('Finish the saved conversion first.');
-    if (await invoke<boolean>('spark_is_sending')) throw new Error('Wait for the current Bitcoin operation to finish.');
+    if (isSending) throw new Error('Wait for the current Bitcoin operation to finish.');
     const sdk = await checkedSdk();
     mode?.signal?.throwIfAborted();
     const options = { conversionType: direction === 'toUsd' ? { type: 'fromBitcoin' as const } : { type: 'toBitcoin' as const, fromTokenIdentifier: USDB_TOKEN_ID }, maxSlippageBps: SLIPPAGE_BPS, completionTimeoutSecs: 60 };
-    const limits = await conversionLimits(sdk, direction);
-    const available = direction === 'toUsd' ? BigInt(cashuBalance) : await getStableBalance(!mode?.preview);
+    const [limits, available, ownAddress] = await Promise.all([
+      conversionLimits(sdk, direction),
+      direction === 'toUsd' ? Promise.resolve(BigInt(cashuBalance)) : getStableBalance(!mode?.preview),
+      direction === 'toUsd' ? getOwnSparkAddress(sdk) : Promise.resolve(''),
+    ]);
     mode?.signal?.throwIfAborted();
     if (sourceBudget !== undefined && (sourceBudget <= 0n || sourceBudget > available)) throw new Error('Not enough balance for this transfer.');
     if (sourceBudget !== undefined && limits.minFromAmount && sourceBudget < limits.minFromAmount) throw new TransferMinimumError(limits.minFromAmount);
     if (sourceBudget !== undefined && limits.minToAmount && outputAmount < limits.minToAmount) outputAmount = limits.minToAmount;
-    const ownAddress = direction === 'toUsd' ? (await sdk.receivePayment({paymentMethod:{type:'sparkAddress'}})).paymentRequest : '';
     const cacheKey = `${direction}|${mintUrl}`;
     const cachedFit = fittingCache.get(sdk)?.get(cacheKey);
     let wasShrunk = false;
@@ -330,10 +350,12 @@ async function settle(op: StableOperation, payment: Payment): Promise<StableOper
   return checkCashuReceipt(op, op.mint_quote_id);
 }
 async function waitForFunding(sdk: BreezSdk, sats: number): Promise<void> {
+  const delaysMs = [300, 500, 1000];
   for (let attempt = 0; attempt < 20; attempt++) {
     const info = await sdk.getInfo({ensureSynced: true});
     if (info.balanceSats >= sats) return;
-    await new Promise(resolve => setTimeout(resolve, 1000));
+    const waitMs = delaysMs[Math.min(attempt, delaysMs.length - 1)];
+    await new Promise(resolve => setTimeout(resolve, waitMs));
   }
   throw new Error('Funding was sent. Spark is still syncing it; use Continue conversion shortly.');
 }

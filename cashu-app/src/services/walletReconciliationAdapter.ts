@@ -30,6 +30,7 @@ export function startWalletReconciliation(refreshWallet: () => Promise<void>) {
     scheduler: timeoutScheduler,
     refreshWallet,
     reportError: error => console.error('Failed to reconcile Spark deposits', error),
+    shouldPoll: () => typeof document === 'undefined' || !document.hidden,
   });
   const stopCashu = startCashuReconciliation({
     getTransactions,

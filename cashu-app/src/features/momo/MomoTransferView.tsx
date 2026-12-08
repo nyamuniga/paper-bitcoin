@@ -11,6 +11,7 @@ import type { MomoReview } from '../../services/momoReview';
 import './MomoPages.css';
 import { AppPhase } from '../../types/momo';
 import { calculateQuote, calculateSendQuote, fetchCurrentRate, checkMomoRecovery } from '../../services/flowServices';
+import { prefetchBtcWalletId } from '../../services/lightningService';
 import { fetchProxyBlinkBalance } from '../../services/proxyBalanceService';
 import type { ProxyBlinkBalanceResult } from '../../services/proxyBalanceService';
 import { MOMO_WITHDRAWAL_FIXED_FEE, ECASH_LIGHTNING_FEE, SPREAD } from '../../constants.local';
@@ -156,29 +157,44 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   const [isFetchingRate, setIsFetchingRate] = useState(false);
 
   useEffect(() => {
-    const fetchRatesAndBalances = async () => {
-      if (!currentRate) {
-        setIsFetchingRate(true);
-        try {
-          const rate = await fetchCurrentRate();
-          setCurrentRate(rate);
-        } catch (e) {
-          console.error('Failed to fetch rate for validation', e);
-        } finally {
-          setIsFetchingRate(false);
-        }
-      }
+    let active = true;
+    prefetchBtcWalletId();
 
-      if (activeTab === 'receive' && proxyBalance === null) {
-        try {
-          const balance = await fetchProxyBlinkBalance();
-          setProxyBalance(balance);
-        } catch (e) {
-          console.error('Failed to fetch proxy balance', e);
-        }
-      }
+    const tasks: Array<Promise<void>> = [];
+    if (!currentRate) {
+      setIsFetchingRate(true);
+      tasks.push(
+        fetchCurrentRate()
+          .then((rate) => {
+            if (active) setCurrentRate(rate);
+          })
+          .catch((e) => {
+            console.error('Failed to fetch rate for validation', e);
+          })
+          .finally(() => {
+            if (active) setIsFetchingRate(false);
+          }),
+      );
+    }
+
+    if (activeTab === 'receive' && proxyBalance === null) {
+      tasks.push(
+        fetchProxyBlinkBalance()
+          .then((balance) => {
+            if (active) setProxyBalance(balance);
+          })
+          .catch((e) => {
+            console.error('Failed to fetch proxy balance', e);
+          }),
+      );
+    }
+
+    if (tasks.length > 0) {
+      void Promise.all(tasks);
+    }
+    return () => {
+      active = false;
     };
-    fetchRatesAndBalances();
   }, [activeTab, currentRate, proxyBalance]);
 
   const amountNum = parseFloat(amount);

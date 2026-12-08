@@ -116,10 +116,7 @@ async function ensureWasmInitialized(): Promise<BreezSdkModule> {
 }
 
 export async function getSparkSdk(): Promise<BreezSdk> {
-  const breez = await ensureWasmInitialized();
-
-  const cfg = await invoke<SparkConfigResponse>('spark_get_config');
-  if (sdkInstance && sdkWalletId === cfg.wallet_id) {
+  if (sdkInstance && sdkWalletId) {
     return sdkInstance;
   }
 
@@ -129,6 +126,15 @@ export async function getSparkSdk(): Promise<BreezSdk> {
 
   sdkConnectPromise = (async () => {
     try {
+      const [breez, cfg] = await Promise.all([
+        ensureWasmInitialized(),
+        invoke<SparkConfigResponse>('spark_get_config'),
+      ]);
+
+      if (sdkInstance && sdkWalletId === cfg.wallet_id) {
+        return sdkInstance;
+      }
+
       if (sdkInstance) {
         try {
           await sdkInstance.disconnect();
@@ -254,13 +260,55 @@ function extractSendFeeQuoteSats(prep: PrepareSendPaymentResponse, speed: 'fast'
   return 0;
 }
 
+function waitForSparkEventOrDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    };
+    const unsubscribe = subscribeToSparkEvents((event) => {
+      if (event.type === 'paymentSucceeded' || event.type === 'claimedDeposits') {
+        finish();
+      }
+    });
+    const timer = setTimeout(finish, delayMs);
+  });
+}
+
+async function waitForSparkBalance(
+  sdk: BreezSdk,
+  targetSats: number,
+  maxAttempts: number,
+): Promise<number> {
+  let currentBalance = 0;
+  const delaysMs = [300, 500, 1000];
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await sdk.syncWallet({}).catch(() => { });
+    const info = await sdk.getInfo({ ensureSynced: false });
+    currentBalance = Number(info.balanceSats);
+    if (currentBalance >= targetSats) {
+      return currentBalance;
+    }
+    const waitMs = delaysMs[Math.min(attempt, delaysMs.length - 1)];
+    await waitForSparkEventOrDelay(waitMs);
+  }
+  return currentBalance;
+}
+
 export const estimateOnChainSendSpark = async (
   address: string,
   amountSats: number,
   mintUrl: string
 ): Promise<OnchainSendEstimate> => {
-  const cleanAddress = await invoke<string>('spark_validate_address', { address });
-  const limits = await getOnchainSendLimits();
+  const [cleanAddress, limits, sdk] = await Promise.all([
+    invoke<string>('spark_validate_address', { address }),
+    getOnchainSendLimits(),
+    getSparkSdk(),
+  ]);
   if (amountSats < limits.min_sats) {
     throw new Error(`Minimum on-chain send amount is ${limits.min_sats.toLocaleString()} sats.`);
   }
@@ -268,37 +316,46 @@ export const estimateOnChainSendSpark = async (
     throw new Error(`Maximum on-chain send amount is ${limits.max_sats.toLocaleString()} sats.`);
   }
 
-  const sdk = await getSparkSdk();
-  const info = await sdk.getInfo({ ensureSynced: false });
+  const [info, recFees] = await Promise.all([
+    sdk.getInfo({ ensureSynced: false }),
+    sdk.recommendedFees().catch(() => null),
+  ]);
   const existingSparkBalance = Number(info.balanceSats);
 
-  let sparkL1FeeSats = 0;
-  try {
-    const prep = await sdk.prepareSendPayment({
-      paymentRequest: { type: 'input', input: cleanAddress },
-      amount: BigInt(amountSats),
-      feePolicy: 'feesExcluded',
-    });
-    sparkL1FeeSats = extractSendFeeQuoteSats(prep, 'medium');
-  } catch {
-    // When local Spark balance is currently < amountSats (funds are in Cashu),
-    // calculate the SSP cooperative exit fee using Breez's coop_exit parameters:
+  const estimateCoopExitFee = () => {
+    // Calculate the SSP cooperative exit fee using Breez's coop_exit parameters:
     //   user_fee = 750 sats base (or 0.25% for larger exits)
     //   l1_broadcast_fee (medium) = max(minimumFee + 3, halfHourFee + 2) * 250 vB
-    try {
-      const rec = await sdk.recommendedFees();
-      const minFeeRate = Math.max(1, Number(rec.minimumFee || 1));
+    if (recFees) {
+      const minFeeRate = Math.max(1, Number(recFees.minimumFee || 1));
       const halfHourRate = Math.max(
         minFeeRate + 3,
-        Number(rec.halfHourFee || rec.fastestFee || 4) + 2
+        Number(recFees.halfHourFee || recFees.fastestFee || 4) + 2
       );
       const estimatedL1BroadcastFee = halfHourRate * 250;
       const estimatedUserServiceFee = Math.max(750, Math.ceil(amountSats * 0.0025));
       const safetyBuffer = 150;
-      sparkL1FeeSats = estimatedL1BroadcastFee + estimatedUserServiceFee + safetyBuffer;
-    } catch {
-      sparkL1FeeSats = Math.max(1850, Math.ceil(amountSats * 0.005));
+      return estimatedL1BroadcastFee + estimatedUserServiceFee + safetyBuffer;
     }
+    return Math.max(1850, Math.ceil(amountSats * 0.005));
+  };
+
+  let sparkL1FeeSats = 0;
+  if (existingSparkBalance >= amountSats) {
+    try {
+      const prep = await sdk.prepareSendPayment({
+        paymentRequest: { type: 'input', input: cleanAddress },
+        amount: BigInt(amountSats),
+        feePolicy: 'feesExcluded',
+      });
+      sparkL1FeeSats = extractSendFeeQuoteSats(prep, 'medium');
+    } catch {
+      sparkL1FeeSats = estimateCoopExitFee();
+    }
+  } else {
+    // Local Spark balance is < amountSats (normal Cashu-funded case), so prepareSendPayment
+    // would fail with insufficient balance; use the already-fetched recommended fees directly.
+    sparkL1FeeSats = estimateCoopExitFee();
   }
 
   const targetSparkBalance = amountSats + sparkL1FeeSats;
@@ -358,8 +415,10 @@ export const executeOnChainSendSpark = async (
 
   try {
     resultTxid = await withSparkBalanceLock(async () => {
-      const cleanAddress = await invoke<string>('spark_validate_address', { address });
-      const sdk = await getSparkSdk();
+      const [cleanAddress, sdk] = await Promise.all([
+        invoke<string>('spark_validate_address', { address }),
+        getSparkSdk(),
+      ]);
 
       // Step 1: Melt Cashu proofs to pay our local self-custodial Spark BOLT11 invoice
       const meltRes = await invoke<MeltToSparkResponse>('spark_melt_to_spark', {
@@ -377,16 +436,7 @@ export const executeOnChainSendSpark = async (
       try {
         // Step 2: Wait for Spark wallet to register the incoming Lightning balance
         const expectedBalance = amountSats + Math.max(0, Math.floor(estimatedSparkFeeSats * 0.5));
-        let currentBalance = 0;
-        for (let attempt = 0; attempt < 25; attempt++) {
-          await sdk.syncWallet({}).catch(() => { });
-          const info = await sdk.getInfo({ ensureSynced: false });
-          currentBalance = Number(info.balanceSats);
-          if (currentBalance >= expectedBalance) {
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 1000));
-        }
+        let currentBalance = await waitForSparkBalance(sdk, expectedBalance, 25);
 
         if (currentBalance < amountSats) {
           const syncedInfo = await sdk.getInfo({ ensureSynced: true });
@@ -448,15 +498,7 @@ export const executeOnChainSendSpark = async (
             });
             totalCashuFee += topupRes.cashu_fee;
 
-            for (let attempt = 0; attempt < 20; attempt++) {
-              await sdk.syncWallet({}).catch(() => { });
-              const info = await sdk.getInfo({ ensureSynced: false });
-              currentBalance = Number(info.balanceSats);
-              if (currentBalance >= amountSats + mediumFee) {
-                break;
-              }
-              await new Promise((r) => setTimeout(r, 1000));
-            }
+            currentBalance = await waitForSparkBalance(sdk, amountSats + mediumFee, 20);
 
             prep = await sdk.prepareSendPayment({
               paymentRequest: { type: 'input', input: cleanAddress },
@@ -576,18 +618,23 @@ export const getDepositAddressSpark = async (
   amountSats: number,
   mintUrl: string
 ): Promise<SparkDepositResponse> => {
-  const limits = await getOnchainSendLimits();
+  const [limits, sdk] = await Promise.all([
+    getOnchainSendLimits(),
+    getSparkSdk(),
+  ]);
   if (amountSats < limits.min_sats) {
     throw new Error(`Minimum on-chain deposit is ${limits.min_sats.toLocaleString()} sats.`);
   }
 
-  const sdk = await getSparkSdk();
-  const receiveRes = await sdk.receivePayment({
-    paymentMethod: {
-      type: 'bitcoinAddress',
-      newAddress: false,
-    },
-  });
+  const [receiveRes, recFees] = await Promise.all([
+    sdk.receivePayment({
+      paymentMethod: {
+        type: 'bitcoinAddress',
+        newAddress: false,
+      },
+    }),
+    sdk.recommendedFees().catch(() => null),
+  ]);
 
   const bitcoinAddress = receiveRes.paymentRequest;
 
@@ -595,11 +642,10 @@ export const getDepositAddressSpark = async (
   // so the BIP-21 QR/URI includes the fee and the user receives the full `amountSats` they requested.
   let sparkClaimFeeSats = Number(receiveRes.fee || 0);
   if (sparkClaimFeeSats <= 0) {
-    try {
-      const rec = await sdk.recommendedFees();
-      const claimFeeRate = Math.max(2, Number(rec.fastestFee || rec.halfHourFee || 2));
+    if (recFees) {
+      const claimFeeRate = Math.max(2, Number(recFees.fastestFee || recFees.halfHourFee || 2));
       sparkClaimFeeSats = Math.max(330, claimFeeRate * 165);
-    } catch {
+    } else {
       sparkClaimFeeSats = 350;
     }
   }

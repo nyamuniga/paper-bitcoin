@@ -967,3 +967,16 @@ test('token-unit conversion fee on Sats-to-USD is not added to satoshi funding',
   assert.ok(BigInt(op.output_amount) >= 3_950_000n, `expected >= $3.95, got ${op.output_amount}`);
   assert.ok(op.funding_sats <= 7000);
 });
+
+test('repeated Sats-to-USD previews reuse the cached Spark address per SDK instance', async () => {
+  const f = fixture();
+  let sparkAddressFetches = 0;
+  const origReceive = f.sdk.receivePayment;
+  f.sdk.receivePayment = async req => {
+    if (req.paymentMethod.type === 'sparkAddress') sparkAddressFetches++;
+    return origReceive(req);
+  };
+  await service.previewStableTransfer('toUsd', 1000000n, 'mint', 2000, 1500n);
+  await service.previewStableTransfer('toUsd', 1000000n, 'mint', 2000, 1500n);
+  assert.equal(sparkAddressFetches, 1);
+});

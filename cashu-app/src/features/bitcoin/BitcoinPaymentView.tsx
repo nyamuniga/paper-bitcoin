@@ -28,6 +28,8 @@ import { LazyQrScanner as Scanner } from '../../components/shared/LazyQrScanner'
 import { readClipboardText, writeClipboardText } from '../../utils/clipboard';
 import { fetchLnurlPayInvoice } from '../../services/lnurlService';
 import { useLnurlValidation, validateLnurlPay } from '../../hooks/useLnurlValidation';
+import { parseBitcoinInput } from '../../utils/bitcoinValidation';
+import { checkHistoryTransactionStatus } from '../../services/walletReconciliationAdapter';
 import { useBottomSheet } from '../../hooks/useBottomSheet';
 import { openMempoolTx, openMempoolAddress } from '../../utils/mempool';
 
@@ -55,11 +57,22 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
   const { transactions } = useHistory();
   const { paying: bitcoinPaying, requesting: bitcoinRequesting, payInvoice, receiveLightning, receiveOnChain, estimateOnChain, executeOnChain } = useBitcoin(mintUrl);
 
+  const prefetchLnurlIfNeeded = (raw: string) => {
+    const p = parseBitcoinInput(raw.trim());
+    if (p.type === 'lnurl' || p.type === 'lnurl-pay') {
+      void validateLnurlPay(p.addressOrInvoice);
+    }
+  };
+
   const send = useBitcoinSend({
     active: activeTab === 'send', mintUrl, availableBalance,
     busy: bitcoinPaying || bitcoinRequesting, limits: onchainLimits, initialInvoice, initialAmountSats,
     // Read on an action, after the live validation hook below has rendered.
-    readClipboard: readClipboardText,
+    readClipboard: async () => {
+      const text = await readClipboardText();
+      if (text) prefetchLnurlIfNeeded(text);
+      return text;
+    },
     readValidation: destination => destination === parsedInput.addressOrInvoice ? lnurlValidation : null,
     resolveLnurl: validateLnurlPay, fetchInvoice: fetchLnurlPayInvoice,
     payInvoice: (invoice, mint, onError) => payInvoice(invoice, mint, { silent: true, onError }),
@@ -128,6 +141,58 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
     }
     return () => { retired = true; };
   }, [parsedInput.type, receiveMode, onchainLimits]);
+
+  // While a Lightning receive QR is actively shown, poll its quote directly on a fast
+  // progressive cadence (500ms -> 1s -> 1.5s -> 2s) sharing in-flight dedup with global reconciliation.
+  const activeLightningQuoteId = activeTab === 'receive' && receiveMode === 'lightning' && !receiveSuccess
+    ? receive.quoteId
+    : null;
+  useEffect(() => {
+    if (!activeLightningQuoteId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    const delaysMs = [500, 1000, 1500, 2000];
+    const schedule = (delayMs?: number) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      const wait = delayMs ?? delaysMs[Math.min(attempt, delaysMs.length - 1)];
+      timer = setTimeout(() => {
+        timer = null;
+        void poll();
+      }, wait);
+    };
+    const poll = async () => {
+      if (cancelled) return;
+      if (document.hidden) return;
+      attempt += 1;
+      try {
+        const status = await checkHistoryTransactionStatus(activeLightningQuoteId, {
+          id: activeLightningQuoteId,
+          status: 'Pending',
+          tx_type: { ReceiveLightning: {} },
+        });
+        if (cancelled) return;
+        if (status !== 'Pending') {
+          void useWalletStore.getState().refreshWallet().catch(() => {});
+          return;
+        }
+      } catch {
+        // Transient poll error; retry on next tick.
+      }
+      schedule();
+    };
+    const onVisibility = () => {
+      if (!cancelled && !document.hidden) schedule(250);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeLightningQuoteId]);
 
   const switchTab = (tab: Tab) => {
     setActiveTab(tab);
@@ -284,6 +349,7 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                       <Scanner
                         onScan={(result) => {
                           if (result && result.length > 0) {
+                            prefetchLnurlIfNeeded(result[0].rawValue);
                             setDestinationInput(result[0].rawValue);
                             setShowScanner(false);
                           }
@@ -437,6 +503,7 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
         onClose={() => setShowAddressBook(false)}
         type="bitcoin"
         onSelect={(contact) => {
+          prefetchLnurlIfNeeded(contact.value);
           setDestinationInput(contact.value);
         }}
       />

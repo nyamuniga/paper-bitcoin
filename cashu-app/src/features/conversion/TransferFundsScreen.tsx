@@ -20,6 +20,7 @@ import { conversionCost, decodeQuote, formatUnits, parseUnits, USD_DECIMALS, con
 import { dollarAmount, estimateTransferOutput, percentageAmount, TransferMinimumError } from '../../services/transferAmount';
 import type { StableDirection, StableOperation } from '../../services/stableBalanceModel';
 import type { PrepareSendPaymentResponse } from '@breeztech/breez-sdk-spark/web';
+import { subscribeToSparkEvents } from '../../services/sparkService';
 import { TransferPendingError, TransferFailedError, transferErrorDetails, transferErrorMessage, transferRetrySeconds } from '../../services/transferError';
 import { TransferEntry } from './TransferEntry';
 import { TransferReview } from './TransferReview';
@@ -92,10 +93,8 @@ export function TransferFundsScreen({
       .finally(() => {
         if (live) setBusy(false);
       });
-    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       live = false;
-      clearInterval(timer);
     };
   }, []);
 
@@ -119,6 +118,17 @@ export function TransferFundsScreen({
   }, []);
   const reviewRefresh = useReviewQuoteRefresh(operation, !busy, cashuBalance, busyRef, applyReviewQuote);
   const reviewRetrySeconds = Math.max(0, Math.ceil((reviewRefresh.retryAt - now) / 1000));
+  const needsClockTick =
+    Boolean(operation && ['quoted', 'returnQuoted'].includes(operation.stage)) ||
+    quoteRetryAt > now ||
+    reviewRefresh.retryAt > now;
+
+  useEffect(() => {
+    if (!needsClockTick) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [needsClockTick]);
 
   const run = async (work: () => Promise<StableOperation | void>) => {
     if (busyRef.current) return;
@@ -167,14 +177,20 @@ export function TransferFundsScreen({
     if (busy || error || !monitoredId || !monitoredStage || !['funding', 'converting', 'settling', 'returning'].includes(monitoredStage)) return;
     let live = true;
     let attempts = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(check, Math.min(15000, 1000 * 2 ** Math.min(attempts++, 4)));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = (delayMs?: number) => {
+      if (!live) return;
+      if (timer) clearTimeout(timer);
+      const wait = delayMs ?? Math.min(15000, 1000 * 2 ** Math.min(attempts++, 4));
+      timer = setTimeout(() => {
+        timer = null;
+        void check();
+      }, wait);
     };
     const check = async () => {
       if (!live) return;
       if (document.hidden || busyRef.current) {
-        schedule();
+        schedule(1000);
         return;
       }
       busyRef.current = true;
@@ -204,10 +220,26 @@ export function TransferFundsScreen({
         }
       }
     };
-    schedule();
+    const wake = () => {
+      if (live && !document.hidden && !busyRef.current) {
+        schedule(150);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) wake();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const unsubscribeSpark = subscribeToSparkEvents((event) => {
+      if (event.type === 'paymentSucceeded' || event.type === 'paymentMetadataUpdated') {
+        wake();
+      }
+    });
+    schedule(300);
     return () => {
       live = false;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      unsubscribeSpark();
     };
   }, [monitoredId, monitoredStage, busy, error]);
 

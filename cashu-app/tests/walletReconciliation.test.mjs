@@ -200,3 +200,25 @@ test('idle reconciliation skips scheduled scans while hidden and resumes immedia
   assert.equal(reads,2);
   stop();
 });
+
+test('Spark periodic polling respects shouldPoll while keeping initial check and SDK events active',async()=>{
+  const clock=createManualScheduler();
+  let visible=false,calls=0,listener;
+  const owner=startSparkReconciliation({
+    scheduler:clock.scheduler,
+    reconcile:async()=>{calls++;return false;},
+    subscribe:cb=>{listener=cb;return ()=>{};},
+    refreshWallet:async()=>{},
+    reportError:()=>{},
+    shouldPoll:()=>visible,
+  });
+  await flush();assert.equal(calls,1);
+  // Hidden -> periodic 15s tick does not run reconcile.
+  clock.advanceBy(15000);await flush();assert.equal(calls,1);
+  // SDK deposit event still triggers immediately even while hidden.
+  listener({type:'newDeposits'});await flush();assert.equal(calls,2);
+  // Visible -> next periodic tick runs reconcile.
+  visible=true;
+  clock.advanceBy(15000);await flush();assert.equal(calls,3);
+  owner.stop();
+});

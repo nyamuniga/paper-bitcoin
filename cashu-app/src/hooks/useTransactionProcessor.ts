@@ -26,6 +26,21 @@ function collectMomoOperations(
   return combined.slice(0, 100);
 }
 
+function safetySignature(ops: TransactionDetails[]): string {
+  return JSON.stringify(
+    ops.map((tx) => [
+      tx.id,
+      tx.status,
+      tx.currentPhase,
+      tx.momoSubmission ?? null,
+      Boolean(tx.invoicePaid),
+      tx.mintQuoteId ?? null,
+      tx.payoutReferenceId ?? null,
+      tx.invoice ?? null,
+    ]),
+  );
+}
+
 export const TransactionProcessor = () => {
   const { activeTransaction } = useTransactionStore();
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
@@ -33,10 +48,16 @@ export const TransactionProcessor = () => {
   useEffect(() => {
     let cancelled = false;
     let lastSerialized = '';
+    let lastSafetySig = '';
     let pendingSave: TransactionDetails[] | null = null;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
     let saving = false;
 
     const flushSave = async () => {
+      if (coalesceTimer) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
       if (saving || cancelled) return;
       saving = true;
       try {
@@ -58,7 +79,19 @@ export const TransactionProcessor = () => {
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
       pendingSave = ops;
-      void flushSave();
+
+      const sig = safetySignature(ops);
+      const isSafetyBarrier = sig !== lastSafetySig;
+      lastSafetySig = sig;
+
+      if (isSafetyBarrier) {
+        void flushSave();
+      } else if (!coalesceTimer) {
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = null;
+          void flushSave();
+        }, 250);
+      }
     };
 
     // Hydrate any MoMo operations preserved in the encrypted Rust wallet (e.g. if WebView localStorage was lost).
@@ -90,6 +123,15 @@ export const TransactionProcessor = () => {
     });
 
     return () => {
+      if (coalesceTimer) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
+      if (pendingSave && !saving) {
+        const finalBatch = pendingSave;
+        pendingSave = null;
+        void invoke<void>('save_momo_operations', { operations: finalBatch }).catch(() => {});
+      }
       cancelled = true;
       unsubscribe();
     };

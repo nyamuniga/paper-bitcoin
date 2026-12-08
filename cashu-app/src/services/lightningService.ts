@@ -5,6 +5,7 @@ import { requestProxyJson } from './proxyRequest';
 import { LIGHTNING_API_ENDPOINT } from '../constants.local';
 
 let btcWalletId: string | null = null;
+let btcWalletIdPromise: Promise<string> | null = null;
 
 interface BlinkPaymentResponse {
     success: boolean;
@@ -84,6 +85,9 @@ const getBtcWalletId = async (): Promise<string> => {
     if (btcWalletId) {
         return btcWalletId;
     }
+    if (btcWalletIdPromise) {
+        return btcWalletIdPromise;
+    }
 
     const query = `
         query me {
@@ -98,21 +102,33 @@ const getBtcWalletId = async (): Promise<string> => {
         }
     `;
 
-    const data = await queryBlink<BlinkMeData>(query, {});
-    const wallets = data?.me?.defaultAccount?.wallets;
+    btcWalletIdPromise = (async () => {
+        const data = await queryBlink<BlinkMeData>(query, {});
+        const wallets = data?.me?.defaultAccount?.wallets;
 
-    if (!wallets || !Array.isArray(wallets)) {
-        throw new Error('Could not retrieve wallets from Blink account.');
+        if (!wallets || !Array.isArray(wallets)) {
+            throw new Error('Could not retrieve wallets from Blink account.');
+        }
+
+        const foundWallet = wallets.find(w => w.walletCurrency === 'BTC');
+
+        if (!foundWallet) {
+            throw new Error('No BTC wallet found in the Blink account.');
+        }
+
+        btcWalletId = foundWallet.id;
+        return btcWalletId ? btcWalletId : "null";
+    })().finally(() => {
+        btcWalletIdPromise = null;
+    });
+
+    return btcWalletIdPromise;
+};
+
+export const prefetchBtcWalletId = (): void => {
+    if (!btcWalletId && !btcWalletIdPromise) {
+        void getBtcWalletId().catch(() => {});
     }
-
-    const foundWallet = wallets.find(w => w.walletCurrency === 'BTC');
-
-    if (!foundWallet) {
-        throw new Error('No BTC wallet found in the Blink account.');
-    }
-
-    btcWalletId = foundWallet.id;
-    return btcWalletId ? btcWalletId : "null";
 };
 
 export const payLightningInvoice = async (invoice: string): Promise<BlinkPaymentResponse> => {

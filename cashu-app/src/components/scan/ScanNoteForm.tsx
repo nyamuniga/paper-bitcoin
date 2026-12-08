@@ -4,7 +4,7 @@ import { QrCode, Loader2, BookUser } from 'lucide-react';
 import { useUrDecoder } from '../../hooks/useUrDecoder';
 import { readClipboardText } from '../../utils/clipboard';
 import { parseBitcoinInput } from '../../utils/bitcoinValidation';
-import { useLnurlValidation } from '../../hooks/useLnurlValidation';
+import { useLnurlValidation, validateLnurlPay } from '../../hooks/useLnurlValidation';
 import { LnurlValidationStatus } from '../shared/LnurlValidationStatus';
 import { IconButton } from '../shared/IconButton';
 import { AddressBookPickerModal } from '../addressBook/AddressBookPickerModal';
@@ -32,6 +32,15 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
   const isLnurlInput = parsed.type === 'lnurl' || parsed.type === 'lnurl-pay';
   const lnurlValidation = useLnurlValidation(isLnurlInput ? parsed.addressOrInvoice : null);
   const isLnurlBlocked = isLnurlInput && lnurlValidation.status !== 'valid';
+
+  const setWithLnurlPrefetch = (val: string) => {
+    const trimmed = val.trim();
+    const nextParsed = parseBitcoinInput(trimmed);
+    if (nextParsed.type === 'lnurl' || nextParsed.type === 'lnurl-pay') {
+      void validateLnurlPay(nextParsed.addressOrInvoice);
+    }
+    setBinB64(trimmed);
+  };
 
   return (
     <div className="scan-note-form">
@@ -118,7 +127,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
                     onClick={async () => {
                       try {
                         const text = await readClipboardText();
-                        if (text) setBinB64(text.trim());
+                        if (text) setWithLnurlPrefetch(text);
                       } catch (e) {
                         console.warn('Clipboard read failed', e);
                       }
@@ -148,7 +157,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
               query={binB64}
               visible={binB64.length >= 2 && !binB64.startsWith('cashuA') && !binB64.startsWith('lnbc')}
               onSelect={(c) => {
-                setBinB64(c.value);
+                setWithLnurlPrefetch(c.value);
               }}
               onClose={() => {}}
             />
@@ -197,7 +206,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
         onClose={() => setShowAddressBook(false)}
         type="bitcoin"
         onSelect={(contact) => {
-          setBinB64(contact.value);
+          setWithLnurlPrefetch(contact.value);
         }}
       />
     </div>

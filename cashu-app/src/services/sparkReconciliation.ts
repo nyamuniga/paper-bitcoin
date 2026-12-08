@@ -11,12 +11,13 @@ export function createSparkReconciler(syncAndSweep: (mint?: string) => Promise<b
 
 const relevantEvents = new Set(['claimedDeposits', 'unclaimedDeposits', 'newDeposits', 'paymentSucceeded']);
 
-export function startSparkReconciliation({ reconcile, subscribe, scheduler, refreshWallet, reportError }: {
+export function startSparkReconciliation({ reconcile, subscribe, scheduler, refreshWallet, reportError, shouldPoll = () => true }: {
   reconcile: (mint?: string) => Promise<boolean>;
   subscribe: (listener: (event: { type: string }) => void) => () => void;
   scheduler: Scheduler;
   refreshWallet: () => Promise<void>;
   reportError: (error: unknown) => void;
+  shouldPoll?: () => boolean;
 }) {
   let stopped = false;
   let busy = false;
@@ -35,12 +36,12 @@ export function startSparkReconciliation({ reconcile, subscribe, scheduler, refr
       }
     })();
   };
-  const tick = () => {
+  const tick = (initial = false) => {
     if (stopped) return;
-    request();
-    cancelTimer = scheduler.schedule(tick, 15000);
+    if (initial || shouldPoll()) request();
+    cancelTimer = scheduler.schedule(() => tick(false), 15000);
   };
-  tick();
+  tick(true);
   const unsubscribe = subscribe(event => {
     if (relevantEvents.has(event.type)) request();
   });

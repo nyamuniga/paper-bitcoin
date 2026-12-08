@@ -44,7 +44,7 @@ export const useBitcoin = (mintUrl?: string) => {
         await invoke<void>('pay_invoice', { invoice });
       }
       if (!opts?.silent) toast.success('Invoice paid successfully!');
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return true;
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
@@ -69,7 +69,7 @@ export const useBitcoin = (mintUrl?: string) => {
     setRequesting(true);
     try {
       const res = await invoke<{ quote_id: string; invoice: string; amount: number }>('receive_lightning', { mintUrl: targetMint, amount });
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return { quoteId: res.quote_id as string, receiveInvoice: res.invoice as string };
     } catch (e: unknown) {
       reportBitcoinError(`Failed to create invoice: ${e}`, options);
@@ -93,7 +93,7 @@ export const useBitcoin = (mintUrl?: string) => {
     setRequesting(true);
     try {
       const res = await getDepositAddressSpark(amount, targetMint);
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return {
         boardingAddress: res.address,
         amountSats: res.amount_sats,
@@ -150,11 +150,11 @@ export const useBitcoin = (mintUrl?: string) => {
         targetMint,
         estimate.ark_fee
       );
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return { txid };
     } catch (e: unknown) {
       reportBitcoinError(`On-Chain send failed: ${e instanceof Error ? e.message : String(e)}`, options);
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return null;
     } finally {
       setPaying(false);

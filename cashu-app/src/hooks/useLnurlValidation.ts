@@ -153,6 +153,17 @@ export const useLnurlValidation = (input: string | null, debounceMs = 500): Lnur
 
     let cancelled = false;
     setState({ key, result: { status: 'checking', params: null, domain: getDomain(key), error: null } });
+
+    const existingInflight = inflight.get(key);
+    if (existingInflight) {
+      existingInflight.then((entry) => {
+        if (!cancelled) setState({ key, result: toResult(entry) });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const timer = setTimeout(() => {
       validateLnurlPay(key).then((entry) => {
         if (!cancelled) setState({ key, result: toResult(entry) });

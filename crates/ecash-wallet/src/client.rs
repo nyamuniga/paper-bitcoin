@@ -431,8 +431,13 @@ impl MintClient {
     }
 
     pub async fn wait_for_quote_paid(&self, quote_id: &str) -> Result<()> {
-        for _ in 0..300 {
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+        const BACKOFF_MS: [u64; 4] = [250, 500, 750, 1000];
+        let mut attempt: usize = 0;
+        while tokio::time::Instant::now() < deadline {
+            let wait_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             
             let resp = match self.http.get(format!("{}/v1/mint/quote/bolt11/{}", self.url, quote_id)).send().await {
                 Ok(r) => r,
@@ -565,11 +570,13 @@ impl MintClient {
             .unwrap_or_default();
 
         // If the payment is not yet confirmed (e.g. mint returned PENDING or in-flight routing),
-        // poll the quote endpoint for up to 10 seconds to detect settlement.
+        // poll the quote endpoint with progressive backoff (~10s total) to detect settlement quickly.
         if !paid && (is_pending_state || (!paid_bool && !has_preimage)) {
             println!("[MintClient] Melt status is pending or unconfirmed. Polling quote {} on {}...", qid, self.url);
-            for i in 1..=10 {
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            const POLL_DELAYS_MS: [u64; 12] = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000];
+            for (idx, &delay_ms) in POLL_DELAYS_MS.iter().enumerate() {
+                let i = idx + 1;
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 if let Ok(resp) = self.http.get(format!("{}/v1/melt/quote/bolt11/{}", self.url, qid)).send().await {
                     if let Ok(qv) = resp.json::<serde_json::Value>().await {
                         let q_state = qv["state"].as_str().unwrap_or("");
@@ -577,7 +584,7 @@ impl MintClient {
                         let q_preimage = qv.get("payment_preimage").and_then(|p| p.as_str()).map(|s| s.to_string());
                         let q_has_preimage = q_preimage.as_ref().map(|p| !p.is_empty()).unwrap_or(false);
 
-                        println!("[MintClient] Poll attempt {}/10 for quote {}: state='{}', paid={}", i, qid, q_state, q_paid);
+                        println!("[MintClient] Poll attempt {}/{} for quote {}: state='{}', paid={}", i, POLL_DELAYS_MS.len(), qid, q_state, q_paid);
 
                         if q_state.eq_ignore_ascii_case("paid") || q_paid || q_has_preimage {
                             println!("[MintClient] Quote {} confirmed PAID via polling!", qid);
