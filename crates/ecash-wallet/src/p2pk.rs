@@ -76,7 +76,11 @@ pub fn ensure_lock_spendable(
 
 /// Return `true` if `secret` is a Cashu NUT-10/NUT-11 P2PK secret.
 pub fn is_p2pk_secret(secret: &str) -> bool {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(secret) {
+    let trimmed = secret.trim_start();
+    if !trimmed.starts_with('[') {
+        return secret.contains("\"P2PK\"");
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
         val.as_array()
             .and_then(|a| a.first())
             .and_then(|k| k.as_str())
@@ -86,33 +90,37 @@ pub fn is_p2pk_secret(secret: &str) -> bool {
     }
 }
 
-/// Attach a valid NUT-11 BIP-340 Schnorr witness to `proof` if its secret is P2PK-locked.
-///
-/// The resulting `proof.witness` is stored as a JSON-encoded string (`"{\"signatures\":[...]}"`),
-/// matching Cashu NUT-11 wire requirements for both `/v1/swap` and `/v1/melt/bolt11`.
-pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u64) -> Result<()> {
-    if !is_p2pk_secret(&proof.secret) {
-        return Ok(());
+struct PreparedSigningKey {
+    signing_key: k256::schnorr::SigningKey,
+    my_xonly: String,
+}
+
+impl PreparedSigningKey {
+    fn from_hex(privkey_hex: &str) -> Result<Self> {
+        let privkey_bytes = hex::decode(privkey_hex)
+            .map_err(|e| anyhow!("Invalid hex in nostr private key: {}", e))?;
+        let signing_key = k256::schnorr::SigningKey::from_slice(privkey_bytes.as_slice())
+            .map_err(|_| anyhow!("Invalid nostr private key bytes"))?;
+        let my_xonly = hex::encode(signing_key.verifying_key().to_bytes()).to_lowercase();
+        Ok(Self {
+            signing_key,
+            my_xonly,
+        })
     }
+}
 
-    let privkey_hex = privkey_hex.ok_or_else(|| {
-        anyhow!(
-            "Cannot spend P2PK locked ecash: No Nostr private key configured. Go to Settings > Nostr to configure it."
-        )
-    })?;
-
-    let privkey_bytes =
-        hex::decode(privkey_hex).map_err(|e| anyhow!("Invalid hex in nostr private key: {}", e))?;
-    let signing_key = k256::schnorr::SigningKey::from_slice(privkey_bytes.as_slice())
-        .map_err(|_| anyhow!("Invalid nostr private key bytes"))?;
-    let my_xonly = hex::encode(signing_key.verifying_key().to_bytes()).to_lowercase();
-
+fn sign_p2pk_proof_with_prepared_key(
+    proof: &mut Proof,
+    prepared: &PreparedSigningKey,
+    sec_val: Option<serde_json::Value>,
+    now_secs: u64,
+) -> Result<()> {
     let mut authorized_pks = Vec::new();
     let mut refund_pks = Vec::new();
     let mut n_sigs: usize = 1;
     let mut locktime: Option<u64> = None;
 
-    if let Ok(sec_val) = serde_json::from_str::<serde_json::Value>(&proof.secret) {
+    if let Some(sec_val) = sec_val {
         if let Some(payload) = sec_val.as_array().and_then(|a| a.get(1)) {
             if let Some(data_pk) = payload.get("data").and_then(|d| d.as_str()) {
                 authorized_pks.push(to_xonly_hex(data_pk));
@@ -158,11 +166,11 @@ pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u
     }
 
     let locktime_passed = locktime.is_some_and(|lt| now_secs > lt);
-    let is_authorized =
-        authorized_pks.contains(&my_xonly) || (locktime_passed && refund_pks.contains(&my_xonly));
+    let is_authorized = authorized_pks.contains(&prepared.my_xonly)
+        || (locktime_passed && refund_pks.contains(&prepared.my_xonly));
 
     if !authorized_pks.is_empty() && !is_authorized {
-        if refund_pks.contains(&my_xonly) && !locktime_passed {
+        if refund_pks.contains(&prepared.my_xonly) && !locktime_passed {
             return Err(anyhow!(
                 "Cannot unlock P2PK ecash yet: Refund key is only valid after Unix timestamp {}.",
                 locktime.unwrap_or(0)
@@ -171,13 +179,14 @@ pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u
         return Err(anyhow!(
             "Cannot unlock P2PK ecash: Token is locked to public key(s) {:?}, but your wallet Nostr public key is {}",
             authorized_pks,
-            my_xonly
+            prepared.my_xonly
         ));
     }
 
     // Compute BIP-340 Schnorr signature on SHA-256(secret) per Cashu NUT-11.
     let msg_hash = Sha256::digest(proof.secret.as_bytes());
-    let sig: k256::schnorr::Signature = signing_key
+    let sig: k256::schnorr::Signature = prepared
+        .signing_key
         .sign_prehash(&msg_hash)
         .map_err(|e| anyhow!("Failed to sign P2PK proof: {}", e))?;
     let sig_hex = hex::encode(sig.to_bytes());
@@ -210,7 +219,7 @@ pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u
         signatures.push(sig_hex);
     }
 
-    let required_sigs = if locktime_passed && refund_pks.contains(&my_xonly) {
+    let required_sigs = if locktime_passed && refund_pks.contains(&prepared.my_xonly) {
         1
     } else {
         n_sigs
@@ -228,14 +237,66 @@ pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u
     Ok(())
 }
 
-/// Sign every P2PK-locked proof in `proofs` in place.
+/// Parse a proof's secret once, returning `Some(parsed_json)` if it is a P2PK secret
+/// (or `Some(None)` if it matched the `"P2PK"` fallback marker without valid JSON).
+fn parse_p2pk_secret_if_locked(secret: &str) -> Option<Option<serde_json::Value>> {
+    let trimmed = secret.trim_start();
+    if !trimmed.starts_with('[') {
+        return secret.contains("\"P2PK\"").then_some(None);
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(val) => {
+            let is_p2pk = val
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|k| k.as_str())
+                == Some("P2PK");
+            is_p2pk.then_some(Some(val))
+        }
+        Err(_) => secret.contains("\"P2PK\"").then_some(None),
+    }
+}
+
+/// Attach a valid NUT-11 BIP-340 Schnorr witness to `proof` if its secret is P2PK-locked.
+///
+/// The resulting `proof.witness` is stored as a JSON-encoded string (`"{\"signatures\":[...]}"`),
+/// matching Cashu NUT-11 wire requirements for both `/v1/swap` and `/v1/melt/bolt11`.
+pub fn sign_p2pk_proof(proof: &mut Proof, privkey_hex: Option<&str>, now_secs: u64) -> Result<()> {
+    let Some(parsed) = parse_p2pk_secret_if_locked(&proof.secret) else {
+        return Ok(());
+    };
+    let privkey_hex = privkey_hex.ok_or_else(|| {
+        anyhow!(
+            "Cannot spend P2PK locked ecash: No Nostr private key configured. Go to Settings > Nostr to configure it."
+        )
+    })?;
+    let prepared = PreparedSigningKey::from_hex(privkey_hex)?;
+    sign_p2pk_proof_with_prepared_key(proof, &prepared, parsed, now_secs)
+}
+
+/// Sign every P2PK-locked proof in `proofs` in place, deriving the Schnorr keypair at most once.
 pub fn sign_p2pk_proofs(
     proofs: &mut [Proof],
     privkey_hex: Option<&str>,
     now_secs: u64,
 ) -> Result<()> {
+    let mut prepared: Option<PreparedSigningKey> = None;
     for proof in proofs.iter_mut() {
-        sign_p2pk_proof(proof, privkey_hex, now_secs)?;
+        let Some(parsed) = parse_p2pk_secret_if_locked(&proof.secret) else {
+            continue;
+        };
+        let key = match prepared.as_ref() {
+            Some(existing) => existing,
+            None => {
+                let hex = privkey_hex.ok_or_else(|| {
+                    anyhow!(
+                        "Cannot spend P2PK locked ecash: No Nostr private key configured. Go to Settings > Nostr to configure it."
+                    )
+                })?;
+                prepared.insert(PreparedSigningKey::from_hex(hex)?)
+            }
+        };
+        sign_p2pk_proof_with_prepared_key(proof, key, parsed, now_secs)?;
     }
     Ok(())
 }
@@ -298,5 +359,36 @@ mod tests {
         let mut p_refund = dummy_proof(secret.clone());
         assert!(sign_p2pk_proof(&mut p_refund, Some(PRIVKEY_B), 999).is_err());
         assert!(sign_p2pk_proof(&mut p_refund, Some(PRIVKEY_B), 1_001).is_ok());
+    }
+
+    #[test]
+    fn batch_signing_skips_plain_secrets_and_signs_multiple_p2pk_proofs() {
+        let pk_a = format!("02{}", derive_xonly_pubkey(PRIVKEY_A).unwrap());
+        let lock = P2pkLock {
+            pubkey: pk_a,
+            extra_pubkeys: vec![],
+            n_sigs: 1,
+            locktime: None,
+            refund_pubkeys: vec![],
+        }
+        .validated()
+        .unwrap();
+
+        let s1 = build_p2pk_secret("aa".repeat(16).as_str(), &lock);
+        let s2 = build_p2pk_secret("bb".repeat(16).as_str(), &lock);
+        let mut proofs = vec![
+            dummy_proof("ordinary-hex-secret-1".into()),
+            dummy_proof(s1),
+            dummy_proof("ordinary-hex-secret-2".into()),
+            dummy_proof(s2),
+        ];
+        assert!(!is_p2pk_secret(&proofs[0].secret));
+        assert!(is_p2pk_secret(&proofs[1].secret));
+
+        sign_p2pk_proofs(&mut proofs, Some(PRIVKEY_A), 500).unwrap();
+        assert!(proofs[0].witness.is_none());
+        assert!(proofs[1].witness.is_some());
+        assert!(proofs[2].witness.is_none());
+        assert!(proofs[3].witness.is_some());
     }
 }

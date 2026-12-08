@@ -25,18 +25,27 @@ const POCKET_CHANGE_TARGET_COUNT: usize = 2;
 /// With a zero target, a nonempty input returns after examining its first sorted
 /// proof, selecting it only if its amount is zero.
 pub fn select_exact_proofs(proofs: &[Proof], target_amount: u64) -> Option<Vec<Proof>> {
-    let mut sorted = proofs.to_vec();
-    sorted.sort_by_key(|proof| std::cmp::Reverse(proof.amount));
+    let mut order: Vec<(usize, u64)> = proofs
+        .iter()
+        .enumerate()
+        .map(|(idx, proof)| (idx, proof.amount))
+        .collect();
+    order.sort_by_key(|&(_, amount)| std::cmp::Reverse(amount));
 
-    let mut selected = Vec::new();
+    let mut selected_indices = Vec::new();
     let mut remaining = target_amount;
-    for proof in sorted {
-        if proof.amount <= remaining {
-            remaining -= proof.amount;
-            selected.push(proof);
+    for (idx, amount) in order {
+        if amount <= remaining {
+            remaining -= amount;
+            selected_indices.push(idx);
         }
         if remaining == 0 {
-            return Some(selected);
+            return Some(
+                selected_indices
+                    .into_iter()
+                    .map(|i| proofs[i].clone())
+                    .collect(),
+            );
         }
     }
     None

@@ -181,20 +181,27 @@ pub fn hash_e(
     a: &ProjectivePoint,
     c_prime: &ProjectivePoint,
 ) -> k256::Scalar {
-    use k256::elliptic_curve::sec1::ToSec1Point;
-    let to_uncompressed_hex = |p: &ProjectivePoint| -> String {
-        let ep = p.to_affine().to_sec1_point(false);
-        hex::encode(ep.as_bytes())
-    };
-
-    let mut e_str = String::new();
-    e_str.push_str(&to_uncompressed_hex(r1));
-    e_str.push_str(&to_uncompressed_hex(r2));
-    e_str.push_str(&to_uncompressed_hex(a));
-    e_str.push_str(&to_uncompressed_hex(c_prime));
-
-    let hash = Sha256::digest(e_str.as_bytes());
     use k256::elliptic_curve::ops::Reduce;
+    use k256::elliptic_curve::point::BatchNormalize;
+    use k256::elliptic_curve::sec1::ToSec1Point;
+
+    // Normalize all 4 projective points with a single field inversion instead of 4.
+    let affines = ProjectivePoint::batch_normalize(&[*r1, *r2, *a, *c_prime]);
+    let mut hasher = Sha256::new();
+    let mut hex_buf = [0u8; 130]; // 65 uncompressed SEC1 bytes -> 130 lowercase hex chars
+    for pt in &affines {
+        let ep = pt.to_sec1_point(false);
+        let raw = ep.as_bytes();
+        let hex_len = raw.len() * 2;
+        if hex_len <= hex_buf.len() {
+            let _ = hex::encode_to_slice(raw, &mut hex_buf[..hex_len]);
+            hasher.update(&hex_buf[..hex_len]);
+        } else {
+            hasher.update(hex::encode(raw).as_bytes());
+        }
+    }
+
+    let hash = hasher.finalize();
     <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&<[u8; 32]>::from(hash).into())
 }
 
@@ -212,14 +219,15 @@ pub fn verify_dleq(
         return false;
     }
 
-    use k256::elliptic_curve::ops::Reduce;
+    use k256::elliptic_curve::ops::{LinearCombination, Reduce};
     let e_arr: [u8; 32] = e_bytes.try_into().unwrap_or([0u8; 32]);
     let s_arr: [u8; 32] = s_bytes.try_into().unwrap_or([0u8; 32]);
     let e = <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&e_arr.into());
     let s = <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&s_arr.into());
+    let neg_e = -e;
 
-    let r1 = (ProjectivePoint::GENERATOR * s) - (*mint_pubkey * e);
-    let r2 = (*b_prime * s) - (*c_prime * e);
+    let r1 = ProjectivePoint::lincomb(&[(ProjectivePoint::GENERATOR, s), (*mint_pubkey, neg_e)]);
+    let r2 = ProjectivePoint::lincomb(&[(*b_prime, s), (*c_prime, neg_e)]);
 
     let e_check = hash_e(&r1, &r2, mint_pubkey, c_prime);
     e == e_check

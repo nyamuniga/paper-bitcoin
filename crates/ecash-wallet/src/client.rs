@@ -977,16 +977,25 @@ pub struct KeysetSummary {
 #[derive(Clone)]
 pub struct KeysetInfo { pub id: String, pub keys: HashMap<u64, String> }
 
+/// Look up the NUT-02 `input_fee_ppk` for a single proof keyset ID against `keysets`.
+pub fn proof_input_fee_ppk(proof_id: &str, keysets: &[KeysetSummary]) -> u64 {
+    keysets
+        .iter()
+        .find(|ks| {
+            ks.id == proof_id
+                || (proof_id.len() < ks.id.len() && ks.id.starts_with(proof_id))
+                || (ks.id.len() < proof_id.len() && proof_id.starts_with(&ks.id))
+        })
+        .map(|ks| ks.input_fee_ppk)
+        .unwrap_or(0)
+}
+
 /// Calculate total mint input fees in satoshis for a set of proofs according to NUT-02:
 /// fee = ceil(sum(input_fee_ppk) / 1000) = (sum(input_fee_ppk) + 999) / 1000
 pub fn calculate_input_fee(proofs: &[ecash_core::types::Proof], keysets: &[KeysetSummary]) -> u64 {
     let mut total_fee_ppk: u64 = 0;
     for p in proofs {
-        let fee_ppk = keysets.iter()
-            .find(|ks| ks.id == p.id || (p.id.len() < ks.id.len() && ks.id.starts_with(&p.id)) || (ks.id.len() < p.id.len() && p.id.starts_with(&ks.id)))
-            .map(|ks| ks.input_fee_ppk)
-            .unwrap_or(0);
-        total_fee_ppk += fee_ppk;
+        total_fee_ppk += proof_input_fee_ppk(&p.id, keysets);
     }
     if total_fee_ppk > 0 {
         (total_fee_ppk + 999) / 1000

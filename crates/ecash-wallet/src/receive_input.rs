@@ -28,6 +28,23 @@ pub fn validate_receive_constraints<'a>(
     expected_amount: Option<u64>,
     expected_invoice_id: Option<&str>,
 ) -> Result<Option<(&'a str, u64)>> {
+    Ok(validate_receive_constraints_with_decoded(
+        token_string,
+        expected_mint,
+        expected_amount,
+        expected_invoice_id,
+    )?
+    .map(|(invoice, _)| invoice))
+}
+
+/// Same as `validate_receive_constraints`, returning the decoded invoice token so the
+/// caller does not have to Base64/CBOR-decode the same token string a second time.
+pub(crate) fn validate_receive_constraints_with_decoded<'a>(
+    token_string: &str,
+    expected_mint: Option<&'a str>,
+    expected_amount: Option<u64>,
+    expected_invoice_id: Option<&str>,
+) -> Result<Option<((&'a str, u64), DecodedReceiveToken)>> {
     if expected_mint.is_some() != expected_amount.is_some()
         || expected_mint.is_some() != expected_invoice_id.is_some()
         || expected_invoice_id
@@ -41,10 +58,18 @@ pub fn validate_receive_constraints<'a>(
     }
     let invoice = expected_mint.zip(expected_amount);
     if let Some((mint, amount)) = invoice {
-        let (received_mint, _, total) = decode_token_string(token_string)?;
+        let (received_mint, input_proofs, total) = decode_token_string(token_string)?;
         crate::payment_request::validate_invoice_payment(&received_mint, total, 0, mint, amount)?;
+        return Ok(Some((
+            (mint, amount),
+            DecodedReceiveToken {
+                mint_url: received_mint,
+                input_proofs,
+                total_amount: total,
+            },
+        )));
     }
-    Ok(invoice)
+    Ok(None)
 }
 
 /// Decode after the caller's raw receipt lookup, retaining its parse-error context.

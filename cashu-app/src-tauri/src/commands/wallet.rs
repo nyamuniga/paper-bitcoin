@@ -14,6 +14,38 @@ pub struct WalletInfo {
 
 #[tauri::command]
 pub async fn wallet_info(state: State<'_, AppState>) -> CommandResult<WalletInfo> {
+    // Fast non-blocking path when unlocked: try reading live in-memory state first (avoiding
+    // a sync `path.exists()` syscall), and if a slow mint operation currently holds the wallet
+    // mutex, serve the latest committed read snapshot instead of stalling UI refreshes.
+    if state.get_passphrase().is_ok() {
+        match state.wallet.try_lock() {
+            Ok(guard) => {
+                if let Some(ref w_state) = *guard {
+                    let mut balances = w_state.balance_by_mint();
+                    for mint in &w_state.mints {
+                        balances.entry(mint.clone()).or_insert(0);
+                    }
+                    return Ok(WalletInfo {
+                        is_initialized: true,
+                        balance_sats: w_state.total_balance(),
+                        mnemonic: None,
+                        mint_balances: balances,
+                    });
+                }
+            }
+            Err(_) => {
+                if let Some(snap) = state.read_wallet_snapshot() {
+                    return Ok(WalletInfo {
+                        is_initialized: true,
+                        balance_sats: snap.balance_sats,
+                        mnemonic: None,
+                        mint_balances: snap.mint_balances.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     let path = state.wallet_path.clone();
     if !path.exists() {
         return Ok(WalletInfo {

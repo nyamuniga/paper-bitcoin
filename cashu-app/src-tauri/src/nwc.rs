@@ -65,9 +65,12 @@ fn load_processed_nwc_events(app: &AppHandle) -> ProcessedEventLog {
     ProcessedEventLog::from_vec(ids)
 }
 
-fn save_processed_nwc_events(app: &AppHandle, log: &ProcessedEventLog) {
+fn save_processed_nwc_events(app: &AppHandle, log: &ProcessedEventLog, last_sync: Option<u64>) {
     if let Ok(store) = app.store("settings.bin") {
         store.set("nwc_processed_event_ids", serde_json::json!(log.to_vec()));
+        if let Some(sync_ts) = last_sync {
+            store.set("last_nwc_sync_time", serde_json::json!(sync_ts));
+        }
         let _ = store.save();
     }
 }
@@ -231,6 +234,7 @@ pub fn disable_nwc(app: tauri::AppHandle) -> Result<bool, String> {
     state
         .nwc_enabled
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    clear_active_nwc_client();
     if let Ok(mut queue) = state.pending_nwc_requests.lock() {
         queue.clear();
         save_pending_nwc_requests(&app, &queue);
@@ -246,6 +250,7 @@ pub fn disable_nwc(app: tauri::AppHandle) -> Result<bool, String> {
 pub fn reset_nwc_keys(app: tauri::AppHandle) -> Result<String, String> {
     let store = app.store("settings.bin").map_err(|e| e.to_string())?;
     let state = app.state::<AppState>();
+    clear_active_nwc_client();
     if let Ok(mut queue) = state.pending_nwc_requests.lock() {
         queue.clear();
         save_pending_nwc_requests(&app, &queue);
@@ -288,6 +293,32 @@ pub fn get_pending_nwc_requests(state: State<'_, AppState>) -> Result<Vec<Pendin
     Ok(queue.clone())
 }
 
+static ACTIVE_NWC_CLIENT: std::sync::OnceLock<std::sync::Mutex<Option<(u64, Client, Keys)>>> =
+    std::sync::OnceLock::new();
+
+fn active_nwc_client_slot() -> &'static std::sync::Mutex<Option<(u64, Client, Keys)>> {
+    ACTIVE_NWC_CLIENT.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn clear_active_nwc_client() {
+    if let Ok(mut slot) = active_nwc_client_slot().lock() {
+        *slot = None;
+    }
+}
+
+async fn get_or_create_nwc_client(app: &AppHandle) -> Result<(Client, Keys, bool)> {
+    let current_gen = NWC_LISTENER_GEN.load(Ordering::SeqCst);
+    if let Ok(slot) = active_nwc_client_slot().lock() {
+        if let Some((gen, client, keys)) = slot.as_ref() {
+            if *gen == current_gen {
+                return Ok((client.clone(), keys.clone(), false));
+            }
+        }
+    }
+    let (client, keys) = create_temp_nwc_client(app).await?;
+    Ok((client, keys, true))
+}
+
 async fn create_temp_nwc_client(app: &AppHandle) -> Result<(Client, Keys)> {
     let store = app.store("settings.bin")?;
     let secret_key = if let Some(val) = store.get("nwc_secret_key") {
@@ -325,9 +356,9 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
     // Pay the invoice
     match handle_pay_invoice(&app, &pending_req.invoice, &pending_req.event_id).await {
         Ok((preimage, fees_paid_msats)) => {
-            // Send NIP-47 response
+            // Send NIP-47 response using the active listener client when available.
             if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
-                if let Ok((client, keys)) = create_temp_nwc_client(&app).await {
+                if let Ok((client, keys, is_temp)) = get_or_create_nwc_client(&app).await {
                     let resp = Response {
                         result_type: Method::PayInvoice,
                         error: None,
@@ -337,6 +368,9 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
                         })),
                     };
                     let _ = send_nip47_response(&client, &keys, &event, resp).await;
+                    if is_temp {
+                        let _ = client.disconnect().await;
+                    }
                 }
             }
             use tauri::Emitter;
@@ -345,8 +379,11 @@ pub async fn approve_nwc_request(event_id: String, app: tauri::AppHandle, state:
         },
         Err(e) => {
             if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
-                if let Ok((client, keys)) = create_temp_nwc_client(&app).await {
+                if let Ok((client, keys, is_temp)) = get_or_create_nwc_client(&app).await {
                     let _ = send_nip47_error(&client, &keys, &event, Method::PayInvoice, "PAYMENT_FAILED", &e.to_string()).await;
+                    if is_temp {
+                        let _ = client.disconnect().await;
+                    }
                 }
             }
             Err(e.to_string())
@@ -365,8 +402,11 @@ pub async fn reject_nwc_request(event_id: String, app: tauri::AppHandle, state: 
     };
     
     if let Ok(event) = serde_json::from_str::<Event>(&pending_req.raw_event) {
-        if let Ok((client, keys)) = create_temp_nwc_client(&app).await {
+        if let Ok((client, keys, is_temp)) = get_or_create_nwc_client(&app).await {
             let _ = send_nip47_error(&client, &keys, &event, Method::PayInvoice, "UNAUTHORIZED", "User rejected the request").await;
+            if is_temp {
+                let _ = client.disconnect().await;
+            }
         }
     }
     
@@ -422,6 +462,9 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
 
     let app_handle = app.clone();
     let listener_gen = NWC_LISTENER_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut slot) = active_nwc_client_slot().lock() {
+        *slot = Some((listener_gen, client.clone(), keys.clone()));
+    }
 
     // Hydrate any persisted pending manual-approval NWC requests across restarts.
     {
@@ -486,15 +529,14 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                     if !processed_events.insert(event_id_hex.clone()) {
                         continue;
                     }
-                    save_processed_nwc_events(&app_handle, &processed_events);
-                    
-                    if event.created_at.as_secs() > last_sync {
+                    // Persist processed event IDs and last sync timestamp in one single store save.
+                    let updated_sync = if event.created_at.as_secs() > last_sync {
                         last_sync = event.created_at.as_secs();
-                        if let Ok(store) = app_handle.store("settings.bin") {
-                            store.set("last_nwc_sync_time", serde_json::json!(last_sync));
-                            let _ = store.save();
-                        }
-                    }
+                        Some(last_sync)
+                    } else {
+                        None
+                    };
+                    save_processed_nwc_events(&app_handle, &processed_events, updated_sync);
                     
                     let req = match nip47_request_from_event(&keys, &event) {
                         Ok(r) => r,
@@ -566,52 +608,79 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                             });
                         }
                     } else if req.method == Method::GetInfo {
-                        let resp = Response {
-                            result_type: Method::GetInfo,
-                            error: None,
-                            result: Some(ResponseResult::GetInfo(GetInfoResponse {
-                                alias: Some("BitNotes Wallet".to_string()),
-                                color: Some("#ffffff".to_string()),
-                                pubkey: Some(pubkey.to_string()),
-                                network: Some("mainnet".to_string()),
-                                block_height: None,
-                                block_hash: None,
-                                methods: vec![Method::PayInvoice, Method::GetInfo, Method::GetBalance, Method::ListTransactions],
-                                notifications: vec![],
-                            })),
-                        };
-                        let _ = send_nip47_response(&client, &keys, &event, resp).await;
+                        let client_for_resp = client.clone();
+                        let keys_for_resp = keys.clone();
+                        let event_for_resp = event.clone();
+                        tokio::spawn(async move {
+                            let resp = Response {
+                                result_type: Method::GetInfo,
+                                error: None,
+                                result: Some(ResponseResult::GetInfo(GetInfoResponse {
+                                    alias: Some("BitNotes Wallet".to_string()),
+                                    color: Some("#ffffff".to_string()),
+                                    pubkey: Some(pubkey.to_string()),
+                                    network: Some("mainnet".to_string()),
+                                    block_height: None,
+                                    block_hash: None,
+                                    methods: vec![Method::PayInvoice, Method::GetInfo, Method::GetBalance, Method::ListTransactions],
+                                    notifications: vec![],
+                                })),
+                            };
+                            let _ = send_nip47_response(&client_for_resp, &keys_for_resp, &event_for_resp, resp).await;
+                        });
                     } else if req.method == Method::GetBalance {
-                        let mut real_balance = 0;
-                        if let Ok(wallet) = get_wallet_state(&app_handle).await {
-                            real_balance = wallet.total_balance() * 1000; // msats
-                        }
-                        
-                        let mut limit_msats = 1_000_000_000_000u64; // 1M sats default limit
-                        if let Ok(store) = app_handle.store("settings.bin") {
-                            if let Some(limit_val) = store.get("nwc_payment_limit_sats") {
-                                if let Some(limit) = limit_val.as_u64() {
-                                    limit_msats = limit * 1000;
+                        let app_for_resp = app_handle.clone();
+                        let client_for_resp = client.clone();
+                        let keys_for_resp = keys.clone();
+                        let event_for_resp = event.clone();
+                        tokio::spawn(async move {
+                            let state = app_for_resp.state::<AppState>();
+                            let real_balance = if let Some(snap) = state.read_wallet_snapshot() {
+                                snap.balance_sats * 1000
+                            } else if let Ok(wallet) = get_wallet_state(&app_for_resp).await {
+                                wallet.total_balance() * 1000
+                            } else {
+                                0
+                            };
+
+                            let mut limit_msats = 1_000_000_000_000u64; // 1M sats default limit
+                            if let Ok(store) = app_for_resp.store("settings.bin") {
+                                if let Some(limit_val) = store.get("nwc_payment_limit_sats") {
+                                    if let Some(limit) = limit_val.as_u64() {
+                                        limit_msats = limit * 1000;
+                                    }
                                 }
                             }
-                        }
 
-                        let custom_resp = serde_json::json!({
-                            "result_type": "get_balance",
-                            "error": null,
-                            "result": {
-                                "balance": real_balance,
-                                "max_amount": limit_msats,
-                                "budget_renewal": "never"
-                            }
+                            let custom_resp = serde_json::json!({
+                                "result_type": "get_balance",
+                                "error": null,
+                                "result": {
+                                    "balance": real_balance,
+                                    "max_amount": limit_msats,
+                                    "budget_renewal": "never"
+                                }
+                            });
+                            let _ = send_nip47_json_response(&client_for_resp, &keys_for_resp, &event_for_resp, custom_resp.to_string()).await;
                         });
-                        let _ = send_nip47_json_response(&client, &keys, &event, custom_resp.to_string()).await;
                     } else if req.method == Method::ListTransactions {
-                        let mut txs = Vec::new();
-                        if let Ok(wallet) = get_wallet_state(&app_handle).await {
-                            let mut sorted_txs = wallet.transactions.clone();
-                            sorted_txs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-                            
+                        let app_for_resp = app_handle.clone();
+                        let client_for_resp = client.clone();
+                        let keys_for_resp = keys.clone();
+                        let event_for_resp = event.clone();
+                        tokio::spawn(async move {
+                            let state = app_for_resp.state::<AppState>();
+                            let sorted_txs = if let Some(snap) = state.read_wallet_snapshot() {
+                                snap.transactions.clone()
+                            } else if let Ok(wallet) = get_wallet_state(&app_for_resp).await {
+                                let mut list = wallet.transactions.clone();
+                                list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+                                list
+                            } else {
+                                Vec::new()
+                            };
+
+                            let mut txs = Vec::new();
                             for tx in sorted_txs.iter().take(50) { // Limit to 50
                                 let tx_type = match tx.tx_type {
                                     ecash_core::types::TransactionType::Mint(_) => "incoming",
@@ -652,19 +721,25 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                     "metadata": {}
                                 }));
                             }
-                        }
 
-                        let custom_resp = serde_json::json!({
-                            "result_type": "list_transactions",
-                            "error": null,
-                            "result": {
-                                "transactions": txs
-                            }
+                            let custom_resp = serde_json::json!({
+                                "result_type": "list_transactions",
+                                "error": null,
+                                "result": {
+                                    "transactions": txs
+                                }
+                            });
+                            let _ = send_nip47_json_response(&client_for_resp, &keys_for_resp, &event_for_resp, custom_resp.to_string()).await;
                         });
-                        let _ = send_nip47_json_response(&client, &keys, &event, custom_resp.to_string()).await;
                     } else {
                         eprintln!("Unsupported NWC method: {:?}", req.method);
-                        let _ = send_nip47_error(&client, &keys, &event, req.method, "NOT_IMPLEMENTED", "Method not supported").await;
+                        let client_for_resp = client.clone();
+                        let keys_for_resp = keys.clone();
+                        let event_for_resp = event.clone();
+                        let method = req.method;
+                        tokio::spawn(async move {
+                            let _ = send_nip47_error(&client_for_resp, &keys_for_resp, &event_for_resp, method, "NOT_IMPLEMENTED", "Method not supported").await;
+                        });
                     }
                 }
             }

@@ -35,6 +35,7 @@ impl TestWallet {
                 passphrase: Mutex::new(Some(PASSWORD.into())),
                 wallet_path: directory.join("wallet.json"),
                 wallet: tokio::sync::Mutex::new(Some(wallet)),
+                read_snapshot: std::sync::RwLock::new(None),
                 pending_nwc_requests: Mutex::new(Vec::new()),
                 nwc_enabled: AtomicBool::new(false),
             },
@@ -72,6 +73,35 @@ async fn locked_wallet_and_local_load_failure_have_distinct_codes() {
     assert_eq!(error.tx_id, None);
     let legacy = fixture.state.lock_and_get_wallet().await.err().unwrap();
     assert_eq!(legacy.0, error.message);
+}
+
+#[tokio::test]
+async fn read_snapshot_refreshes_on_guard_drop_stays_nonblocking_and_clears_on_lock() {
+    let fixture = TestWallet::new();
+    assert!(fixture.state.read_wallet_snapshot().is_none());
+
+    // Read-only lock publishes initial snapshot.
+    {
+        let (_guard, _, _) = fixture.state.lock_and_get_wallet().await.unwrap();
+    }
+    assert_eq!(fixture.state.read_wallet_snapshot().unwrap().balance_sats, 100);
+
+    // Mutating through WalletGuard refreshes the snapshot atomically on drop.
+    {
+        let (mut guard, _, _) = fixture.state.lock_and_get_wallet().await.unwrap();
+        guard.as_mut().unwrap().proofs.clear();
+    }
+    assert_eq!(fixture.state.read_wallet_snapshot().unwrap().balance_sats, 0);
+
+    // Snapshot remains readable without blocking while another task holds the wallet mutex.
+    {
+        let _held = fixture.state.wallet.lock().await;
+        assert_eq!(fixture.state.read_wallet_snapshot().unwrap().balance_sats, 0);
+    }
+
+    // Locking/zeroizing clears the snapshot.
+    fixture.state.clear_and_zeroize_wallet().await;
+    assert!(fixture.state.read_wallet_snapshot().is_none());
 }
 
 #[tokio::test]

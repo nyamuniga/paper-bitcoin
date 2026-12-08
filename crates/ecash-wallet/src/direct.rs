@@ -130,16 +130,146 @@ pub(crate) async fn issue_direct_note_with_options_and_batch(
         }
     }
 
-    // 2. Deterministically derive note master seed from wallet seed so mnemonic recovery covers notes
+    // 2. Fetch keysets for all allocated mints concurrently before creating any pending record
+    let metadata_futures = allocations.iter().map(|&(mint_url, amt)| {
+        let mint_url_owned = mint_url.to_string();
+        async move {
+            let client = MintClient::new(&mint_url_owned);
+            let all_keysets = client.fetch_keysets().await.unwrap_or_default();
+            let keyset = client
+                .resolve_active_keyset(&all_keysets)
+                .await
+                .map_err(|e| anyhow!("Failed to fetch keyset: {}", e))?;
+            Ok::<_, anyhow::Error>((mint_url_owned, amt, keyset, all_keysets))
+        }
+    });
+    let mut fetched_mints = Vec::with_capacity(allocations.len());
+    for res in futures::future::join_all(metadata_futures).await {
+        fetched_mints.push(res?);
+    }
+
+    // 3. Deterministically derive note master seed & prepare disjoint blinding sessions for every mint
     let note_seed_hex = state.next_note_seed_hex()?;
     let mut note_deriv = TokenDerivation::from_hex(&note_seed_hex)?;
+    state.advance_derivation_index_past_proofs();
+    let mut wallet_deriv = TokenDerivation::from_hex(&state.seed_hex)?;
+    wallet_deriv.index = state.derivation_index;
+
     let total_sats = allocations.iter().map(|a| a.1).sum();
+    let mut allocs = Vec::with_capacity(allocations.len());
+    for (m, a) in allocations {
+        allocs.push((m.to_string(), *a));
+    }
 
-    let mut allocs = Vec::new();
-    for (m, a) in allocations { allocs.push((m.to_string(), *a)); }
+    struct PreparedIssueSwap {
+        mint_url: String,
+        keyset: crate::client::KeysetInfo,
+        input_json: Vec<serde_json::Value>,
+        input_secrets: std::collections::HashSet<String>,
+        output_json: Vec<serde_json::Value>,
+        sessions: Vec<(u64, ecash_core::dhke::BlindingSession, u64, bool)>,
+    }
 
-    // Record the pending issue tx
-    let tx_id = format!("tx_issue_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+    let mut prepared_swaps = Vec::with_capacity(fetched_mints.len());
+    let mut total_swap_fee: u64 = 0;
+    let now_secs = crate::p2pk::current_unix_secs();
+
+    for (mint_url, amt, keyset, all_keysets) in fetched_mints {
+        let mut sorted_proofs = state
+            .proofs
+            .get(&mint_url)
+            .ok_or_else(|| anyhow!("Insufficient balance in mint {}.", mint_url))?
+            .clone();
+        sorted_proofs.sort_by_key(|p| p.amount);
+
+        let mut selected_for_swap = Vec::new();
+        let mut swap_total = 0u64;
+        let mut fee_ppk_sum = 0u64;
+        for p in sorted_proofs {
+            fee_ppk_sum += crate::client::proof_input_fee_ppk(&p.id, &all_keysets);
+            swap_total += p.amount;
+            selected_for_swap.push(p);
+            let fee = if fee_ppk_sum > 0 { (fee_ppk_sum + 999) / 1000 } else { 0 };
+            if swap_total >= amt + fee {
+                break;
+            }
+        }
+
+        let fee = if fee_ppk_sum > 0 { (fee_ppk_sum + 999) / 1000 } else { 0 };
+        if swap_total < amt + fee {
+            return Err(anyhow!(
+                "Insufficient balance on {}. Need {} sats (including {} sats mint fee), have {} sats",
+                mint_url,
+                amt + fee,
+                fee,
+                swap_total
+            ));
+        }
+        total_swap_fee = total_swap_fee.saturating_add(fee);
+
+        let change_amount = swap_total - amt - fee;
+        let desired_denoms = ecash_core::types::split_into_powers_of_2(amt);
+        let change_denoms = ecash_core::types::split_into_powers_of_2(change_amount);
+
+        crate::p2pk::sign_p2pk_proofs(
+            &mut selected_for_swap,
+            state.get_nostr_privkey(),
+            now_secs,
+        )?;
+
+        let mut input_json = Vec::with_capacity(selected_for_swap.len());
+        let mut input_secrets = std::collections::HashSet::with_capacity(selected_for_swap.len());
+        for p in &selected_for_swap {
+            let mut val = serde_json::to_value(p)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.remove("derivation_index");
+                obj.remove("B_");
+                obj.remove("C_");
+                obj.remove("dleq");
+            }
+            input_json.push(val);
+            input_secrets.insert(p.secret.clone());
+        }
+
+        let mut output_json = Vec::with_capacity(desired_denoms.len() + change_denoms.len());
+        let mut sessions = Vec::with_capacity(desired_denoms.len() + change_denoms.len());
+
+        for &d_amt in &desired_denoms {
+            let index = note_deriv.index;
+            let sess = match &validated_lock {
+                Some(lock) => note_deriv.next_p2pk_session(lock),
+                None => note_deriv.next_session(),
+            };
+            output_json.push(serde_json::json!({"amount": d_amt, "id": keyset.id, "B_": sess.b_prime_hex()}));
+            sessions.push((d_amt, sess, index, true));
+        }
+
+        for &c_amt in &change_denoms {
+            let index = wallet_deriv.index;
+            let sess = wallet_deriv.next_session();
+            output_json.push(serde_json::json!({"amount": c_amt, "id": keyset.id, "B_": sess.b_prime_hex()}));
+            sessions.push((c_amt, sess, index, false));
+        }
+
+        prepared_swaps.push(PreparedIssueSwap {
+            mint_url,
+            keyset,
+            input_json,
+            input_secrets,
+            output_json,
+            sessions,
+        });
+    }
+
+    // Commit pending issue tx AND all reserved wallet derivation indices in ONE atomic pre-swap save.
+    state.derivation_index = wallet_deriv.index;
+    let tx_id = format!(
+        "tx_issue_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    );
     let pending_tx = Transaction {
         id: tx_id.clone(),
         tx_type: TransactionType::Issue(IssueTransactionData {
@@ -158,168 +288,142 @@ pub(crate) async fn issue_direct_note_with_options_and_batch(
         amount: total_sats,
         fee: 0,
         status: TransactionStatus::Pending,
-        timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs(),
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
         mint_url: "Local Wallet".to_string(),
     };
     state.transactions.push(pending_tx);
     state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, passphrase)?;
 
-    let mut entries = Vec::new();
-    let mut public_entries = Vec::new();
-    let mut total_swap_fee: u64 = 0;
-
-    // 3. For each mint allocation, perform a swap to get fresh tokens
-    for (mint_url, amt) in allocations {
-        let client = MintClient::new(*mint_url);
-        let all_keysets = client.fetch_keysets().await.unwrap_or_default();
-        let keyset = client.resolve_active_keyset(&all_keysets).await.map_err(|e| {
-            if entries.is_empty() {
-                if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) { tx.status = TransactionStatus::Failed; }
-                state.normalize_proofs_for_persistence();
-                if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
-                    return anyhow!("Failed to fetch keyset: {}. Also failed to save status: {save_err:#}", e);
-                }
-            }
-            anyhow!("Failed to fetch keyset: {}", e)
-        })?;
-        
-        // Find inputs to melt
-        let mut sorted_proofs = state.proofs.get(*mint_url).unwrap().clone();
-        sorted_proofs.sort_by_key(|p| p.amount);
-        
-        let mut selected_for_swap = Vec::new();
-        let mut swap_total = 0;
-        for p in &sorted_proofs {
-            selected_for_swap.push(p.clone());
-            swap_total += p.amount;
-            let fee = crate::client::calculate_input_fee(&selected_for_swap, &all_keysets);
-            if swap_total >= *amt + fee { break; }
+    // 4. Execute all mint swaps concurrently alongside cached/fast block height lookup
+    let swap_futures = prepared_swaps.iter().map(|prep| {
+        let mint_url = prep.mint_url.clone();
+        let input_json = prep.input_json.clone();
+        let output_json = prep.output_json.clone();
+        async move {
+            let client = MintClient::new(&mint_url);
+            client.swap_tokens(input_json, output_json).await
         }
+    });
+    let (swap_results, block_height) = tokio::join!(
+        futures::future::join_all(swap_futures),
+        crate::get_block_height(),
+    );
 
-        let fee = crate::client::calculate_input_fee(&selected_for_swap, &all_keysets);
-        if swap_total < *amt + fee {
-            if entries.is_empty() {
-                if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
-                    tx.status = TransactionStatus::Failed;
-                }
-                state.normalize_proofs_for_persistence();
-                let _ = state.save_encrypted(wallet_path, passphrase);
-            }
-            return Err(anyhow!("Insufficient balance on {}. Need {} sats (including {} sats mint fee), have {} sats", mint_url, *amt + fee, fee, swap_total));
-        }
-        total_swap_fee = total_swap_fee.saturating_add(fee);
+    let mut entries = Vec::with_capacity(prepared_swaps.len());
+    let mut public_entries = Vec::with_capacity(prepared_swaps.len());
+    let mut first_error: Option<anyhow::Error> = None;
+    let mut any_leg_mutated = false;
 
-        let change_amount = swap_total - amt - fee;
-        let desired_denoms = ecash_core::types::split_into_powers_of_2(*amt);
-        let change_denoms = ecash_core::types::split_into_powers_of_2(change_amount);
-
-        crate::p2pk::sign_p2pk_proofs(
-            &mut selected_for_swap,
-            state.get_nostr_privkey(),
-            crate::p2pk::current_unix_secs(),
-        )?;
-
-        let mut input_json = Vec::new();
-        let mut input_secrets = std::collections::HashSet::new();
-        for p in &selected_for_swap {
-            let mut val = serde_json::to_value(p)?;
-            if let Some(obj) = val.as_object_mut() {
-                obj.remove("derivation_index");
-                obj.remove("B_");
-                obj.remove("C_");
-                obj.remove("dleq");
-            }
-            input_json.push(val);
-            input_secrets.insert(p.secret.clone());
-        }
-
-        // Setup outputs
-        let mut output_json = Vec::new();
-        let mut sessions = Vec::new(); // (amount, session, idx, is_desired)
-        
-        // Desired amounts (use note_deriv; P2PK-locked when lock is enabled)
-        for &d_amt in &desired_denoms {
-            let index = note_deriv.index;
-            let sess = match &validated_lock {
-                Some(lock) => note_deriv.next_p2pk_session(lock),
-                None => note_deriv.next_session(),
-            };
-            output_json.push(serde_json::json!({"amount": d_amt, "id": keyset.id, "B_": sess.b_prime_hex()}));
-            sessions.push((d_amt, sess, index, true));
-        }
-
-        // Change amounts (use wallet deriv)
-        let mut wallet_deriv = TokenDerivation::from_hex(&state.seed_hex)?;
-        wallet_deriv.index = state.derivation_index;
-        for &c_amt in &change_denoms {
-            let index = wallet_deriv.index;
-            let sess = wallet_deriv.next_session();
-            output_json.push(serde_json::json!({"amount": c_amt, "id": keyset.id, "B_": sess.b_prime_hex()}));
-            sessions.push((c_amt, sess, index, false));
-        }
-        
-        state.derivation_index = wallet_deriv.index;
-        state.normalize_proofs_for_persistence();
-        state.save_encrypted(wallet_path, passphrase)?;
-
-        // Call swap
-        let sigs_result = client.swap_tokens(input_json, output_json).await;
+    for (prep, sigs_result) in prepared_swaps.into_iter().zip(swap_results.into_iter()) {
         let sigs = match sigs_result {
             Ok(s) => s,
             Err(e) => {
-                // Network error mid-loop. It's pending. Keep pending and abort.
-                // The user can recover via history.
-                return Err(anyhow!("Network error during swap with {}: {}. Transaction is pending.", mint_url, e));
+                if first_error.is_none() {
+                    first_error = Some(anyhow!(
+                        "Network error during swap with {}: {}. Transaction is pending.",
+                        prep.mint_url,
+                        e
+                    ));
+                }
+                continue;
             }
         };
 
-        if sigs.len() != sessions.len() {
-            return Err(anyhow!("Mint {} returned {} signatures, expected {}", mint_url, sigs.len(), sessions.len()));
+        if sigs.len() != prep.sessions.len() {
+            if first_error.is_none() {
+                first_error = Some(anyhow!(
+                    "Mint {} returned {} signatures, expected {}",
+                    prep.mint_url,
+                    sigs.len(),
+                    prep.sessions.len()
+                ));
+            }
+            continue;
         }
 
         let mut desired_proofs = Vec::new();
         let mut change_proofs = Vec::new();
+        let mut unblind_err = None;
 
         for (i, sig_val) in sigs.iter().enumerate() {
-            let s_amt = sig_val["amount"].as_u64().ok_or_else(|| anyhow!("Missing amount in swap signature"))?;
-            let sig_id = sig_val["id"].as_str().ok_or_else(|| anyhow!("Missing keyset id in swap signature"))?.to_string();
-            let c_prime_str = sig_val["C_"].as_str().ok_or_else(|| anyhow!("Missing C_ in swap signature"))?;
-            let c_prime = point_from_hex(c_prime_str)?;
-            let mint_pk_str = keyset.keys.get(&s_amt).ok_or_else(|| anyhow!("Unknown amount {} in keyset", s_amt))?;
-            let mint_pk = point_from_hex(mint_pk_str)?;
-            
-            let (_, ref sess, idx, is_desired) = sessions[i];
-            let dleq = crate::melt::parse_dleq(sig_val);
-            let mut proof = sess.unblind(&c_prime, &mint_pk, s_amt, &sig_id, dleq);
-            proof.derivation_index = idx;
+            let unblind_res = (|| -> Result<()> {
+                let s_amt = sig_val["amount"]
+                    .as_u64()
+                    .ok_or_else(|| anyhow!("Missing amount in swap signature"))?;
+                let sig_id = sig_val["id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Missing keyset id in swap signature"))?
+                    .to_string();
+                let c_prime_str = sig_val["C_"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Missing C_ in swap signature"))?;
+                let c_prime = point_from_hex(c_prime_str)?;
+                let mint_pk_str = prep
+                    .keyset
+                    .keys
+                    .get(&s_amt)
+                    .ok_or_else(|| anyhow!("Unknown amount {} in keyset", s_amt))?;
+                let mint_pk = point_from_hex(mint_pk_str)?;
 
-            if is_desired {
-                desired_proofs.push(proof);
-            } else {
-                change_proofs.push(proof);
+                let (_, ref sess, idx, is_desired) = prep.sessions[i];
+                let dleq = crate::melt::parse_dleq(sig_val);
+                let mut proof = sess.unblind(&c_prime, &mint_pk, s_amt, &sig_id, dleq);
+                proof.derivation_index = idx;
+
+                if is_desired {
+                    desired_proofs.push(proof);
+                } else {
+                    change_proofs.push(proof);
+                }
+                Ok(())
+            })();
+            if let Err(e) = unblind_res {
+                unblind_err = Some(e);
+                break;
             }
         }
 
-        // Update state
-        if let Some(mint_proofs) = state.proofs.get_mut(*mint_url) {
-            mint_proofs.retain(|p| !input_secrets.contains(&p.secret));
-            mint_proofs.extend(change_proofs);
+        if let Some(e) = unblind_err {
+            if first_error.is_none() {
+                first_error = Some(e);
+            }
+            continue;
         }
-        
-        state.normalize_proofs_for_persistence();
-        state.save_encrypted(wallet_path, passphrase)?;
 
-        let token_entry = TokenEntry { mint: mint_url.to_string(), proofs: desired_proofs };
+        // Persist every succeeded leg's input removal and change proofs even if a sibling leg failed.
+        if let Some(mint_proofs) = state.proofs.get_mut(&prep.mint_url) {
+            mint_proofs.retain(|p| !prep.input_secrets.contains(&p.secret));
+            mint_proofs.extend(change_proofs);
+            any_leg_mutated = true;
+        }
+
+        let token_entry = TokenEntry {
+            mint: prep.mint_url,
+            proofs: desired_proofs,
+        };
         public_entries.push(token_entry.to_public());
         entries.push(token_entry);
+    }
+
+    if let Some(err) = first_error {
+        if any_leg_mutated {
+            state.normalize_proofs_for_persistence();
+            if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+                return Err(anyhow!(
+                    "{err}. Also failed to save succeeded swap legs: {save_err:#}"
+                ));
+            }
+        }
+        return Err(err);
     }
 
     let validation_hash =
         ecash_core::dhke::compute_note_validation_hash(&public_entries, validated_lock.as_ref());
     let serial = crate::serial_from_hash(&validation_hash);
-
-    let block_height = crate::get_block_height().await;
 
     let issuer_attestation = match issuer_privkey {
         Some(ref privkey) => Some(
@@ -627,18 +731,16 @@ async fn redeem_direct_note_with_tx(
     let mut failed_mints: Vec<MintRedeemFailure> = Vec::new();
     let mut remaining_sats: u64 = 0;
 
-    // 2. Independently reconstruct and swap each unclaimed mint so one offline mint never blocks healthy mints
+    // 2. Reconstruct note proofs and fetch active keysets concurrently across all unclaimed mints
+    // so one offline mint never blocks healthy mints.
     let unclaimed_entries: Vec<_> = public_data
         .entries
         .iter()
         .filter(|e| !e.proofs.is_empty() && !claimed_mints.contains(&e.mint))
         .collect();
-    let total_unclaimed = unclaimed_entries.len();
 
-    for (idx, public_entry) in unclaimed_entries.into_iter().enumerate() {
-        let mint_url = &public_entry.mint;
-        let has_more_mints = idx + 1 < total_unclaimed;
-
+    let recon_futures = unclaimed_entries.into_iter().map(|public_entry| {
+        let mint_url = public_entry.mint.clone();
         let mint_amt: u64 = public_entry.proofs.iter().map(|p| p.amount).sum();
         let single_entries = vec![public_entry.clone()];
         let single_hash = ecash_core::dhke::compute_note_validation_hash(
@@ -652,13 +754,49 @@ async fn redeem_direct_note_with_tx(
             p2pk_lock: public_data.p2pk_lock.clone(),
             issuer_attestation: None,
         };
+        let seed_hex = master_seed_hex.to_string();
+        async move {
+            let reconstructed = crate::melt::reconstruct_token(&single_mint_public, &seed_hex).await;
+            let proofs = match reconstructed {
+                Ok(mut token) => match token.token.pop() {
+                    Some(entry) if !entry.proofs.is_empty() => entry.proofs,
+                    _ => return (mint_url, mint_amt, Ok(None)),
+                },
+                Err(e) => return (mint_url, mint_amt, Err(e)),
+            };
+            let client = MintClient::new(&mint_url);
+            let all_keysets = client.fetch_keysets().await.unwrap_or_default();
+            let keyset = match client.resolve_active_keyset(&all_keysets).await {
+                Ok(ks) => ks,
+                Err(e) => return (mint_url, mint_amt, Err(e)),
+            };
+            (mint_url, mint_amt, Ok(Some((proofs, keyset, all_keysets))))
+        }
+    });
 
-        let proofs = match crate::melt::reconstruct_token(&single_mint_public, master_seed_hex).await
-        {
-            Ok(mut reconstructed) => match reconstructed.token.pop() {
-                Some(entry) if !entry.proofs.is_empty() => entry.proofs,
-                _ => continue,
-            },
+    struct PreparedRedeemSwap {
+        mint_url: String,
+        mint_amt: u64,
+        proofs: Vec<ecash_core::types::Proof>,
+        keyset: crate::client::KeysetInfo,
+        all_keysets: Vec<crate::client::KeysetSummary>,
+        input_json: Vec<serde_json::Value>,
+        output_json: Vec<serde_json::Value>,
+        sessions: Vec<(u64, ecash_core::dhke::BlindingSession, u64)>,
+        pre_swap_idx: u64,
+        desired_amounts: Vec<u64>,
+    }
+
+    let recon_results = futures::future::join_all(recon_futures).await;
+    state.advance_derivation_index_past_proofs();
+    let mut deriv = TokenDerivation::from_hex(&state.seed_hex)?;
+    deriv.index = state.derivation_index;
+    let now_secs = crate::p2pk::current_unix_secs();
+
+    let mut prepared_redeems = Vec::new();
+    for (mint_url, mint_amt, res) in recon_results {
+        match res {
+            Ok(None) => continue,
             Err(e) => {
                 let err_msg = e.to_string();
                 let is_secret_mismatch = err_msg.contains("Incorrect scratch-off secret")
@@ -673,30 +811,207 @@ async fn redeem_direct_note_with_tx(
                 );
                 remaining_sats = remaining_sats.saturating_add(mint_amt);
                 failed_mints.push(MintRedeemFailure {
-                    mint_url: mint_url.clone(),
+                    mint_url,
                     amount_sats: mint_amt,
                     reason: err_msg,
                     retryable: true,
                 });
-                continue;
+            }
+            Ok(Some((mut proofs, keyset, all_keysets))) => {
+                // Expand truncated v2 keyset IDs before fee calculation and submission.
+                for p in &mut proofs {
+                    if p.id.starts_with("01") && p.id.len() < 66 {
+                        if let Some(m) = all_keysets.iter().find(|ks| ks.id.starts_with(&p.id)) {
+                            p.id = m.id.clone();
+                        } else if keyset.id.starts_with(&p.id) {
+                            p.id = keyset.id.clone();
+                        }
+                    } else if p.id.len() < 16 {
+                        if let Some(m) = all_keysets.iter().find(|ks| ks.id.starts_with(&p.id)) {
+                            p.id = m.id.clone();
+                        }
+                    }
+                }
+
+                if let Err(e) = crate::p2pk::sign_p2pk_proofs(
+                    &mut proofs,
+                    state.get_nostr_privkey(),
+                    now_secs,
+                ) {
+                    return Err(e);
+                }
+
+                let fee = crate::client::calculate_input_fee(&proofs, &all_keysets);
+                let total_input: u64 = proofs.iter().map(|p| p.amount).sum();
+                let max_output = total_input.saturating_sub(fee);
+                if max_output == 0 {
+                    failed_mints.push(MintRedeemFailure {
+                        mint_url,
+                        amount_sats: mint_amt,
+                        reason: format!(
+                            "Input proofs ({total_input} sats) cannot cover mint fee ({fee} sats)"
+                        ),
+                        retryable: false,
+                    });
+                    continue;
+                }
+
+                let desired_amounts = ecash_core::types::split_into_powers_of_2(max_output);
+                let mut input_json = Vec::with_capacity(proofs.len());
+                for p in &proofs {
+                    let mut val = serde_json::to_value(p)?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.remove("derivation_index");
+                        obj.remove("B_");
+                        obj.remove("C_");
+                        obj.remove("dleq");
+                    }
+                    input_json.push(val);
+                }
+
+                let pre_swap_idx = deriv.index;
+                let mut output_json = Vec::with_capacity(desired_amounts.len());
+                let mut sessions = Vec::with_capacity(desired_amounts.len());
+                for &amt in &desired_amounts {
+                    let index = deriv.index;
+                    let sess = deriv.next_session();
+                    output_json.push(serde_json::json!({
+                        "amount": amt,
+                        "id": keyset.id,
+                        "B_": sess.b_prime_hex()
+                    }));
+                    sessions.push((amt, sess, index));
+                }
+
+                prepared_redeems.push(PreparedRedeemSwap {
+                    mint_url,
+                    mint_amt,
+                    proofs,
+                    keyset,
+                    all_keysets,
+                    input_json,
+                    output_json,
+                    sessions,
+                    pre_swap_idx,
+                    desired_amounts,
+                });
+            }
+        }
+    }
+
+    // Persist pending redeem tx + all disjoint reserved derivation indices in ONE pre-swap save.
+    if !prepared_redeems.is_empty() {
+        state.derivation_index = deriv.index;
+        state.normalize_proofs_for_persistence();
+        state.save_encrypted(wallet_path, passphrase)?;
+    }
+
+    // 3. Execute all mint swaps concurrently.
+    let swap_futures = prepared_redeems.iter().map(|prep| {
+        let mint_url = prep.mint_url.clone();
+        let input_json = prep.input_json.clone();
+        let output_json = prep.output_json.clone();
+        async move {
+            let client = MintClient::new(&mint_url);
+            client.swap_tokens(input_json, output_json).await
+        }
+    });
+    let swap_results = futures::future::join_all(swap_futures).await;
+
+    for (prep, swap_res) in prepared_redeems.into_iter().zip(swap_results.into_iter()) {
+        let mint_url = prep.mint_url;
+        let mint_amt = prep.mint_amt;
+
+        let new_proofs_res: Result<Vec<ecash_core::types::Proof>> = match swap_res {
+            Ok(sigs) => {
+                if sigs.len() != prep.sessions.len() {
+                    Err(anyhow!(
+                        "Mint returned {} signatures, expected {}",
+                        sigs.len(),
+                        prep.sessions.len()
+                    ))
+                } else {
+                    let client = MintClient::new(&mint_url);
+                    let mut unblinded = Vec::with_capacity(sigs.len());
+                    let mut err = None;
+                    for (i, sig_val) in sigs.iter().enumerate() {
+                        let res = async {
+                            let amt = sig_val["amount"]
+                                .as_u64()
+                                .ok_or_else(|| anyhow!("Mint signature missing amount"))?;
+                            let sig_id = sig_val["id"]
+                                .as_str()
+                                .ok_or_else(|| anyhow!("Mint signature missing id"))?
+                                .to_string();
+                            let c_prime_str = sig_val["C_"]
+                                .as_str()
+                                .ok_or_else(|| anyhow!("Mint signature missing C_"))?;
+                            let c_prime = point_from_hex(c_prime_str)?;
+                            let mint_pk_hex = match prep.keyset.keys.get(&amt) {
+                                Some(k) => k.clone(),
+                                None => {
+                                    let fallback_ks = client.fetch_keyset_by_id(&sig_id).await?;
+                                    fallback_ks
+                                        .keys
+                                        .get(&amt)
+                                        .cloned()
+                                        .ok_or_else(|| anyhow!("Unknown amount {} in keyset", amt))?
+                                }
+                            };
+                            let mint_pk = point_from_hex(&mint_pk_hex)?;
+                            let (_, ref sess, idx) = prep.sessions[i];
+                            let dleq = crate::melt::parse_dleq(sig_val);
+                            let mut proof = sess.unblind(&c_prime, &mint_pk, amt, &sig_id, dleq);
+                            proof.derivation_index = idx;
+                            Ok::<_, anyhow::Error>(proof)
+                        }
+                        .await;
+                        match res {
+                            Ok(proof) => unblinded.push(proof),
+                            Err(e) => {
+                                err = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                    match err {
+                        Some(e) => Err(e),
+                        None => Ok(unblinded),
+                    }
+                }
+            }
+            Err(e) => {
+                let err_lower = e.to_string().to_lowercase();
+                if err_lower.contains("already signed")
+                    || err_lower.contains("already been signed")
+                    || err_lower.contains("already exists")
+                    || err_lower.contains("outputs already")
+                {
+                    // Rare output-index collision: fall back to the retrying swap helper.
+                    state.derivation_index += 25;
+                    crate::swap::swap_proofs_uncommitted_with_precomputed(
+                        state,
+                        wallet_path,
+                        passphrase,
+                        &mint_url,
+                        prep.proofs,
+                        prep.desired_amounts,
+                        vec![],
+                        None,
+                        crate::swap::SwapPrecomputed {
+                            keyset: Some(prep.keyset),
+                            all_keysets: Some(prep.all_keysets),
+                            pre_reserved_derivation: None,
+                        },
+                    )
+                    .await
+                } else {
+                    Err(e)
+                }
             }
         };
 
-        let pre_swap_idx = state.derivation_index;
-        let desired_amounts = ecash_core::types::split_into_powers_of_2(mint_amt);
-
-        match crate::swap::swap_proofs_uncommitted(
-            state,
-            wallet_path,
-            passphrase,
-            mint_url,
-            proofs,
-            desired_amounts,
-            vec![],
-            None,
-        )
-        .await
-        {
+        match new_proofs_res {
             Ok(new_proofs) => {
                 let rec_amt: u64 = new_proofs.iter().map(|x| x.amount).sum();
                 total_amount = total_amount.saturating_add(rec_amt);
@@ -707,24 +1022,18 @@ async fn redeem_direct_note_with_tx(
                     .entry(mint_url.clone())
                     .or_default()
                     .extend(new_proofs);
-                state.ensure_mint(mint_url);
+                state.ensure_mint(&mint_url);
                 if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) {
                     if let TransactionType::Redeem(r) = &mut tx.tx_type {
                         r.claimed_mints = claimed_mints.clone();
                         r.claimed_amount_sats = total_amount;
                     }
                 }
-                // Persist intermediate progress before contacting additional mints;
-                // the final mint commits atomically with the terminal status save below.
-                if has_more_mints {
-                    state.normalize_proofs_for_persistence();
-                    state.save_encrypted(wallet_path, passphrase)?;
-                }
             }
             Err(e) => {
                 let err_msg = e.to_string();
                 if err_msg.to_lowercase().contains("already spent") {
-                    let start_idx = pre_swap_idx.saturating_sub(30);
+                    let start_idx = prep.pre_swap_idx.saturating_sub(30);
                     let end_idx = state.derivation_index + 10;
                     if let Ok(restored) = crate::restore::restore_from_mints_range(
                         state,
@@ -747,14 +1056,12 @@ async fn redeem_direct_note_with_tx(
                                     r.claimed_amount_sats = total_amount;
                                 }
                             }
-                            state.normalize_proofs_for_persistence();
-                            state.save_encrypted(wallet_path, passphrase)?;
                             continue;
                         }
                     }
                     tracing::warn!("The tokens on {} are already spent. Skipping.", mint_url);
                     failed_mints.push(MintRedeemFailure {
-                        mint_url: mint_url.clone(),
+                        mint_url,
                         amount_sats: mint_amt,
                         reason: "Tokens already spent".to_string(),
                         retryable: false,
@@ -770,7 +1077,7 @@ async fn redeem_direct_note_with_tx(
                 );
                 remaining_sats = remaining_sats.saturating_add(mint_amt);
                 failed_mints.push(MintRedeemFailure {
-                    mint_url: mint_url.clone(),
+                    mint_url,
                     amount_sats: mint_amt,
                     reason: err_msg,
                     retryable: true,

@@ -3,8 +3,8 @@
 use crate::{
     proof_selection::split_for_pocket_change,
     receive_input::{
-        decode_receive_token, prepare_receive_input, validate_receive_constraints,
-        PreparedReceiveInput,
+        decode_receive_token, prepare_receive_input, validate_receive_constraints_with_decoded,
+        DecodedReceiveToken, PreparedReceiveInput,
     },
     swap::{swap_proofs_uncommitted_with_precomputed, SwapPrecomputed},
     WalletState,
@@ -26,21 +26,24 @@ pub struct ReceiveEcashRequest {
 pub struct ValidatedReceiveRequest {
     request: ReceiveEcashRequest,
     has_invoice: bool,
+    predecoded: Option<DecodedReceiveToken>,
 }
 
 impl ReceiveEcashRequest {
     /// Run pre-wallet invoice constraint checks before acquiring exclusive wallet access.
     pub fn validate(self) -> Result<ValidatedReceiveRequest> {
-        let has_invoice = validate_receive_constraints(
+        let predecoded = validate_receive_constraints_with_decoded(
             &self.token_string,
             self.expected_mint.as_deref(),
             self.expected_amount,
             self.expected_invoice_id.as_deref(),
         )?
-        .is_some();
+        .map(|(_, decoded)| decoded);
+        let has_invoice = predecoded.is_some();
         Ok(ValidatedReceiveRequest {
             request: self,
             has_invoice,
+            predecoded,
         })
     }
 }
@@ -76,6 +79,7 @@ pub async fn receive_ecash_validated(
                 expected_invoice_id,
             },
         has_invoice,
+        predecoded,
     } = validated;
     let invoice = if has_invoice {
         expected_mint.as_deref().zip(expected_amount)
@@ -121,7 +125,10 @@ pub async fn receive_ecash_validated(
         }
     }
 
-    let decoded = decode_receive_token(&token_string)?;
+    let decoded = match predecoded {
+        Some(d) => d,
+        None => decode_receive_token(&token_string)?,
+    };
     let incoming_secrets: std::collections::BTreeSet<&str> = decoded
         .input_proofs
         .iter()
@@ -129,11 +136,18 @@ pub async fn receive_ecash_validated(
         .collect();
 
     // Also detect idempotent re-claims when the same proofs arrive in a different encoding (e.g. cashuA vs cashuB).
+    // Pre-filter by normalized mint URL and gross amount so unrelated historical tokens are never decoded.
     if !incoming_secrets.is_empty() {
+        let normalized_incoming_mint = crate::state::normalize_mint_url(&decoded.mint_url);
         for tx in &w_state.transactions {
             if tx.status == TransactionStatus::Success {
                 if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
-                    if data.token_string != token_string {
+                    if data.token_string != token_string
+                        && tx.amount.saturating_add(tx.fee) == decoded.total_amount
+                        && (tx.mint_url == decoded.mint_url
+                            || crate::state::normalize_mint_url(&tx.mint_url)
+                                == normalized_incoming_mint)
+                    {
                         if let Ok(prev) = decode_receive_token(&data.token_string) {
                             let prev_secrets: std::collections::BTreeSet<&str> = prev
                                 .input_proofs

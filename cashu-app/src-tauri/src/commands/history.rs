@@ -78,6 +78,13 @@ fn deduplicate_unquoted_pending_onchain(transactions: &mut Vec<Transaction>) -> 
 
 #[tauri::command]
 pub async fn get_transactions(state: State<'_, AppState>) -> CommandResult<Vec<Transaction>> {
+    let _ = state.get_passphrase()?;
+    if state.wallet.try_lock().is_err() {
+        if let Some(snap) = state.read_wallet_snapshot() {
+            return Ok(snap.transactions.clone());
+        }
+    }
+
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
 
@@ -287,25 +294,30 @@ pub async fn check_token_spend_status(
             }
         }
         ecash_core::types::TransactionType::Issue(data) => {
-            // Issue transactions can span multiple mints.
+            // Issue transactions can span multiple mints; query all mints concurrently.
             if let Some(note) = &data.note {
+                let mut join_set = tokio::task::JoinSet::new();
                 for entry in &note.public_data.entries {
-                    let mint_url = &entry.mint;
                     let ys: Vec<String> = entry.proofs.iter().filter_map(|p| p.y.clone()).collect();
-
-                    if !ys.is_empty() {
-                        let client = ecash_wallet::client::MintClient::new(mint_url);
-                        let state_results = client.check_state(&ys).await?;
-
-                        total_tokens += ys.len();
-                        for y in ys {
-                            if let Some(s) = state_results.get(&y) {
-                                if s == "SPENT" {
-                                    spent_tokens += 1;
-                                }
-                            }
-                        }
+                    if ys.is_empty() {
+                        continue;
                     }
+                    let mint_url = entry.mint.clone();
+                    join_set.spawn(async move {
+                        let client = ecash_wallet::client::MintClient::new(&mint_url);
+                        let state_results = client.check_state(&ys).await?;
+                        let spent = ys
+                            .iter()
+                            .filter(|y| state_results.get(*y).is_some_and(|s| s == "SPENT"))
+                            .count();
+                        Ok::<_, anyhow::Error>((ys.len(), spent))
+                    });
+                }
+                while let Some(joined) = join_set.join_next().await {
+                    let (count, spent) = joined
+                        .map_err(|e| CommandError(format!("Spend status task failed: {}", e)))??;
+                    total_tokens += count;
+                    spent_tokens += spent;
                 }
             } else {
                 return Err(CommandError("Note is not fully minted yet".to_string()));

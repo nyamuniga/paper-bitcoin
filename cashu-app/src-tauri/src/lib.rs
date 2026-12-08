@@ -35,6 +35,7 @@ pub fn run() {
                 passphrase: std::sync::Mutex::new(None),
                 wallet_path,
                 wallet: tokio::sync::Mutex::new(None),
+                read_snapshot: std::sync::RwLock::new(None),
                 pending_nwc_requests: std::sync::Mutex::new(Vec::new()),
                 nwc_enabled: std::sync::atomic::AtomicBool::new(initial_nwc_enabled),
             });

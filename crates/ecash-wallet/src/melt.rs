@@ -199,7 +199,7 @@ async fn redeem_note_mpp(
         return Err(anyhow!("Insufficient total funds: have {}, need {}", total_proofs, total_required));
     }
 
-    // ── Step 3: For each mint, get a quote for its proportional share ──────
+    // ── Step 3: For each mint, fetch quote and active keyset concurrently ──
     struct MeltRequest {
         mint: String,
         proofs: Vec<Proof>,
@@ -209,10 +209,8 @@ async fn redeem_note_mpp(
         keyset: KeysetInfo,
     }
 
-    let mut melt_requests = Vec::new();
-
+    let mut share_targets = Vec::new();
     for (mint, proofs, mint_total) in &mint_data {
-        // Calculate this mint's share of the total required (proportional)
         let share = if total_proofs > 0 {
             (((*mint_total as f64 / total_proofs as f64) * total_required as f64).ceil() as u64)
                 .min(*mint_total)
@@ -224,17 +222,31 @@ async fn redeem_note_mpp(
             state.proofs.entry(mint.clone()).or_default().extend(proofs.clone());
             continue;
         }
+        share_targets.push((mint.clone(), proofs.clone(), *mint_total, share));
+    }
 
-        // Get a melt quote for this mint's share (with the `amount` parameter)
-        let client = MintClient::new(mint);
-        let (quote_id, fee_reserve, _) = client.request_melt_quote_with_amount(external_invoice, share).await?;
+    let quote_futures = share_targets.into_iter().map(|(mint, proofs, mint_total, share)| {
+        let inv = external_invoice.to_string();
+        async move {
+            let client = MintClient::new(&mint);
+            let ((quote_id, fee_reserve, _), keyset) = tokio::try_join!(
+                client.request_melt_quote_with_amount(&inv, share),
+                client.fetch_keyset(),
+            )?;
+            Ok::<_, anyhow::Error>((mint, proofs, mint_total, share, quote_id, fee_reserve, keyset))
+        }
+    });
+
+    let mut melt_requests = Vec::new();
+    for res in futures::future::join_all(quote_futures).await {
+        let (mint, proofs, mint_total, share, quote_id, fee_reserve, keyset) = res?;
         tracing::debug!("Mint {}: share={} sats, fee_reserve={} sats", mint, share, fee_reserve);
 
         // The total this mint must provide is share + fee_reserve
         let total_needed = share + fee_reserve;
-        if *mint_total < total_needed {
+        if mint_total < total_needed {
             // Not enough funds even for its share; refund and skip
-            state.proofs.entry(mint.clone()).or_default().extend(proofs.clone());
+            state.proofs.entry(mint).or_default().extend(proofs);
             continue;
         }
 
@@ -248,23 +260,15 @@ async fn redeem_note_mpp(
             let sess = deriv.next_session();
             change_outputs.push(serde_json::json!({
                 "amount": d,
-                "id": "placeholder",
+                "id": keyset.id,
                 "B_": sess.b_prime_hex()
             }));
             change_sessions.push((d, sess, index));
         }
 
-        // Fetch keyset and fill the correct keyset ID
-        let keyset = client.fetch_keyset().await?;
-        for out in &mut change_outputs {
-            if let Some(obj) = out.as_object_mut() {
-                obj.insert("id".to_string(), serde_json::json!(keyset.id));
-            }
-        }
-
         melt_requests.push(MeltRequest {
-            mint: mint.clone(),
-            proofs: proofs.clone(),
+            mint,
+            proofs,
             quote_id,
             change_outputs,
             change_sessions,
@@ -354,7 +358,8 @@ async fn redeem_note_mpp(
 
             let mut proof = sess.unblind(&c_prime, &mint_pk, amount, &sig_id, dleq.clone());
             proof.derivation_index = index;
-            if !verify_proof_offline(&proof, &keyset.keys) {
+            // DLEQ was already checked during session matching when `dleq` was present.
+            if dleq.is_none() && !verify_proof_offline(&proof, &keyset.keys) {
                 tracing::warn!("DLEQ verification FAILED for amount {} (keyset {}). Storing anyway.", amount, sig_id);
             }
             all_change_proofs.push((req.mint.clone(), proof));
@@ -1084,19 +1089,23 @@ pub async fn redeem_note(
     // Only consider NUT-15 MPP if there are MULTIPLE mints and all mints support it
     let mut all_support_nut15 = token.token.len() > 1;
     if all_support_nut15 {
-        for entry in &token.token {
-            let client = MintClient::new(&entry.mint);
-            match client.supports_nut15().await {
+        let nut15_checks = token.token.iter().map(|entry| {
+            let mint = entry.mint.clone();
+            async move {
+                let client = MintClient::new(&mint);
+                (mint, client.supports_nut15().await)
+            }
+        });
+        for (mint, res) in futures::future::join_all(nut15_checks).await {
+            match res {
                 Ok(true) => continue,
                 Ok(false) => {
-                    tracing::warn!("Mint {} does NOT support NUT-15. Falling back to consolidation.", entry.mint);
+                    tracing::warn!("Mint {} does NOT support NUT-15. Falling back to consolidation.", mint);
                     all_support_nut15 = false;
-                    break;
                 }
                 Err(e) => {
-                    tracing::warn!("Failed to check NUT-15 support for {}: {}. Falling back to consolidation.", entry.mint, e);
+                    tracing::warn!("Failed to check NUT-15 support for {}: {}. Falling back to consolidation.", mint, e);
                     all_support_nut15 = false;
-                    break;
                 }
             }
         }
@@ -1258,21 +1267,23 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             return Err(anyhow!("No proofs found for mint {}", hub_mint));
         }
 
-        let mut sorted_proofs = all_mint_proofs.clone();
+        let mut sorted_proofs: Vec<&Proof> = all_mint_proofs.iter().collect();
         sorted_proofs.sort_by_key(|p| p.amount);
 
         let mut selected_for_melt = Vec::new();
-        let mut selected_total = 0;
-        for p in &sorted_proofs {
-            selected_for_melt.push(p.clone());
+        let mut selected_total = 0u64;
+        let mut fee_ppk_sum = 0u64;
+        for p in sorted_proofs {
+            fee_ppk_sum += crate::client::proof_input_fee_ppk(&p.id, &all_hub_keysets);
             selected_total += p.amount;
-            let swap_fee = crate::client::calculate_input_fee(&selected_for_melt, &all_hub_keysets);
+            selected_for_melt.push(p.clone());
+            let swap_fee = if fee_ppk_sum > 0 { (fee_ppk_sum + 999) / 1000 } else { 0 };
             if selected_total >= total_melt_needed + swap_fee {
                 break;
             }
         }
 
-        let swap_fee = crate::client::calculate_input_fee(&selected_for_melt, &all_hub_keysets);
+        let swap_fee = if fee_ppk_sum > 0 { (fee_ppk_sum + 999) / 1000 } else { 0 };
         let max_exact_fee = if all_hub_keysets.iter().all(|ks| ks.input_fee_ppk == 0) {
             0
         } else {

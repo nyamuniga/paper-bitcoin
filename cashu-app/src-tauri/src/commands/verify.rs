@@ -9,6 +9,33 @@ use tauri::State;
 /// `keyset_id -> (amount -> pubkey_hex)`
 type KeysetMap = HashMap<String, HashMap<u64, String>>;
 
+#[cfg(not(test))]
+static VERIFY_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+fn verify_http_client() -> reqwest::Client {
+    #[cfg(test)]
+    {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .unwrap_or_default()
+    }
+    #[cfg(not(test))]
+    {
+        VERIFY_HTTP_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(3))
+                    .timeout(std::time::Duration::from_secs(4))
+                    .pool_idle_timeout(std::time::Duration::from_secs(60))
+                    .build()
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+}
+
 /// Fetch **every** keyset the mint serves.
 ///
 /// `keysets[0]` is NOT guaranteed to be the keyset a given proof was signed
@@ -18,10 +45,7 @@ type KeysetMap = HashMap<String, HashMap<u64, String>>;
 /// Returns `None` only if the mint is unreachable or returned non-JSON.
 /// Individual malformed keysets are skipped.
 async fn fetch_mint_keysets(url: &str) -> Option<KeysetMap> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(4))
-        .build()
-        .ok()?;
+    let client = verify_http_client();
     let res = client
         .get(format!("{}/v1/keys", url.trim_end_matches('/')))
         .send()
@@ -43,6 +67,41 @@ async fn fetch_mint_keysets(url: &str) -> Option<KeysetMap> {
         out.insert(id.to_string(), keys);
     }
     Some(out)
+}
+
+async fn fetch_missing_keysets_parallel(
+    entries: &[ecash_core::types::PublicTokenEntry],
+    trusted_keys: &mut HashMap<String, KeysetMap>,
+) -> bool {
+    let missing_mints: Vec<String> = entries
+        .iter()
+        .filter(|entry| missing_keysets_for_entry(entry, trusted_keys))
+        .map(|entry| entry.mint.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if missing_mints.is_empty() {
+        return false;
+    }
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for mint in missing_mints {
+        join_set.spawn(async move {
+            let fetched = fetch_mint_keysets(&mint).await;
+            (mint, fetched)
+        });
+    }
+    let mut fetched_any = false;
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok((mint, Some(fresh))) = joined {
+            let merged = trusted_keys.entry(mint).or_default();
+            for (id, keys) in fresh {
+                merged.insert(id, keys);
+            }
+            fetched_any = true;
+        }
+    }
+    fetched_any
 }
 
 struct DecodedVerifyPayload {
@@ -144,12 +203,20 @@ fn run_local_verification(
 
 async fn read_wallet_verify_context(
     state: &State<'_, AppState>,
+    entries: &[ecash_core::types::PublicTokenEntry],
 ) -> (HashMap<String, KeysetMap>, Vec<String>, Option<String>) {
     match state.lock_and_get_wallet().await {
         Ok((wallet_guard, _, _)) => {
             if let Some(ref w_state) = *wallet_guard {
+                // Only clone keysets for the mints actually present on this note.
+                let mut scoped_keys = HashMap::with_capacity(entries.len());
+                for entry in entries {
+                    if let Some(ks) = w_state.trusted_keys.get(&entry.mint) {
+                        scoped_keys.insert(entry.mint.clone(), ks.clone());
+                    }
+                }
                 (
-                    w_state.trusted_keys.clone(),
+                    scoped_keys,
                     w_state.mints.clone(),
                     w_state.get_nostr_privkey().map(str::to_string),
                 )
@@ -292,7 +359,8 @@ pub async fn verify_note_offline(
     state: State<'_, AppState>,
 ) -> CommandResult<serde_json::Value> {
     let decoded = decode_verify_payload(&bin_b64)?;
-    let (trusted_keys, known_mints, nostr_privkey) = read_wallet_verify_context(&state).await;
+    let (trusted_keys, known_mints, nostr_privkey) =
+        read_wallet_verify_context(&state, &decoded.pub_data.entries).await;
     let (res, missing_keyset_mints) =
         run_local_verification(&decoded.pub_data, &trusted_keys, &known_mints);
 
@@ -313,21 +381,11 @@ pub async fn check_note_spend_state(
     state: State<'_, AppState>,
 ) -> CommandResult<serde_json::Value> {
     let decoded = decode_verify_payload(&bin_b64)?;
-    let (mut trusted_keys, known_mints, _) = read_wallet_verify_context(&state).await;
+    let (mut trusted_keys, known_mints, _) =
+        read_wallet_verify_context(&state, &decoded.pub_data.entries).await;
 
-    let mut fetched_any = false;
-    for entry in &decoded.pub_data.entries {
-        if !missing_keysets_for_entry(entry, &trusted_keys) {
-            continue;
-        }
-        if let Some(fresh) = fetch_mint_keysets(&entry.mint).await {
-            let merged = trusted_keys.entry(entry.mint.clone()).or_default();
-            for (id, keys) in fresh {
-                merged.insert(id, keys);
-            }
-            fetched_any = true;
-        }
-    }
+    let fetched_any =
+        fetch_missing_keysets_parallel(&decoded.pub_data.entries, &mut trusted_keys).await;
 
     let mut persistence_warning: Option<String> = None;
     if fetched_any {
@@ -379,21 +437,11 @@ pub async fn verify_note(
     state: State<'_, AppState>,
 ) -> CommandResult<serde_json::Value> {
     let decoded = decode_verify_payload(&bin_b64)?;
-    let (mut trusted_keys, known_mints, nostr_privkey) = read_wallet_verify_context(&state).await;
+    let (mut trusted_keys, known_mints, nostr_privkey) =
+        read_wallet_verify_context(&state, &decoded.pub_data.entries).await;
 
-    let mut fetched_any = false;
-    for entry in &decoded.pub_data.entries {
-        if !missing_keysets_for_entry(entry, &trusted_keys) {
-            continue;
-        }
-        if let Some(fresh) = fetch_mint_keysets(&entry.mint).await {
-            let merged = trusted_keys.entry(entry.mint.clone()).or_default();
-            for (id, keys) in fresh {
-                merged.insert(id, keys);
-            }
-            fetched_any = true;
-        }
-    }
+    let fetched_any =
+        fetch_missing_keysets_parallel(&decoded.pub_data.entries, &mut trusted_keys).await;
 
     if fetched_any {
         if let Ok((mut wg, path, pass)) = state.lock_and_get_wallet().await {

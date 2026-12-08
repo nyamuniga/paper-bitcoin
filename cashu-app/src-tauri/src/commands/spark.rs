@@ -116,53 +116,59 @@ pub fn load_breez_api_key(app: &AppHandle, state: &SparkState) -> Option<String>
         }
     }
 
-    if let Ok(store) = app.store("settings.bin") {
-        let ctx = spark_store_context_key(app);
-        if let Some(enc) = store.get("breez_api_key_enc") {
-            let nonce = enc.get("nonce").and_then(|v| v.as_str());
-            let ciphertext = enc.get("ciphertext").and_then(|v| v.as_str());
-            if let (Some(n), Some(c)) = (nonce, ciphertext) {
-                if let Ok(k) = ecash_wallet::state::decrypt_local_secret(n, c, &ctx) {
-                    if !k.trim().is_empty() {
-                        return Some(k);
+    let resolved = (|| -> Option<String> {
+        if let Ok(store) = app.store("settings.bin") {
+            let ctx = spark_store_context_key(app);
+            if let Some(enc) = store.get("breez_api_key_enc") {
+                let nonce = enc.get("nonce").and_then(|v| v.as_str());
+                let ciphertext = enc.get("ciphertext").and_then(|v| v.as_str());
+                if let (Some(n), Some(c)) = (nonce, ciphertext) {
+                    if let Ok(k) = ecash_wallet::state::decrypt_local_secret(n, c, &ctx) {
+                        if !k.trim().is_empty() {
+                            return Some(k);
+                        }
                     }
                 }
             }
         }
-    }
 
-    for env_name in [
-        "BREEZE_API_KEY",
-        "VITE_BREEZE_API_KEY",
-        "BREEZ_API_KEY",
-        "VITE_BREEZ_API_KEY",
-        "BREEZE_KEY",
-        "VITE_BREEZE_KEY",
-    ] {
-        if let Ok(val) = std::env::var(env_name) {
-            if !val.trim().is_empty() {
-                return Some(val);
+        for env_name in [
+            "BREEZE_API_KEY",
+            "VITE_BREEZE_API_KEY",
+            "BREEZ_API_KEY",
+            "VITE_BREEZ_API_KEY",
+            "BREEZE_KEY",
+            "VITE_BREEZE_KEY",
+        ] {
+            if let Ok(val) = std::env::var(env_name) {
+                if !val.trim().is_empty() {
+                    return Some(val);
+                }
             }
         }
-    }
 
-    if let Some(val) = option_env!("BREEZE_API_KEY")
-        .or(option_env!("VITE_BREEZE_API_KEY"))
-        .or(option_env!("BREEZ_API_KEY"))
-        .or(option_env!("VITE_BREEZ_API_KEY"))
-        .or(option_env!("BREEZE_KEY"))
-        .or(option_env!("VITE_BREEZE_KEY"))
-    {
-        if !val.trim().is_empty() {
-            return Some(val.to_string());
+        if let Some(val) = option_env!("BREEZE_API_KEY")
+            .or(option_env!("VITE_BREEZE_API_KEY"))
+            .or(option_env!("BREEZ_API_KEY"))
+            .or(option_env!("VITE_BREEZ_API_KEY"))
+            .or(option_env!("BREEZE_KEY"))
+            .or(option_env!("VITE_BREEZE_KEY"))
+        {
+            if !val.trim().is_empty() {
+                return Some(val.to_string());
+            }
+        }
+
+        read_dotenv_keys(app)
+    })();
+
+    if let Some(ref key) = resolved {
+        if let Ok(mut guard) = state.api_key.lock() {
+            *guard = Some(key.clone());
         }
     }
 
-    if let Some(dotenv_key) = read_dotenv_keys(app) {
-        return Some(dotenv_key);
-    }
-
-    None
+    resolved
 }
 
 fn derive_spark_mnemonic(w_state: &ecash_wallet::WalletState) -> Result<String, CommandError> {

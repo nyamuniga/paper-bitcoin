@@ -59,17 +59,21 @@ pub async fn quote(
                 SendEcashError::new(SendEcashErrorCode::InvalidRequest, error.to_string(), None)
             },
         )?;
-    let mut sorted = proofs.to_vec();
+    let mut sorted: Vec<&Proof> = proofs.iter().collect();
     sorted.sort_by_key(|p| p.amount);
-    let mut selected = Vec::new();
     let mut available = 0u64;
-    let mut sender_fee = 0;
+    let mut fee_ppk_sum = 0u64;
+    let mut sender_fee = 0u64;
     for proof in sorted {
         available = available.checked_add(proof.amount).ok_or_else(|| {
             SendEcashError::new(SendEcashErrorCode::InternalError, "Balance overflow", None)
         })?;
-        selected.push(proof);
-        sender_fee = crate::client::calculate_input_fee(&selected, &keysets);
+        fee_ppk_sum += crate::client::proof_input_fee_ppk(&proof.id, &keysets);
+        sender_fee = if fee_ppk_sum > 0 {
+            (fee_ppk_sum + 999) / 1000
+        } else {
+            0
+        };
         if available >= token_amount.saturating_add(sender_fee) {
             break;
         }

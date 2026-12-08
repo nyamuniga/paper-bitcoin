@@ -202,22 +202,32 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
         })?;
 
         // Select proofs summing to >= amount + swap_fee (prefer smallest to clean up dust)
-        let mut sorted_proofs = proofs.clone();
+        let mut sorted_proofs: Vec<&ecash_core::types::Proof> = proofs.iter().collect();
         sorted_proofs.sort_by_key(|p| p.amount);
 
         let mut selected_for_swap = Vec::new();
-        let mut swap_total = 0;
+        let mut swap_total = 0u64;
+        let mut fee_ppk_sum = 0u64;
 
-        for proof in &sorted_proofs {
-            selected_for_swap.push(proof.clone());
+        for proof in sorted_proofs {
+            fee_ppk_sum += crate::client::proof_input_fee_ppk(&proof.id, &all_keysets);
             swap_total += proof.amount;
-            let swap_fee = crate::client::calculate_input_fee(&selected_for_swap, &all_keysets);
+            selected_for_swap.push(proof.clone());
+            let swap_fee = if fee_ppk_sum > 0 {
+                (fee_ppk_sum + 999) / 1000
+            } else {
+                0
+            };
             if swap_total >= amount + swap_fee {
                 break;
             }
         }
 
-        let swap_fee = crate::client::calculate_input_fee(&selected_for_swap, &all_keysets);
+        let swap_fee = if fee_ppk_sum > 0 {
+            (fee_ppk_sum + 999) / 1000
+        } else {
+            0
+        };
         if swap_total < amount + swap_fee {
             return Err(SendEcashError::new(
                 SendEcashErrorCode::InsufficientFunds,

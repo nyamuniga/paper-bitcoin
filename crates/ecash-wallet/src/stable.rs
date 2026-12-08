@@ -201,19 +201,27 @@ pub fn estimate_funding_debit(
     let mut sorted_proofs: Vec<&ecash_core::types::Proof> = proofs.iter().collect();
     sorted_proofs.sort_by_key(|p| p.amount);
 
-    let mut selected = Vec::new();
     let mut selected_total: u64 = 0;
+    let mut fee_ppk_sum: u64 = 0;
     for p in sorted_proofs {
-        selected.push(p.clone());
+        fee_ppk_sum = fee_ppk_sum.checked_add(crate::client::proof_input_fee_ppk(&p.id, keysets))?;
         selected_total = selected_total.checked_add(p.amount)?;
-        let swap_fee = crate::client::calculate_input_fee(&selected, keysets);
+        let swap_fee = if fee_ppk_sum > 0 {
+            fee_ppk_sum.checked_add(999)? / 1000
+        } else {
+            0
+        };
         let needed = total_melt_needed.checked_add(swap_fee)?;
         if selected_total >= needed {
             return Some(needed);
         }
     }
 
-    let swap_fee = crate::client::calculate_input_fee(&selected, keysets);
+    let swap_fee = if fee_ppk_sum > 0 {
+        fee_ppk_sum.checked_add(999)? / 1000
+    } else {
+        0
+    };
     total_melt_needed.checked_add(swap_fee)
 }
 

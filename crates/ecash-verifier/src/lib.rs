@@ -255,56 +255,137 @@ pub enum VerificationResult {
     InvalidProofPoint { index: usize },
 }
 
-impl OfflineVerifier {
-    pub async fn check_spend_state(data: &PublicNoteData) -> Result<SpentStatus, String> {
-        let mut any_spent = false;
-        let mut any_unspent = false;
+#[cfg(not(test))]
+static VERIFIER_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
-        for entry in &data.entries {
-            let mut y_values = Vec::new();
-            for p in &entry.proofs {
-                if let Some(y) = &p.y {
-                    y_values.push(y.clone());
+fn verifier_http_client() -> reqwest::Client {
+    #[cfg(test)]
+    {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .unwrap_or_default()
+    }
+    #[cfg(not(test))]
+    {
+        VERIFIER_HTTP_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(3))
+                    .timeout(std::time::Duration::from_secs(4))
+                    .pool_idle_timeout(std::time::Duration::from_secs(60))
+                    .build()
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+}
+
+/// Minimal zero-dependency concurrent future joiner for multi-mint spend checks.
+struct JoinAll<F: std::future::Future> {
+    futures: Vec<std::pin::Pin<Box<F>>>,
+    results: Vec<Option<F::Output>>,
+}
+
+impl<F: std::future::Future> JoinAll<F> {
+    fn new(futures: Vec<F>) -> Self {
+        let len = futures.len();
+        Self {
+            futures: futures.into_iter().map(Box::pin).collect(),
+            results: (0..len).map(|_| None).collect(),
+        }
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for JoinAll<F>
+where
+    F::Output: Unpin,
+{
+    type Output = Vec<F::Output>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = &mut *self;
+        let mut all_done = true;
+        for (fut, slot) in this.futures.iter_mut().zip(this.results.iter_mut()) {
+            if slot.is_none() {
+                match fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(val) => *slot = Some(val),
+                    std::task::Poll::Pending => all_done = false,
                 }
             }
-            if y_values.is_empty() { continue; }
-            
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(4))
-                .build()
-                .unwrap_or_default();
-            
-            let clean = entry.mint.trim_end_matches('/');
-            let clean_mint_url = if let Ok(parsed) = reqwest::Url::parse(clean) {
-                parsed.to_string().trim_end_matches('/').to_string()
-            } else {
-                clean.to_lowercase()
-            };
-            
-            let resp = client.post(format!("{}/v1/checkstate", clean_mint_url))
-                .json(&serde_json::json!({ "Ys": y_values }))
-                .send()
-                .await;
-                
-            if let Ok(r) = resp {
+        }
+        if all_done {
+            std::task::Poll::Ready(this.results.drain(..).map(|r| r.unwrap()).collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl OfflineVerifier {
+    pub async fn check_spend_state(data: &PublicNoteData) -> Result<SpentStatus, String> {
+        let client = verifier_http_client();
+        let mut checks = Vec::new();
+
+        for entry in &data.entries {
+            let y_values: Vec<String> = entry
+                .proofs
+                .iter()
+                .filter_map(|p| p.y.clone())
+                .collect();
+            if y_values.is_empty() {
+                continue;
+            }
+
+            let client = client.clone();
+            let mint = entry.mint.clone();
+            checks.push(async move {
+                let clean = mint.trim_end_matches('/');
+                let clean_mint_url = if let Ok(parsed) = reqwest::Url::parse(clean) {
+                    parsed.to_string().trim_end_matches('/').to_string()
+                } else {
+                    clean.to_lowercase()
+                };
+
+                let resp = client
+                    .post(format!("{}/v1/checkstate", clean_mint_url))
+                    .json(&serde_json::json!({ "Ys": y_values }))
+                    .send()
+                    .await;
+
+                let Ok(r) = resp else {
+                    return Err(format!("Could not connect to mint {}", mint));
+                };
                 if r.status().is_success() {
                     if let Ok(json) = r.json::<serde_json::Value>().await {
                         if let Some(states) = json.get("states").and_then(|s| s.as_array()) {
+                            let mut spent = false;
+                            let mut unspent = false;
                             for state in states {
                                 if state.get("state").and_then(|s| s.as_str()) == Some("SPENT") {
-                                    any_spent = true;
+                                    spent = true;
                                 } else {
-                                    any_unspent = true;
+                                    unspent = true;
                                 }
                             }
-                            continue; // Successfully checked this mint
+                            return Ok((spent, unspent));
                         }
                     }
                 }
-                return Err(format!("Mint {} returned an invalid or error response", entry.mint));
-            } else {
-                return Err(format!("Could not connect to mint {}", entry.mint));
-            }
+                Err(format!("Mint {} returned an invalid or error response", mint))
+            });
+        }
+
+        let mut any_spent = false;
+        let mut any_unspent = false;
+        for outcome in JoinAll::new(checks).await {
+            let (spent, unspent) = outcome?;
+            any_spent |= spent;
+            any_unspent |= unspent;
         }
 
         if any_spent && !any_unspent {

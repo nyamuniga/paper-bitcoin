@@ -252,8 +252,8 @@ impl WalletState {
             300,
         );
 
-        // Lazily pre-compute candidate sessions only if a corrupt proof is actually encountered
-        let mut all_sessions: Option<Vec<(u64, BlindingSession)>> = None;
+        // Lazily pre-compute candidate sessions + their b_prime hex only if a corrupt proof is encountered.
+        let mut all_sessions: Option<Vec<(u64, BlindingSession, String)>> = None;
 
         let mut healed_count = 0;
 
@@ -277,10 +277,12 @@ impl WalletState {
                 let mut needs_healing = false;
                 if let (Some(c_p_str), Some(dleq)) = (&p.c_prime, &p.dleq) {
                     if let Ok(c_p) = point_from_hex(c_p_str) {
+                        // Fast consistency check: if B' matches this session and unblinding C'
+                        // reproduces stored C, the proof is already consistently unblinded
+                        // (skipping the 4-scalar-mul DLEQ verification on every wallet unlock).
                         let check_sess = |sess: &BlindingSession| -> bool {
                             p.b_prime.as_ref() == Some(&sess.b_prime_hex())
-                                && verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq)
-                                && sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone())).c == p.c
+                                && sess.unblind(&c_p, &mint_pk, p.amount, &p.id, None).c == p.c
                         };
 
                         let seeded_sess = BlindingSession::with_blinding_factor(
@@ -295,7 +297,13 @@ impl WalletState {
                         };
 
                         if !is_valid {
-                            needs_healing = true;
+                            // Confirm DLEQ failure vs wrong blinding factor before healing.
+                            let seeded_dleq_ok = p.b_prime.as_ref() == Some(&seeded_sess.b_prime_hex())
+                                && verify_dleq(&mint_pk, &c_p, &seeded_sess.b_prime, dleq)
+                                && seeded_sess.unblind(&c_p, &mint_pk, p.amount, &p.id, None).c == p.c;
+                            if !seeded_dleq_ok {
+                                needs_healing = true;
+                            }
                         }
                     } else {
                         needs_healing = true;
@@ -308,25 +316,37 @@ impl WalletState {
                             let sessions = all_sessions.get_or_insert_with(|| {
                                 let mut list = Vec::with_capacity((max_index as usize) * 2);
                                 for idx in 0..max_index {
-                                    list.push((idx, deriv.session_at(idx)));
-                                    list.push((idx, deriv.session_at_legacy(idx)));
+                                    let s1 = deriv.session_at(idx);
+                                    let b1 = s1.b_prime_hex();
+                                    list.push((idx, s1, b1));
+                                    let s2 = deriv.session_at_legacy(idx);
+                                    let b2 = s2.b_prime_hex();
+                                    list.push((idx, s2, b2));
                                 }
                                 list
                             });
-                            for (idx, sess) in sessions.iter() {
-                                if verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq) {
-                                    tracing::info!(
-                                        "Auto-healed proof for amount {}! Restored from secret idx {}",
-                                        p.amount,
-                                        idx
-                                    );
-                                    let mut new_proof =
-                                        sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone()));
-                                    new_proof.derivation_index = *idx;
-                                    *p = new_proof;
-                                    healed_count += 1;
-                                    break;
-                                }
+                            // First pass: O(1) string match on b_prime before scanning via verify_dleq.
+                            let matched_by_bprime = p.b_prime.as_deref().and_then(|bp| {
+                                sessions.iter().find(|(_, sess, b_hex)| {
+                                    b_hex == bp && verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq)
+                                })
+                            });
+                            let matched = matched_by_bprime.or_else(|| {
+                                sessions
+                                    .iter()
+                                    .find(|(_, sess, _)| verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq))
+                            });
+                            if let Some((idx, sess, _)) = matched {
+                                tracing::info!(
+                                    "Auto-healed proof for amount {}! Restored from secret idx {}",
+                                    p.amount,
+                                    idx
+                                );
+                                let mut new_proof =
+                                    sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone()));
+                                new_proof.derivation_index = *idx;
+                                *p = new_proof;
+                                healed_count += 1;
                             }
                         }
                     }

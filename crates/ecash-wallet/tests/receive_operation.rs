@@ -492,3 +492,52 @@ async fn already_spent_error_runs_scoped_restore_only_for_ordinary_receives() {
     assert_eq!(saved.transactions[0].status, TransactionStatus::Pending);
     assert_eq!(saved.total_balance(), 0);
 }
+
+#[tokio::test]
+async fn cross_encoding_idempotency_detects_v3_and_v4_duplicates_with_prefilter() {
+    let mut fixture = TestWallet::new();
+    let proof = synthetic_proof(100);
+    let token_v3 = ecash_wallet::encode_token_v3(MINT, &[proof.clone()], Some("sat")).unwrap();
+    let token_v4 = ecash_wallet::encode_token_v4(MINT, &[proof], Some("sat")).unwrap();
+    assert_ne!(token_v3, token_v4);
+
+    // Add unrelated historical entries (different amount/mint) alongside the real v3 receipt.
+    fixture.wallet.transactions.push(Transaction {
+        id: "unrelated-receive".into(),
+        tx_type: TransactionType::ReceiveEcash(ReceiveEcashTransactionData {
+            token_string: "corrupt-token-never-decoded".into(),
+            invoice_id: None,
+            claim_deferred: false,
+        }),
+        amount: 25,
+        fee: 0,
+        status: TransactionStatus::Success,
+        timestamp: 1,
+        mint_url: MINT.into(),
+    });
+    fixture.wallet.transactions.push(Transaction {
+        id: "v3-receive".into(),
+        tx_type: TransactionType::ReceiveEcash(ReceiveEcashTransactionData {
+            token_string: token_v3,
+            invoice_id: None,
+            claim_deferred: false,
+        }),
+        amount: 99,
+        fee: 1,
+        status: TransactionStatus::Success,
+        timestamp: 2,
+        mint_url: MINT.into(),
+    });
+
+    // Re-claiming the same proof in cashuB (v4) must return the recorded 99 sats without mint access.
+    let amount = receive_ecash(
+        &mut fixture.wallet,
+        &fixture.path,
+        PASSWORD,
+        ordinary_request(token_v4),
+    )
+    .await
+    .unwrap();
+    assert_eq!(amount, 99);
+    assert!(!fixture.path.exists());
+}
