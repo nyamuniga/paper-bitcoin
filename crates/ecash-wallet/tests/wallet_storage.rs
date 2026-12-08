@@ -212,3 +212,43 @@ fn truncated_primary_wallet_recovers_from_encrypted_backup() {
     let recovered = load_encrypted_wallet(&wallet_path, PASSWORD).unwrap();
     assert_eq!(recovered.total_balance(), 64);
 }
+
+#[test]
+fn cached_derived_key_uses_fresh_nonces_and_decrypts_after_cache_clear() {
+    use ecash_wallet::storage::clear_derived_key_cache;
+
+    let dir = TempDir::new("bitnotes-storage-cache");
+    let wallet_path = dir.path.join("wallet.json");
+    let unique_pass = format!("tier0-cache-pass-{}", rand::random::<u64>());
+
+    let first = synthetic_wallet(32);
+    save_encrypted_wallet(&first, &wallet_path, &unique_pass).unwrap();
+    let env1: EncryptedWallet =
+        serde_json::from_str(&std::fs::read_to_string(&wallet_path).unwrap()).unwrap();
+
+    let second = synthetic_wallet(96);
+    save_encrypted_wallet(&second, &wallet_path, &unique_pass).unwrap();
+    let env2: EncryptedWallet =
+        serde_json::from_str(&std::fs::read_to_string(&wallet_path).unwrap()).unwrap();
+
+    // Same session key reuses salt with a fresh random 96-bit nonce and distinct ciphertext.
+    assert_eq!(env1.version, 1);
+    assert_eq!(env2.version, 1);
+    assert_eq!(env1.salt, env2.salt);
+    assert_ne!(env1.nonce, env2.nonce);
+    assert_ne!(env1.ciphertext, env2.ciphertext);
+
+    // Wrong passphrase still fails even while the right key is cached.
+    let err = load_encrypted_wallet(&wallet_path, "wrong-passphrase").unwrap_err();
+    assert_eq!(err.to_string(), "Decryption failed — wrong passphrase?");
+
+    // Clearing the session cache must leave on-disk v1 files 100% decryptable from scratch.
+    clear_derived_key_cache();
+    let loaded = load_encrypted_wallet(&wallet_path, &unique_pass).unwrap();
+    assert_eq!(loaded.total_balance(), 96);
+
+    // Backup snapshot still holds the first save intact.
+    let bak_path = ecash_wallet::storage::backup_wallet_path(&wallet_path);
+    let backup = load_encrypted_wallet(&bak_path, &unique_pass).unwrap();
+    assert_eq!(backup.total_balance(), 32);
+}

@@ -481,8 +481,22 @@ pub async fn stable_accept_mint_quote(
     let invoice = reviewed_receive_invoice(&op)?;
     let amount = op.output_amount.parse::<u64>().map_err(|_| CommandError("Invalid receive amount".into()))?;
     let mint_url = ecash_wallet::state::normalize_mint_url(&op.mint_url);
-    MintClient::new(&mint_url).verify_unpaid_mint_quote(&op.mint_quote_id, amount, &invoice).await?;
-    super::receive::persist_receive_quote(mint_url, amount, op.mint_quote_id, invoice, state, Some((id, op.quote_json))).await
+    let client = MintClient::new(&mint_url);
+    let ((), keyset) = tokio::try_join!(
+        async {
+            client
+                .verify_unpaid_mint_quote(&op.mint_quote_id, amount, &invoice)
+                .await
+                .map_err(CommandError::from)
+        },
+        async {
+            client
+                .fetch_keyset()
+                .await
+                .map_err(|e| CommandError(format!("Failed to fetch keyset: {}", e)))
+        },
+    )?;
+    super::receive::persist_receive_quote(mint_url, amount, op.mint_quote_id, invoice, keyset, state, Some((id, op.quote_json))).await
 }
 
 #[cfg(test)]

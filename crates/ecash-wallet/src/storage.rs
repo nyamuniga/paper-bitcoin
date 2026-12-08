@@ -7,6 +7,7 @@ use crate::state::WalletState;
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// Default CLI wallet path (`~/.ecash/wallet.json`).
 pub fn default_wallet_path() -> PathBuf {
@@ -76,6 +77,30 @@ impl WalletStorage for EncryptedFileStorage<'_> {
     }
 }
 
+fn backup_previous_wallet(path: &Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return;
+    }
+    let bak_path = backup_wallet_path(path);
+    #[cfg(unix)]
+    {
+        // O(1) zero-copy atomic backup: wallet.json is replaced via rename to a new inode,
+        // so hard-linking the old inode preserves the previous known-good snapshot intact.
+        let bak_tmp = path.with_extension("json.bak.tmp");
+        let _ = std::fs::remove_file(&bak_tmp);
+        if std::fs::hard_link(path, &bak_tmp).is_ok() {
+            if std::fs::rename(&bak_tmp, &bak_path).is_ok() {
+                return;
+            }
+            let _ = std::fs::remove_file(&bak_tmp);
+        }
+    }
+    let _ = std::fs::copy(path, &bak_path);
+}
+
 /// Save wallet state as AES-256-GCM encrypted JSON (Argon2id key derivation).
 /// Uses an atomic write-to-temp, `sync_all`, rename, and parent-dir sync so
 /// crashes or power loss mid-write never corrupt the wallet file.
@@ -102,14 +127,7 @@ pub fn save_encrypted_wallet(state: &WalletState, path: &Path, passphrase: &str)
     }
 
     // Best-effort backup of the previous valid encrypted wallet before replacing it.
-    if path.exists() {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.len() > 0 {
-                let bak_path = backup_wallet_path(path);
-                let _ = std::fs::copy(path, &bak_path);
-            }
-        }
-    }
+    backup_previous_wallet(path);
 
     std::fs::rename(&tmp_path, path)?;
     sync_parent_dir(path);
@@ -167,6 +185,98 @@ pub struct EncryptedWallet {
     pub ciphertext: String,
 }
 
+struct CachedDerivedKey {
+    salt: [u8; 32],
+    key: [u8; 32],
+    verifier: [u8; 32],
+}
+
+impl Drop for CachedDerivedKey {
+    fn drop(&mut self) {
+        self.salt.fill(0);
+        self.key.fill(0);
+        self.verifier.fill(0);
+    }
+}
+
+const MAX_CACHED_DERIVED_KEYS: usize = 4;
+
+static DERIVED_KEY_CACHE: OnceLock<Mutex<Vec<CachedDerivedKey>>> = OnceLock::new();
+
+fn derived_key_cache() -> &'static Mutex<Vec<CachedDerivedKey>> {
+    DERIVED_KEY_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn passphrase_verifier(salt: &[u8; 32], passphrase: &str) -> [u8; 32] {
+    use k256::sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"bitnotes-wallet-key-cache-v1:");
+    hasher.update(salt);
+    hasher.update(passphrase.as_bytes());
+    hasher.finalize().into()
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn lookup_cached_key_for_encrypt(passphrase: &str) -> Option<([u8; 32], [u8; 32])> {
+    let cache = derived_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for entry in cache.iter().rev() {
+        let candidate = passphrase_verifier(&entry.salt, passphrase);
+        if ct_eq_32(&entry.verifier, &candidate) {
+            return Some((entry.salt, entry.key));
+        }
+    }
+    None
+}
+
+fn lookup_cached_key_for_decrypt(salt: &[u8], passphrase: &str) -> Option<[u8; 32]> {
+    let salt_arr: [u8; 32] = salt.try_into().ok()?;
+    let candidate = passphrase_verifier(&salt_arr, passphrase);
+    let cache = derived_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for entry in cache.iter().rev() {
+        if ct_eq_32(&entry.salt, &salt_arr) && ct_eq_32(&entry.verifier, &candidate) {
+            return Some(entry.key);
+        }
+    }
+    None
+}
+
+fn store_cached_key(salt: [u8; 32], key: [u8; 32], passphrase: &str) {
+    let verifier = passphrase_verifier(&salt, passphrase);
+    let mut cache = derived_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.retain(|entry| !ct_eq_32(&entry.salt, &salt));
+    if cache.len() >= MAX_CACHED_DERIVED_KEYS {
+        cache.remove(0);
+    }
+    cache.push(CachedDerivedKey {
+        salt,
+        key,
+        verifier,
+    });
+}
+
+/// Zeroize and evict all cached Argon2id derived wallet keys from memory.
+/// Called when locking or resetting the wallet.
+pub fn clear_derived_key_cache() {
+    let mut cache = derived_key_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.clear();
+}
+
 fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {
     use argon2::{Algorithm, Argon2, Params, Version};
     let params =
@@ -184,14 +294,22 @@ pub fn encrypt_wallet(plaintext: &[u8], passphrase: &str) -> Result<EncryptedWal
     use aes_gcm::{Aes256Gcm, KeyInit};
     use rand::RngCore;
 
-    let mut salt = [0u8; 32];
     let mut nonce_bytes = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
 
-    let key_bytes = derive_key(passphrase, &salt)?;
-    let key =
-        Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| anyhow!("Key init failed: {}", e))?;
+    let (salt, mut key_bytes) = if let Some(cached) = lookup_cached_key_for_encrypt(passphrase) {
+        cached
+    } else {
+        let mut salt = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        let derived = derive_key(passphrase, &salt)?;
+        store_cached_key(salt, derived, passphrase);
+        (salt, derived)
+    };
+
+    let key = Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| anyhow!("Key init failed: {}", e));
+    key_bytes.fill(0);
+    let key = key?;
     let nonce = aes_gcm::Nonce::from(nonce_bytes);
 
     let ciphertext = key
@@ -214,15 +332,35 @@ pub fn decrypt_wallet(enc: &EncryptedWallet, passphrase: &str) -> Result<Vec<u8>
     let nonce_bytes = hex::decode(&enc.nonce).context("Invalid nonce")?;
     let ciphertext = hex::decode(&enc.ciphertext).context("Invalid ciphertext")?;
 
-    let key_bytes = derive_key(passphrase, &salt)?;
+    let (mut key_bytes, from_cache) =
+        if let Some(cached) = lookup_cached_key_for_decrypt(&salt, passphrase) {
+            (cached, true)
+        } else {
+            (derive_key(passphrase, &salt)?, false)
+        };
     let nonce_arr: [u8; 12] = nonce_bytes
         .try_into()
         .map_err(|_| anyhow!("Nonce must be 12 bytes"))?;
     let nonce = aes_gcm::Nonce::from(nonce_arr);
     let cipher =
-        Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| anyhow!("Key init failed: {}", e))?;
+        Aes256Gcm::new_from_slice(&key_bytes).map_err(|e| anyhow!("Key init failed: {}", e));
+    let cipher = match cipher {
+        Ok(c) => c,
+        Err(e) => {
+            key_bytes.fill(0);
+            return Err(e);
+        }
+    };
 
-    cipher
+    let plaintext = cipher
         .decrypt(&nonce, ciphertext.as_ref())
-        .map_err(|_| anyhow!("Decryption failed — wrong passphrase?"))
+        .map_err(|_| anyhow!("Decryption failed — wrong passphrase?"));
+
+    if plaintext.is_ok() && !from_cache {
+        if let Ok(salt_arr) = <[u8; 32]>::try_from(salt.as_slice()) {
+            store_cached_key(salt_arr, key_bytes, passphrase);
+        }
+    }
+    key_bytes.fill(0);
+    plaintext
 }

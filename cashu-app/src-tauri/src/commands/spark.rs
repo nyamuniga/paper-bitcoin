@@ -656,15 +656,20 @@ pub async fn spark_prepare_mint_from_spark(
     };
 
     let mint_client = MintClient::new(&resolved_mint_url);
-    let (quote_id, invoice) = mint_client
-        .request_mint_quote(amount_sats)
-        .await
-        .map_err(|e| CommandError(format!("Failed to request Cashu mint quote: {}", e)))?;
-
-    let keyset = mint_client
-        .fetch_keyset()
-        .await
-        .map_err(|e| CommandError(format!("Failed to fetch Cashu mint keyset: {}", e)))?;
+    let ((quote_id, invoice), keyset) = tokio::try_join!(
+        async {
+            mint_client
+                .request_mint_quote(amount_sats)
+                .await
+                .map_err(|e| CommandError(format!("Failed to request Cashu mint quote: {}", e)))
+        },
+        async {
+            mint_client
+                .fetch_keyset()
+                .await
+                .map_err(|e| CommandError(format!("Failed to fetch Cashu mint keyset: {}", e)))
+        },
+    )?;
 
     let desired_amounts = split_into_powers_of_2(amount_sats);
 
@@ -853,15 +858,19 @@ pub async fn spark_complete_mint_from_spark(
         let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
         let w_state = wallet_guard.as_mut().unwrap();
         let mut found = None;
+        let mut mutated = false;
         if let Some(tx) = w_state.transactions.iter_mut().find(|t| t.id == tx_id) {
             if let TransactionType::ReceiveOnchain(ref mut d) = tx.tx_type {
-                if txid.is_some() {
-                    d.txid = txid.clone();
+                if let Some(ref next_txid) = txid {
+                    if d.txid.as_deref() != Some(next_txid.as_str()) {
+                        d.txid = Some(next_txid.clone());
+                        mutated = true;
+                    }
                 }
             }
             found = Some(tx.clone());
         }
-        if found.is_some() {
+        if mutated {
             w_state.normalize_proofs_for_persistence();
             w_state.save_encrypted(&path, &passphrase)?;
         }

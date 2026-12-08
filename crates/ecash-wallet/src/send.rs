@@ -145,11 +145,8 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
         {
             let mut spent_secrets = std::collections::HashSet::new();
             let mut pending_secrets = std::collections::HashSet::new();
-            for p in candidate_proofs {
-                let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
-                    p.secret.as_bytes(),
-                ));
-                match states.get(&y).map(|s| s.as_str()) {
+            for (p, y) in candidate_proofs.iter().zip(ys.iter()) {
+                match states.get(y).map(|s| s.as_str()) {
                     Some("SPENT") => {
                         spent_secrets.insert(p.secret.clone());
                     }
@@ -237,7 +234,26 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
         if let Some(cap) = payment_max_total {
             ensure_approved_total(amount.saturating_add(swap_fee), cap)?;
         }
-        // Record pending transaction before swap
+
+        let change_amount = swap_total.saturating_sub(amount).saturating_sub(swap_fee);
+        let desired_denoms = split_into_powers_of_2(amount);
+        let selected_secrets: std::collections::HashSet<&str> = selected_for_swap
+            .iter()
+            .map(|proof| proof.secret.as_str())
+            .collect();
+        let remaining_proofs: Vec<_> = proofs
+            .iter()
+            .filter(|proof| !selected_secrets.contains(proof.secret.as_str()))
+            .cloned()
+            .collect();
+        let change_denoms = split_for_pocket_change(change_amount, &remaining_proofs);
+
+        // Reserve deterministic output indices and record the pending send in one atomic pre-swap save.
+        w_state.advance_derivation_index_past_proofs();
+        let reserved_start = w_state.derivation_index;
+        let reserved_count = desired_denoms.len() + change_denoms.len();
+        w_state.derivation_index = reserved_start.saturating_add(reserved_count as u64);
+
         let tx_id = format!("tx_send_{}", uuid::Uuid::new_v4());
         pending_tx_id = Some(tx_id.clone());
 
@@ -259,22 +275,9 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
             SendEcashError::new(SendEcashErrorCode::InternalError, error.to_string(), None)
         })?;
 
-        let change_amount = swap_total.saturating_sub(amount).saturating_sub(swap_fee);
-        let desired_denoms = split_into_powers_of_2(amount);
-        let selected_secrets: std::collections::HashSet<&str> = selected_for_swap
-            .iter()
-            .map(|proof| proof.secret.as_str())
-            .collect();
-        let remaining_proofs: Vec<_> = proofs
-            .iter()
-            .filter(|proof| !selected_secrets.contains(proof.secret.as_str()))
-            .cloned()
-            .collect();
-        let change_denoms = split_for_pocket_change(change_amount, &remaining_proofs);
-
         // Leave the final encrypted save to this function so input removal, change proofs,
         // and the encoded outgoing send token are committed in one single atomic save.
-        let swap_result = crate::swap::swap_proofs_uncommitted(
+        let swap_result = crate::swap::swap_proofs_uncommitted_with_precomputed(
             w_state,
             path,
             passphrase,
@@ -283,6 +286,11 @@ pub async fn send_ecash_with_storage<S: WalletStorage>(
             desired_denoms,
             change_denoms,
             pubkey.clone(),
+            crate::swap::SwapPrecomputed {
+                keyset: None,
+                all_keysets: Some(all_keysets),
+                pre_reserved_derivation: Some((reserved_start, reserved_count)),
+            },
         )
         .await;
 

@@ -1,6 +1,6 @@
 use crate::state::WalletState;
 use anyhow::{anyhow, Result};
-use ecash_core::types::{PhysicalNote, TransactionType};
+use ecash_core::types::PhysicalNote;
 use std::path::PathBuf;
 
 pub const MAX_BATCH_NOTES: usize = 20;
@@ -105,32 +105,16 @@ pub async fn issue_direct_note_batch_with_options(
 
     let mut notes = Vec::with_capacity(quantity);
     for _ in 0..quantity {
-        let note = crate::direct::issue_direct_note_with_options(
+        let note = crate::direct::issue_direct_note_with_options_and_batch(
             state,
             wallet_path,
             passphrase,
             allocations,
             validated_lock.clone(),
             sign_as_issuer,
+            batch_id.as_deref(),
         )
         .await?;
-
-        if let Some(ref bid) = batch_id {
-            if let Some(tx) = state.transactions.iter_mut().rev().find(|t| {
-                matches!(
-                    &t.tx_type,
-                    TransactionType::Issue(data)
-                        if data.note.as_ref().map(|n| n.validation_hash.as_str())
-                            == Some(note.validation_hash.as_str())
-                )
-            }) {
-                if let TransactionType::Issue(data) = &mut tx.tx_type {
-                    data.batch_id = Some(bid.clone());
-                }
-            }
-            state.normalize_proofs_for_persistence();
-            state.save_encrypted(wallet_path, passphrase)?;
-        }
 
         notes.push(note);
     }

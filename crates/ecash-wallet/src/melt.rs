@@ -387,12 +387,13 @@ async fn redeem_note_legacy(
     external_invoice: &str,
     redeem_tx_id: &str,
 ) -> Result<u64> {
-    // Step 1: Get the required amount from the invoice (via the Hub mint)
+    // Step 1: Get the required amount from the invoice and active keyset concurrently
     let hub_mint = &token.token[0].mint;
     let hub_client = MintClient::new(hub_mint);
-    let hub_keyset = hub_client.fetch_keyset().await?;
-
-    let (quote_id, fee_reserve, total_required) = hub_client.request_melt_quote(external_invoice).await?;
+    let (hub_keyset, (quote_id, fee_reserve, total_required)) = tokio::try_join!(
+        hub_client.fetch_keyset(),
+        hub_client.request_melt_quote(external_invoice),
+    )?;
     let required_amt = total_required.saturating_sub(fee_reserve);
     tracing::info!("Legacy flow: invoice requires {} sats ({} + {} fee reserve)", total_required, required_amt, fee_reserve);
 
@@ -511,15 +512,26 @@ async fn redeem_note_legacy(
                 // Process change from child mint defensively
                 let mut reclaimed_proofs = Vec::new();
                 let mut change_sessions = change_sessions;
+                let mut entry_keyset_cache = std::collections::HashMap::from([(
+                    entry_keyset_clone.id.clone(),
+                    entry_keyset_clone.clone(),
+                )]);
                 for sig in change_sigs.iter() {
                     let amount = sig["amount"].as_u64().unwrap_or(0);
                     if amount == 0 { continue; }
                     let sig_id = sig["id"].as_str().unwrap_or(&entry_keyset_clone.id).to_string();
-                    let keyset = match entry_client.fetch_keyset_by_id(&sig_id).await {
-                        Ok(ks) => ks,
-                        Err(e) => {
-                            tracing::warn!("Failed to fetch keyset {} for child change sig: {}", sig_id, e);
-                            continue;
+                    let keyset = if let Some(ks) = entry_keyset_cache.get(&sig_id) {
+                        ks.clone()
+                    } else {
+                        match entry_client.fetch_keyset_by_id(&sig_id).await {
+                            Ok(ks) => {
+                                entry_keyset_cache.insert(sig_id.clone(), ks.clone());
+                                ks
+                            }
+                            Err(e) => {
+                                tracing::warn!("Failed to fetch keyset {} for child change sig: {}", sig_id, e);
+                                continue;
+                            }
                         }
                     };
                     let c_prime_str = match sig["C_"].as_str() {
@@ -571,15 +583,26 @@ async fn redeem_note_legacy(
 
                 let mut new_hub_proofs = Vec::new();
                 let mut hub_sessions = hub_change_sessions;
+                let mut hub_keyset_cache = std::collections::HashMap::from([(
+                    hub_keyset_clone.id.clone(),
+                    hub_keyset_clone.clone(),
+                )]);
                 for sig in hub_sigs.iter() {
                     let amount = sig["amount"].as_u64().unwrap_or(0);
                     if amount == 0 { continue; }
                     let sig_id = sig["id"].as_str().unwrap_or(&hub_keyset_clone.id).to_string();
-                    let keyset = match hub_client.fetch_keyset_by_id(&sig_id).await {
-                        Ok(ks) => ks,
-                        Err(e) => {
-                            tracing::warn!("Failed to fetch keyset {} for hub minted proof: {}", sig_id, e);
-                            continue;
+                    let keyset = if let Some(ks) = hub_keyset_cache.get(&sig_id) {
+                        ks.clone()
+                    } else {
+                        match hub_client.fetch_keyset_by_id(&sig_id).await {
+                            Ok(ks) => {
+                                hub_keyset_cache.insert(sig_id.clone(), ks.clone());
+                                ks
+                            }
+                            Err(e) => {
+                                tracing::warn!("Failed to fetch keyset {} for hub minted proof: {}", sig_id, e);
+                                continue;
+                            }
                         }
                     };
                     let c_prime_str = match sig["C_"].as_str() {
@@ -691,7 +714,7 @@ async fn redeem_note_legacy(
         let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
         let change_amounts = ecash_core::types::split_into_powers_of_2(change_amount);
 
-        crate::swap::swap_proofs(
+        crate::swap::swap_proofs_uncommitted_with_precomputed(
             state,
             wallet_path,
             passphrase,
@@ -700,6 +723,11 @@ async fn redeem_note_legacy(
             desired_amounts,
             change_amounts,
             None,
+            crate::swap::SwapPrecomputed {
+                keyset: Some(hub_keyset.clone()),
+                all_keysets: Some(all_hub_keysets.clone()),
+                pre_reserved_derivation: None,
+            },
         ).await.map_err(|e| {
             let msg = e.to_string();
             if msg.to_lowercase().contains("already spent") {
@@ -710,7 +738,7 @@ async fn redeem_note_legacy(
         })?
     } else if total_hub_sats == total_melt_needed + swap_fee && swap_fee > 0 {
         let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
-        crate::swap::swap_proofs(
+        crate::swap::swap_proofs_uncommitted_with_precomputed(
             state,
             wallet_path,
             passphrase,
@@ -719,6 +747,11 @@ async fn redeem_note_legacy(
             desired_amounts,
             vec![],
             None,
+            crate::swap::SwapPrecomputed {
+                keyset: Some(hub_keyset.clone()),
+                all_keysets: Some(all_hub_keysets.clone()),
+                pre_reserved_derivation: None,
+            },
         ).await.map_err(|e| {
             let msg = e.to_string();
             if msg.to_lowercase().contains("already spent") {
@@ -762,12 +795,9 @@ async fn redeem_note_legacy(
         sessions.push((d, sess, index));
     }
 
-    // Advance derivation index before final melt
+    // Advance derivation index and record pending melt transaction in one atomic pre-melt save.
     state.derivation_index = deriv.index;
-    state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase)?;
 
-    // Save pending transaction and remove proofs from wallet balance immediately
     let tx_id = format!("tx_melt_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
     let pending_tx = Transaction {
         id: tx_id.clone(),
@@ -785,7 +815,7 @@ async fn redeem_note_legacy(
     };
     state.transactions.push(pending_tx);
     state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase).ok();
+    state.save_encrypted(wallet_path, passphrase)?;
 
     // Send the final melt with retry on output collision
     let mut melt_attempts = 0;
@@ -854,9 +884,8 @@ async fn redeem_note_legacy(
                 let total_melt_proofs = melt_proofs.len();
                 let mut verified_unspent = Vec::new();
                 if let Ok(states) = hub_client.check_state(&ys).await {
-                    for p in melt_proofs {
-                        let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-                        if states.get(&y).map(String::as_str) == Some("UNSPENT") {
+                    for (p, y) in melt_proofs.into_iter().zip(ys.iter()) {
+                        if states.get(y).map(String::as_str) == Some("UNSPENT") {
                             verified_unspent.push(p);
                         }
                     }
@@ -1081,21 +1110,29 @@ pub async fn redeem_note(
         redeem_note_legacy(state, wallet_path, passphrase, &token, external_invoice, &redeem_tx_id).await
     };
 
-    // If result is Err, mark the transaction as Failed if not already done.
-    if result.is_err() {
-        if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == redeem_tx_id) {
-            if tx.status != TransactionStatus::Failed {
-                tx.status = TransactionStatus::Failed;
-            }
-        }
-        state.normalize_proofs_for_persistence();
-        state.save_encrypted(wallet_path, passphrase).ok();
+    // Only persist terminal status if the inner MPP/legacy flow did not already update & save it.
+    let target_status = if result.is_err() {
+        TransactionStatus::Failed
     } else {
-        if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == redeem_tx_id) {
-            tx.status = TransactionStatus::Success;
-        }
+        TransactionStatus::Success
+    };
+    let status_changed = state
+        .transactions
+        .iter_mut()
+        .find(|t| t.id == redeem_tx_id)
+        .is_some_and(|tx| {
+            if tx.status != target_status {
+                tx.status = target_status;
+                true
+            } else {
+                false
+            }
+        });
+    if status_changed {
         state.normalize_proofs_for_persistence();
-        state.save_encrypted(wallet_path, passphrase).ok();
+        if let Err(save_err) = state.save_encrypted(wallet_path, passphrase) {
+            tracing::warn!("Failed to persist terminal status for redeem {redeem_tx_id}: {save_err:#}");
+        }
     }
 
     result
@@ -1118,7 +1155,32 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
     let mints_to_check: Vec<String> = if let Some(m) = target_mint {
         vec![m]
     } else {
-        state.proofs.keys().cloned().collect()
+        let invoice_sats = crate::invoice::parse_bolt11_sats(invoice)
+            .ok()
+            .flatten()
+            .filter(|&s| s > 0);
+        let mut funded: Vec<(String, u64)> = state
+            .proofs
+            .iter()
+            .filter_map(|(mint, proofs)| {
+                let bal: u64 = proofs.iter().map(|p| p.amount).sum();
+                if let Some(min_sats) = invoice_sats {
+                    if bal < min_sats {
+                        mint_errors.push(format!(
+                            "{}: Insufficient balance (Have {}, Need at least {})",
+                            mint, bal, min_sats
+                        ));
+                        return None;
+                    }
+                } else if bal == 0 {
+                    return None;
+                }
+                Some((mint.clone(), bal))
+            })
+            .collect();
+        // Probe highest-balance mints first to avoid unnecessary quote RTTs on dust mints.
+        funded.sort_by(|a, b| b.1.cmp(&a.1));
+        funded.into_iter().map(|(m, _)| m).collect()
     };
 
     for mint in &mints_to_check {
@@ -1156,8 +1218,12 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
 
     let hub_mint = selected_mint.ok_or_else(|| anyhow!("Payment failed.\n{}", mint_errors.join("\n")))?;
     let hub_client = MintClient::new(&hub_mint);
-    let hub_keyset = hub_client.fetch_keyset().await?;
-    let all_hub_keysets = if max_total.is_some() { hub_client.fetch_keysets().await? } else { hub_client.fetch_keysets().await.unwrap_or_default() };
+    let all_hub_keysets = if max_total.is_some() {
+        hub_client.fetch_keysets().await?
+    } else {
+        hub_client.fetch_keysets().await.unwrap_or_default()
+    };
+    let hub_keyset = hub_client.resolve_active_keyset(&all_hub_keysets).await?;
 
     // Determine active keyset input fee rate (ppk)
     let hub_fee_ppk = all_hub_keysets.iter()
@@ -1207,6 +1273,43 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         }
 
         let swap_fee = crate::client::calculate_input_fee(&selected_for_melt, &all_hub_keysets);
+        let max_exact_fee = if all_hub_keysets.iter().all(|ks| ks.input_fee_ppk == 0) {
+            0
+        } else {
+            melt_input_fee.saturating_add(2)
+        };
+        let direct_exact = select_exact_melt_proofs(
+            &all_mint_proofs,
+            base_melt_needed,
+            &all_hub_keysets,
+            max_exact_fee,
+        )
+        .filter(|(_, exact_fee)| {
+            let exact_total = base_melt_needed.saturating_add(*exact_fee);
+            let within_cap = max_total.map_or(true, |cap| exact_total <= cap);
+            let not_more_expensive = selected_total < total_melt_needed + swap_fee
+                || exact_total <= total_melt_needed.saturating_add(swap_fee);
+            within_cap && not_more_expensive
+        });
+
+        // Fast-path: if an exact proof subset covers `base_melt_needed + input_fee(subset)` directly
+        // without exceeding the cap or the swap path's cost, skip `/v1/swap` and its pre-swap save.
+        if let Some((mut exact_proofs, exact_fee)) = direct_exact {
+            enforce_melt_cap(base_melt_needed.saturating_add(exact_fee), 0, max_total)?;
+            crate::p2pk::sign_p2pk_proofs(
+                &mut exact_proofs,
+                state.get_nostr_privkey(),
+                crate::p2pk::current_unix_secs(),
+            )?;
+            let selected_secrets: std::collections::HashSet<String> =
+                exact_proofs.iter().map(|p| p.secret.clone()).collect();
+            if let Some(mint_proofs) = state.proofs.get_mut(&hub_mint) {
+                mint_proofs.retain(|p| !selected_secrets.contains(&p.secret));
+            }
+            melt_proofs = exact_proofs;
+            break;
+        }
+
         if selected_total < total_melt_needed + swap_fee {
             return Err(anyhow!(
                 "Insufficient balance on {}. Need {} sats (including {} sats mint fees), have {} sats",
@@ -1224,7 +1327,7 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
             let change_amounts = ecash_core::types::split_into_powers_of_2(change_amount);
 
-            crate::swap::swap_proofs_uncommitted(
+            crate::swap::swap_proofs_uncommitted_with_precomputed(
                 state,
                 wallet_path,
                 passphrase,
@@ -1233,10 +1336,15 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 desired_amounts,
                 change_amounts,
                 None,
+                crate::swap::SwapPrecomputed {
+                    keyset: Some(hub_keyset.clone()),
+                    all_keysets: Some(all_hub_keysets.clone()),
+                    pre_reserved_derivation: None,
+                },
             ).await
         } else if selected_total == total_melt_needed + swap_fee && swap_fee > 0 {
             let desired_amounts = ecash_core::types::split_into_powers_of_2(total_melt_needed);
-            crate::swap::swap_proofs_uncommitted(
+            crate::swap::swap_proofs_uncommitted_with_precomputed(
                 state,
                 wallet_path,
                 passphrase,
@@ -1245,6 +1353,11 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                 desired_amounts,
                 vec![],
                 None,
+                crate::swap::SwapPrecomputed {
+                    keyset: Some(hub_keyset.clone()),
+                    all_keysets: Some(all_hub_keysets.clone()),
+                    pre_reserved_derivation: None,
+                },
             ).await
         } else {
             // Exact match with zero swap fee: sign any P2PK proofs before melting and remove
@@ -1371,9 +1484,8 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
                     check_state_succeeded = true;
                     let mut unspent_found = Vec::new();
                     let mut any_pending = false;
-                    for p in &melt_proofs {
-                        let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-                        match states.get(&y).map(|s| s.as_str()) {
+                    for (p, y) in melt_proofs.iter().zip(ys.iter()) {
+                        match states.get(y).map(|s| s.as_str()) {
                             Some("UNSPENT") => unspent_found.push(p.clone()),
                             Some("PENDING") => any_pending = true,
                             _ => {}
@@ -1477,9 +1589,8 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         let total_melt_proofs = melt_proofs.len();
         let mut unspent_proofs = Vec::new();
         if let Ok(states) = hub_client.check_state(&ys).await {
-            for p in melt_proofs {
-                let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-                if states.get(&y).map(|s| s.as_str()) == Some("UNSPENT") {
+            for (p, y) in melt_proofs.into_iter().zip(ys.iter()) {
+                if states.get(y).map(|s| s.as_str()) == Some("UNSPENT") {
                     unspent_proofs.push(p);
                 }
             }
@@ -1522,6 +1633,26 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
 
     Ok((required_amt, preimage.unwrap_or_default()))
 }
+fn select_exact_melt_proofs(
+    proofs: &[Proof],
+    base_melt_needed: u64,
+    all_keysets: &[crate::client::KeysetSummary],
+    max_fee_search: u64,
+) -> Option<(Vec<Proof>, u64)> {
+    for extra_fee in 0..=max_fee_search {
+        let Some(target) = base_melt_needed.checked_add(extra_fee) else {
+            break;
+        };
+        if let Some(candidate) = crate::proof_selection::select_exact_proofs(proofs, target) {
+            let input_fee = crate::client::calculate_input_fee(&candidate, all_keysets);
+            if input_fee == extra_fee {
+                return Some((candidate, input_fee));
+            }
+        }
+    }
+    None
+}
+
 fn enforce_melt_cap(amount: u64, swap_fee: u64, cap: Option<u64>) -> Result<()> {
     let total = amount.checked_add(swap_fee).ok_or_else(|| anyhow!("Melt total overflow"))?;
     if cap.is_some_and(|max| total > max) {
@@ -1546,5 +1677,61 @@ mod capped_payment_tests {
         assert_eq!(super::generate_change_denoms(16), vec![0; 5]);
         // 1024 sats reserve needs 11 blank outputs (covers 1023 = 1+2+...+512 or 1024)
         assert_eq!(super::generate_change_denoms(1024), vec![0; 11]);
+    }
+
+    #[test]
+    fn exact_melt_proof_selection_avoids_swap_for_zero_and_fee_mints() {
+        let mk = |amount: u64, id: &str, idx: u64| ecash_core::types::Proof {
+            amount,
+            id: id.to_string(),
+            secret: format!("sec-{amount}-{idx}"),
+            c: format!("02{}", "11".repeat(32)),
+            c_prime: None,
+            b_prime: None,
+            witness: None,
+            dleq: None,
+            derivation_index: idx,
+        };
+        let zero_ks = vec![crate::client::KeysetSummary {
+            id: "00zero0000000000".into(),
+            unit: "sat".into(),
+            active: true,
+            input_fee_ppk: 0,
+        }];
+        let proofs = vec![
+            mk(1, "00zero0000000000", 1),
+            mk(2, "00zero0000000000", 2),
+            mk(4, "00zero0000000000", 3),
+            mk(8, "00zero0000000000", 4),
+            mk(64, "00zero0000000000", 5),
+            mk(128, "00zero0000000000", 6),
+        ];
+        // Greedy smallest-first would select all 6 proofs (207 sats) and force a swap;
+        // exact selection picks just [128] with 0 fee.
+        let (picked, fee) = super::select_exact_melt_proofs(&proofs, 128, &zero_ks, 0).unwrap();
+        assert_eq!(fee, 0);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].amount, 128);
+
+        // Fee-bearing mint (100 ppk): 2 proofs -> 1 sat fee -> 128 + 1 = 129 covered by [128, 1].
+        let fee_ks = vec![crate::client::KeysetSummary {
+            id: "00fee00000000000".into(),
+            unit: "sat".into(),
+            active: true,
+            input_fee_ppk: 100,
+        }];
+        let fee_proofs = vec![
+            mk(1, "00fee00000000000", 1),
+            mk(64, "00fee00000000000", 2),
+            mk(128, "00fee00000000000", 3),
+        ];
+        let (picked_fee, fee) =
+            super::select_exact_melt_proofs(&fee_proofs, 128, &fee_ks, 3).unwrap();
+        assert_eq!(fee, 1);
+        let sum: u64 = picked_fee.iter().map(|p| p.amount).sum();
+        assert_eq!(sum, 129);
+
+        // No exact subset -> returns None so swap fallback runs.
+        assert!(super::select_exact_melt_proofs(&fee_proofs, 100, &fee_ks, 3).is_none());
     }
 }

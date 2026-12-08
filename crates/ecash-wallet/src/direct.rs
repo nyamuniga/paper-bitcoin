@@ -59,6 +59,27 @@ pub async fn issue_direct_note_with_options(
     p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
     sign_as_issuer: bool,
 ) -> Result<PhysicalNote> {
+    issue_direct_note_with_options_and_batch(
+        state,
+        wallet_path,
+        passphrase,
+        allocations,
+        p2pk_lock,
+        sign_as_issuer,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn issue_direct_note_with_options_and_batch(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    allocations: &[(&str, u64)],
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
+    sign_as_issuer: bool,
+    batch_id: Option<&str>,
+) -> Result<PhysicalNote> {
     let validated_lock = match p2pk_lock {
         Some(lock) => Some(lock.validated().map_err(|e| anyhow!("{}", e))?),
         None => None,
@@ -132,7 +153,7 @@ pub async fn issue_direct_note_with_options(
             hub_outputs: vec![],
             child_quotes: vec![],
             p2pk_lock: validated_lock.clone(),
-            batch_id: None,
+            batch_id: batch_id.map(str::to_string),
         }),
         amount: total_sats,
         fee: 0,
@@ -151,7 +172,8 @@ pub async fn issue_direct_note_with_options(
     // 3. For each mint allocation, perform a swap to get fresh tokens
     for (mint_url, amt) in allocations {
         let client = MintClient::new(*mint_url);
-        let keyset = client.fetch_keyset().await.map_err(|e| {
+        let all_keysets = client.fetch_keysets().await.unwrap_or_default();
+        let keyset = client.resolve_active_keyset(&all_keysets).await.map_err(|e| {
             if entries.is_empty() {
                 if let Some(tx) = state.transactions.iter_mut().find(|t| t.id == tx_id) { tx.status = TransactionStatus::Failed; }
                 state.normalize_proofs_for_persistence();
@@ -161,8 +183,6 @@ pub async fn issue_direct_note_with_options(
             }
             anyhow!("Failed to fetch keyset: {}", e)
         })?;
-        
-        let all_keysets = client.fetch_keysets().await.unwrap_or_default();
         
         // Find inputs to melt
         let mut sorted_proofs = state.proofs.get(*mint_url).unwrap().clone();
@@ -608,11 +628,16 @@ async fn redeem_direct_note_with_tx(
     let mut remaining_sats: u64 = 0;
 
     // 2. Independently reconstruct and swap each unclaimed mint so one offline mint never blocks healthy mints
-    for public_entry in &public_data.entries {
+    let unclaimed_entries: Vec<_> = public_data
+        .entries
+        .iter()
+        .filter(|e| !e.proofs.is_empty() && !claimed_mints.contains(&e.mint))
+        .collect();
+    let total_unclaimed = unclaimed_entries.len();
+
+    for (idx, public_entry) in unclaimed_entries.into_iter().enumerate() {
         let mint_url = &public_entry.mint;
-        if public_entry.proofs.is_empty() || claimed_mints.contains(mint_url) {
-            continue;
-        }
+        let has_more_mints = idx + 1 < total_unclaimed;
 
         let mint_amt: u64 = public_entry.proofs.iter().map(|p| p.amount).sum();
         let single_entries = vec![public_entry.clone()];
@@ -660,7 +685,7 @@ async fn redeem_direct_note_with_tx(
         let pre_swap_idx = state.derivation_index;
         let desired_amounts = ecash_core::types::split_into_powers_of_2(mint_amt);
 
-        match crate::swap::swap_proofs(
+        match crate::swap::swap_proofs_uncommitted(
             state,
             wallet_path,
             passphrase,
@@ -689,8 +714,12 @@ async fn redeem_direct_note_with_tx(
                         r.claimed_amount_sats = total_amount;
                     }
                 }
-                state.normalize_proofs_for_persistence();
-                state.save_encrypted(wallet_path, passphrase)?;
+                // Persist intermediate progress before contacting additional mints;
+                // the final mint commits atomically with the terminal status save below.
+                if has_more_mints {
+                    state.normalize_proofs_for_persistence();
+                    state.save_encrypted(wallet_path, passphrase)?;
+                }
             }
             Err(e) => {
                 let err_msg = e.to_string();

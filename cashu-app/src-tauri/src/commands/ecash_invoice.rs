@@ -133,7 +133,56 @@ pub async fn ecash_invoice_payment(
     // Verify net-of-fee amount and unspent state at the mint before locking pending_token
     // so an underfunded or already-spent token can never wedge the invoice.
     let client = ecash_wallet::client::MintClient::new(&mint);
-    let fee = if let Ok(keysets) = client.fetch_keysets().await {
+    let ys: Vec<String> = proofs
+        .iter()
+        .map(|p| {
+            ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
+        })
+        .collect();
+
+    // Pre-decode any differing saved pending_token so its spent-state check can run concurrently.
+    let saved_check_target = existing_pending_token
+        .as_ref()
+        .filter(|saved| *saved != &token)
+        .and_then(|saved| ecash_wallet::decode_token_string(saved).ok())
+        .and_then(|(saved_mint, saved_proofs, _)| {
+            let saved_ys: Vec<String> = saved_proofs
+                .iter()
+                .map(|p| {
+                    ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
+                        p.secret.as_bytes(),
+                    ))
+                })
+                .collect();
+            (!saved_ys.is_empty()).then_some((saved_mint, saved_ys))
+        });
+
+    let (keysets_res, incoming_states_res, existing_is_spent) = tokio::join!(
+        client.fetch_keysets(),
+        async {
+            if ys.is_empty() {
+                None
+            } else {
+                client.check_state(&ys).await.ok()
+            }
+        },
+        async {
+            let Some((saved_mint, saved_ys)) = saved_check_target else {
+                return false;
+            };
+            ecash_wallet::client::MintClient::new(&saved_mint)
+                .check_state(&saved_ys)
+                .await
+                .ok()
+                .is_some_and(|states| {
+                    saved_ys
+                        .iter()
+                        .any(|y| states.get(y).map(String::as_str) == Some("SPENT"))
+                })
+        },
+    );
+
+    let fee = if let Ok(keysets) = keysets_res {
         ecash_wallet::client::calculate_input_fee(&proofs, &keysets)
     } else {
         0
@@ -146,49 +195,14 @@ pub async fn ecash_invoice_payment(
         invoice_amount,
     )?;
 
-    let ys: Vec<String> = proofs
-        .iter()
-        .map(|p| {
-            ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
-        })
-        .collect();
-    if !ys.is_empty() {
-        if let Ok(states) = client.check_state(&ys).await {
-            if ys
-                .iter()
-                .any(|y| states.get(y).map(String::as_str) == Some("SPENT"))
-            {
-                return Err(CommandError(
-                    "Incoming invoice token is already spent and was rejected.".into(),
-                ));
-            }
-        }
-    }
-
-    // If an older pending_token exists and differs, check whether it is provably SPENT so we can replace it.
-    let mut existing_is_spent = false;
-    if let Some(ref saved) = existing_pending_token {
-        if saved != &token {
-            if let Ok((saved_mint, saved_proofs, _)) = ecash_wallet::decode_token_string(saved) {
-                let saved_ys: Vec<String> = saved_proofs
-                    .iter()
-                    .map(|p| {
-                        ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(
-                            p.secret.as_bytes(),
-                        ))
-                    })
-                    .collect();
-                if !saved_ys.is_empty() {
-                    if let Ok(states) = ecash_wallet::client::MintClient::new(&saved_mint)
-                        .check_state(&saved_ys)
-                        .await
-                    {
-                        existing_is_spent = saved_ys
-                            .iter()
-                            .any(|y| states.get(y).map(String::as_str) == Some("SPENT"));
-                    }
-                }
-            }
+    if let Some(states) = incoming_states_res {
+        if ys
+            .iter()
+            .any(|y| states.get(y).map(String::as_str) == Some("SPENT"))
+        {
+            return Err(CommandError(
+                "Incoming invoice token is already spent and was rejected.".into(),
+            ));
         }
     }
 

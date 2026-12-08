@@ -30,12 +30,22 @@ pub async fn receive_lightning(
     let mint_url = ecash_wallet::state::normalize_mint_url(&mint_url);
     let client = MintClient::new(&mint_url);
 
-    let (quote_id, invoice) = client
-        .request_mint_quote(amount)
-        .await
-        .map_err(|e| crate::error::CommandError(format!("Failed to get mint quote: {}", e)))?;
+    let ((quote_id, invoice), keyset) = tokio::try_join!(
+        async {
+            client
+                .request_mint_quote(amount)
+                .await
+                .map_err(|e| crate::error::CommandError(format!("Failed to get mint quote: {}", e)))
+        },
+        async {
+            client
+                .fetch_keyset()
+                .await
+                .map_err(|e| crate::error::CommandError(format!("Failed to fetch keyset: {}", e)))
+        },
+    )?;
 
-    persist_receive_quote(mint_url, amount, quote_id, invoice, state, None).await
+    persist_receive_quote(mint_url, amount, quote_id, invoice, keyset, state, None).await
 }
 
 /// Save recovery outputs for an already-created invoice, without another POST.
@@ -44,17 +54,16 @@ pub(crate) async fn persist_receive_quote(
     amount: u64,
     quote_id: String,
     invoice: String,
+    keyset: ecash_wallet::client::KeysetInfo,
     state: State<'_, AppState>,
     conversion: Option<(String, String)>,
 ) -> CommandResult<ReceiveLightningQuote> {
-    let client = MintClient::new(&mint_url);
-    let keyset = client
-        .fetch_keyset()
-        .await
-        .map_err(|e| crate::error::CommandError(format!("Failed to fetch keyset: {}", e)))?;
-
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
+    w_state.cache_mint_keys(
+        &mint_url,
+        std::collections::HashMap::from([(keyset.id.clone(), keyset.keys.clone())]),
+    );
 
     let desired_amounts = split_for_pocket_change(
         amount,

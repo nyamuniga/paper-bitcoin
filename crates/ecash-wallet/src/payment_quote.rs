@@ -29,7 +29,10 @@ pub async fn quote(
         )
     };
     let keysets = client.fetch_keysets().await.map_err(unavailable)?;
-    let active = client.fetch_keyset().await.map_err(unavailable)?;
+    let active = client
+        .resolve_active_keyset(&keysets)
+        .await
+        .map_err(unavailable)?;
     let output_keyset = keysets
         .iter()
         .find(|ks| ks.id == active.id && ks.active && ks.unit == "sat")

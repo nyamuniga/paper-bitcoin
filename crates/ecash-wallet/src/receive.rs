@@ -6,7 +6,7 @@ use crate::{
         decode_receive_token, prepare_receive_input, validate_receive_constraints,
         PreparedReceiveInput,
     },
-    swap::swap_proofs,
+    swap::{swap_proofs_uncommitted_with_precomputed, SwapPrecomputed},
     WalletState,
 };
 use anyhow::{anyhow, Result};
@@ -193,6 +193,19 @@ pub async fn receive_ecash_validated(
         fee,
     } = prepare_receive_input(decoded, &all_keysets, invoice)?;
 
+    let existing_proofs = w_state
+        .proofs
+        .get(&mint_url)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let desired_amounts = split_for_pocket_change(net_amount, existing_proofs);
+
+    // Reserve deterministic output indices in the same atomic pre-swap save as the pending claim.
+    w_state.advance_derivation_index_past_proofs();
+    let reserved_start = w_state.derivation_index;
+    let reserved_count = desired_amounts.len();
+    w_state.derivation_index = reserved_start.saturating_add(reserved_count as u64);
+
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -209,14 +222,10 @@ pub async fn receive_ecash_validated(
     w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(path, passphrase)?;
 
-    // Swap proofs with the mint to re-blind them (prevents sender tracking)
-    let existing_proofs = w_state
-        .proofs
-        .get(&mint_url)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let desired_amounts = split_for_pocket_change(net_amount, existing_proofs);
-    let swap_result = swap_proofs(
+    // Swap proofs with the mint to re-blind them (prevents sender tracking).
+    // Leave the post-swap encrypted save to this function so crediting proofs and
+    // marking the transaction Success commit in one single atomic disk write.
+    let swap_result = swap_proofs_uncommitted_with_precomputed(
         w_state,
         path,
         passphrase,
@@ -225,6 +234,11 @@ pub async fn receive_ecash_validated(
         desired_amounts,
         vec![], // no change needed — we want all of it
         None,
+        SwapPrecomputed {
+            keyset: None,
+            all_keysets: Some(all_keysets),
+            pre_reserved_derivation: Some((reserved_start, reserved_count)),
+        },
     )
     .await;
 

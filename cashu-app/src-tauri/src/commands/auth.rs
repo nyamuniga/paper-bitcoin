@@ -143,6 +143,7 @@ impl AppState {
             p.clear();
         }
         *pass_lock = None;
+        ecash_wallet::storage::clear_derived_key_cache();
     }
 }
 

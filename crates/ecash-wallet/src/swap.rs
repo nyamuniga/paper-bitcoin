@@ -10,6 +10,18 @@ use crate::{
 };
 use std::path::PathBuf;
 
+/// Optional pre-fetched mint metadata and pre-persisted derivation range passed by
+/// callers that already ran a pre-swap save or metadata fetch, avoiding duplicate
+/// HTTP round-trips and redundant back-to-back encrypted saves.
+#[derive(Default)]
+pub struct SwapPrecomputed {
+    pub keyset: Option<KeysetInfo>,
+    pub all_keysets: Option<Vec<KeysetSummary>>,
+    /// `(start_index, reserved_count)` whose advanced `derivation_index` has already
+    /// been durably persisted by the caller before calling `swap_proofs_*`.
+    pub pre_reserved_derivation: Option<(u64, usize)>,
+}
+
 /// Swap proofs for new proofs of a specific set of output denominations.
 ///
 /// This is an internal function that:
@@ -39,6 +51,7 @@ pub async fn swap_proofs(
         change_amounts,
         target_pubkey,
         true,
+        SwapPrecomputed::default(),
     )
     .await
 }
@@ -66,6 +79,35 @@ pub async fn swap_proofs_uncommitted(
         change_amounts,
         target_pubkey,
         false,
+        SwapPrecomputed::default(),
+    )
+    .await
+}
+
+/// Same as `swap_proofs_uncommitted`, reusing caller-supplied mint metadata and/or
+/// a pre-persisted derivation index reservation.
+pub async fn swap_proofs_uncommitted_with_precomputed(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    mint_url: &str,
+    inputs: Vec<Proof>,
+    desired_amounts: Vec<u64>,
+    change_amounts: Vec<u64>,
+    target_pubkey: Option<String>,
+    precomputed: SwapPrecomputed,
+) -> Result<Vec<Proof>> {
+    swap_proofs_inner(
+        state,
+        wallet_path,
+        passphrase,
+        mint_url,
+        inputs,
+        desired_amounts,
+        change_amounts,
+        target_pubkey,
+        false,
+        precomputed,
     )
     .await
 }
@@ -80,10 +122,24 @@ async fn swap_proofs_inner(
     mut change_amounts: Vec<u64>,
     target_pubkey: Option<String>,
     persist_after_swap: bool,
+    precomputed: SwapPrecomputed,
 ) -> Result<Vec<Proof>> {
     let client = MintClient::new(mint_url);
-    let keyset = client.fetch_keyset().await?;
-    let all_keysets = client.fetch_keysets().await.unwrap_or_default();
+    let (keyset, all_keysets) = match (precomputed.keyset, precomputed.all_keysets) {
+        (Some(ks), Some(all)) => (ks, all),
+        (None, Some(all)) => {
+            let ks = client.resolve_active_keyset(&all).await?;
+            (ks, all)
+        }
+        (Some(ks), None) => {
+            let all = client.fetch_keysets().await.unwrap_or_default();
+            (ks, all)
+        }
+        (None, None) => {
+            let (ks_res, all_res) = tokio::join!(client.fetch_keyset(), client.fetch_keysets());
+            (ks_res?, all_res.unwrap_or_default())
+        }
+    };
 
     // Resolve short keyset IDs (s_id) per NUT-00 v4
     // If an input proof has an 8-byte / 16-hex short keyset ID (especially starting with "01"),
@@ -163,12 +219,24 @@ async fn swap_proofs_inner(
     }
 
     let mut attempts = 0;
+    let total_outputs = desired_amounts.len() + change_amounts.len();
     let (sigs, sessions) = loop {
         attempts += 1;
 
+        let use_pre_reserved = if attempts == 1 {
+            precomputed
+                .pre_reserved_derivation
+                .and_then(|(start, count)| {
+                    let end = start.checked_add(count as u64)?;
+                    (total_outputs <= count && end <= state.derivation_index).then_some(start)
+                })
+        } else {
+            None
+        };
+
         // Set up blinding sessions for outputs
         let mut deriv = TokenDerivation::from_hex(&state.seed_hex)?;
-        deriv.index = state.derivation_index;
+        deriv.index = use_pre_reserved.unwrap_or(state.derivation_index);
 
         let mut current_sessions = Vec::new();
         let mut output_json = Vec::new();
@@ -209,10 +277,12 @@ async fn swap_proofs_inner(
             current_sessions.push((amt, sess, index, false)); // false = is_change
         }
 
-        // Save index before network call
-        state.derivation_index = deriv.index;
-        state.normalize_proofs_for_persistence();
-        state.save_encrypted(wallet_path, passphrase)?;
+        // Save index before network call unless the caller already durably persisted this range.
+        if use_pre_reserved.is_none() {
+            state.derivation_index = deriv.index;
+            state.normalize_proofs_for_persistence();
+            state.save_encrypted(wallet_path, passphrase)?;
+        }
 
         // Call the mint
         match client.swap_tokens(input_json.clone(), output_json).await {
@@ -265,9 +335,8 @@ async fn swap_proofs_inner(
                         ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
                     }).collect();
                     if let Ok(states) = client.check_state(&input_ys).await {
-                        let spent_secrets: std::collections::HashSet<String> = inputs.iter().filter_map(|p| {
-                            let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-                            match states.get(&y).map(|s| s.as_str()) {
+                        let spent_secrets: std::collections::HashSet<String> = inputs.iter().zip(input_ys.iter()).filter_map(|(p, y)| {
+                            match states.get(y).map(|s| s.as_str()) {
                                 Some("SPENT") => Some(p.secret.clone()),
                                 _ => None,
                             }
@@ -420,9 +489,8 @@ async fn isolate_and_purge_unverified_inputs(
         ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
     }).collect();
     if let Ok(states) = client.check_state(&input_ys).await {
-        for p in inputs {
-            let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-            if matches!(states.get(&y).map(|s| s.as_str()), Some("SPENT")) {
+        for (p, y) in inputs.iter().zip(input_ys.iter()) {
+            if matches!(states.get(y).map(|s| s.as_str()), Some("SPENT")) {
                 bad_secrets.insert(p.secret.clone());
             }
         }

@@ -56,7 +56,14 @@ pub async fn ecash_validate_payment(
     let _ = state.get_passphrase()?;
     let (mint, mut proofs, total) = ecash_wallet::decode_token_string(&token)?;
     let client = MintClient::new(&mint);
-    let keysets = client.fetch_keysets().await?;
+    let ys: Vec<String> = proofs
+        .iter()
+        .map(|p| {
+            ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
+        })
+        .collect();
+    let (keysets_res, states_res) = tokio::join!(client.fetch_keysets(), client.check_state(&ys));
+    let keysets = keysets_res?;
     ecash_wallet::payment_request::resolve_keysets(&mut proofs, &keysets)?;
     if proofs.is_empty() {
         return Err(CommandError(
@@ -67,13 +74,7 @@ pub async fn ecash_validate_payment(
     if total.saturating_sub(fee) < amount {
         return Err(CommandError("The prepared token no longer covers the merchant's input fees. Keep it in History; do not pay again until it is recovered.".into()));
     }
-    let ys: Vec<String> = proofs
-        .iter()
-        .map(|p| {
-            ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()))
-        })
-        .collect();
-    let states = client.check_state(&ys).await?;
+    let states = states_res?;
     if ys
         .iter()
         .any(|y| states.get(y).map(String::as_str) != Some("UNSPENT"))

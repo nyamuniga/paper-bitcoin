@@ -128,9 +128,10 @@ pub async fn prepare_issue_multimint_note_with_lock(
 
     let hub_client = MintClient::new(hub_mint);
 
-    let (hub_qid, hub_inv) = hub_client.request_mint_quote(total_hub_needed).await?;
-
-    let hub_keyset = hub_client.fetch_keyset().await?;
+    let ((hub_qid, hub_inv), hub_keyset) = tokio::try_join!(
+        hub_client.request_mint_quote(total_hub_needed),
+        hub_client.fetch_keyset(),
+    )?;
     
     let note_seed_hex = state.next_note_seed_hex()?;
     let mut note_deriv = TokenDerivation::from_hex(&note_seed_hex)?;
@@ -426,8 +427,10 @@ pub async fn resume_issue_note(
         });
     }
 
-    state.normalize_proofs_for_persistence();
-    state.save_encrypted(wallet_path, passphrase)?;
+    if !issue_data.child_quotes.is_empty() {
+        state.normalize_proofs_for_persistence();
+        state.save_encrypted(wallet_path, passphrase)?;
+    }
 
     let child_results = futures::future::join_all(child_futures).await;
     let mut first_child_error: Option<anyhow::Error> = None;
