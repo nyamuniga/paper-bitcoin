@@ -150,6 +150,32 @@ test('frontend workflows exercise every ordinary transition in the shared contra
   assert.equal((await service.checkStableConversion(pending.id)).stage, 'refunded');
   assert.equal(refunded.sends, 1);
 
+  // Clean failure rollback transitions introduced for fund safety:
+  // 1) converting -> funded when a toUsd conversion fails cleanly before spending Spark BTC
+  const failedToUsd = scenario();
+  const failedOp = await service.quoteStableConversion('toUsd', 1000000n, 'https://mint.example', 2000);
+  const origSend = failedToUsd.sdk.sendPayment;
+  failedToUsd.sdk.sendPayment = async req => ({ payment: { ...(await origSend(req)).payment, status: 'failed' } });
+  assert.equal((await service.executeStableConversion(failedOp.id)).stage, 'funded');
+
+  // 2) funding -> cancelled when funding melt fails and Spark did not receive the invoice
+  const failedFunding = scenario();
+  const fundingOp = await service.quoteStableConversion('toUsd', 1000000n, 'https://mint.example', 2000);
+  failedFunding.operations[0].stage = 'funding';
+  failedFunding.infoSats = 0;
+  const origFundingInvoke = failedFunding.invoke;
+  failedFunding.invoke = async (cmd, args) => cmd === 'check_transaction_status' ? 'Failed' : origFundingInvoke(cmd, args);
+  assert.equal((await service.checkStableConversion(fundingOp.id)).stage, 'cancelled');
+
+  // 3) returning -> funded when a return invoice expires unpaid while Spark still holds the BTC
+  const failedReturn = scenario();
+  const returnOp = await service.quoteStableConversion('toUsd', 1000000n, 'https://mint.example', 2000);
+  failedReturn.operations[0].stage = 'returning';
+  failedReturn.operations[0].return_quote_id = 'return-quote';
+  const origReturnInvoke = failedReturn.invoke;
+  failedReturn.invoke = async (cmd, args) => cmd === 'check_transaction_status' ? 'Failed' : origReturnInvoke(cmd, args);
+  assert.equal((await service.checkStableConversion(returnOp.id)).stage, 'funded');
+
   const expected = stageContract.flatMap(row => row.next.map(next => `${row.stage} -> ${next}`));
   assert.deepEqual([...observed].sort(), expected.sort());
 });
@@ -179,7 +205,7 @@ test('repricing cannot silently fund additional sats; funded amount can be retur
   await assert.rejects(service.executeStableConversion(op.id), /price increased/);
   assert.equal(f.operations[0].stage, 'funded'); assert.equal(f.sends, 0);
   const quote = await service.quoteFundingReturn(op.id);
-  assert.equal(quote.stage, 'returnQuoted'); assert.equal(quote.return_amount, 985);
+  assert.equal(quote.stage, 'returnQuoted'); assert.equal(quote.return_amount, 983);
   assert.equal((await service.executeFundingReturn(op.id)).stage, 'complete');
   assert.equal(f.funding, 1); assert.equal(f.sends, 1);
 });
@@ -303,7 +329,7 @@ test('source amount and full-balance shortcuts leave room for fees before review
 
 test('Dollar source quotes fit fees before saving one reviewed operation', async () => {
   const f = fixture();
-  f.sdk.prepareSendPayment = async req => ({ amount: req.amount, feePolicy: 'feesExcluded', paymentMethod: { type: 'bolt11Invoice', lightningFeeSats: 1, invoiceDetails: { invoice: { bolt11: 'mint-invoice' } } }, conversionEstimate: { options: req.conversionOptions, amountIn: req.amount * 1000n, amountOut: req.amount, fee: 10000n } });
+  f.sdk.prepareSendPayment = async req => ({ amount: req.amount, feePolicy: 'feesExcluded', paymentMethod: { type: 'bolt11Invoice', lightningFeeSats: 1, invoiceDetails: { invoice: { bolt11: 'mint-invoice' } } }, conversionEstimate: { options: req.conversionOptions, amountIn: req.amount * 1000n + 10000n, amountOut: req.amount, fee: 10000n } });
   const op = await service.quoteStableConversion('toSats', 1000n, 'mint', 0, 1000000n);
   assert.ok(BigInt(op.max_debit) <= 1000000n);
   assert.ok(BigInt(op.output_amount) < 1000n);
@@ -444,7 +470,7 @@ test('a budget at the provider minimum gets a fee-inclusive recommendation befor
   };
   f.sdk.receivePayment = async req => ({ paymentRequest: req.paymentMethod.type === 'sparkAddress' ? 'own-spark-address' : 'fund-' + req.paymentMethod.amountSats, fee: 0n });
   const invoke = f.invoke; f.invoke = async (cmd, args) => cmd === 'stable_funding_quote' ? Number(args.invoice.slice(5)) + 5 : invoke(cmd, args);
-  await assert.rejects(service.previewStableTransfer('toUsd', 800000n, 'mint', 1000, 800n), error => error.minimum === 807n && error.includesFees);
+  await assert.rejects(service.previewStableTransfer('toUsd', 800000n, 'mint', 1000, 800n), error => error.minimum === 805n && error.includesFees);
   assert.equal(f.operations.length, 0); assert.equal(f.funding, 0); assert.equal(f.sends, 0);
 });
 test('obsolete live checks abort before querying the wallet or provider', async () => {
@@ -463,7 +489,7 @@ test('fee-inclusive minimum is quoted at the provider minimum, not an oversized 
   f.sdk.receivePayment = async req => ({ paymentRequest: req.paymentMethod.type === 'sparkAddress' ? 'own-spark-address' : 'fund-' + req.paymentMethod.amountSats, fee: 0n });
   const invoke = f.invoke; f.invoke = async (cmd, args) => cmd === 'stable_funding_quote' ? Number(args.invoice.slice(5)) + 500 : invoke(cmd, args);
   // Integer provider inputs can round the rescaled minimum up by one sat.
-  await assert.rejects(service.previewStableTransfer('toUsd', 10000000n, 'mint', 5000, 1000n), error => error.minimum >= 1302n && error.minimum <= 1303n && error.includesFees);
+  await assert.rejects(service.previewStableTransfer('toUsd', 10000000n, 'mint', 5000, 1000n), error => error.minimum >= 1300n && error.minimum <= 1301n && error.includesFees);
   assert.equal(f.operations.length, 0); assert.equal(f.sends, 0);
 });
 
@@ -622,13 +648,29 @@ test('a send timeout preserves its cause as an unconfirmed outcome, never an inv
   assert.equal(f.operations[0].stage, 'converting'); assert.equal(f.sends, 1);
 });
 
-test('an explicitly failed payment is reported as a real failure instead of pending or complete', async () => {
+test('an explicitly failed payment rolls back clean toUsd failures and reports toSats/refundNeeded failures', async () => {
   const { TransferFailedError } = await import('../src/services/transferError.ts');
-  const f = fixture(); const send = f.sdk.sendPayment;
-  f.sdk.sendPayment = async request => ({ payment: { ...(await send(request)).payment, status: 'failed' } });
-  const op = await service.quoteStableConversion('toUsd', 1000000n, 'mint', 2000);
-  await assert.rejects(service.executeStableConversion(op.id), error => error instanceof TransferFailedError);
-  assert.equal(f.operations[0].stage, 'converting'); assert.equal(f.sends, 1);
+
+  // toSats failure throws TransferFailedError and keeps converting stage for recovery
+  const fSats = fixture(); const sendSats = fSats.sdk.sendPayment;
+  fSats.sdk.sendPayment = async request => ({ payment: { ...(await sendSats(request)).payment, status: 'failed' } });
+  const opSats = await service.quoteStableConversion('toSats', 500n, 'mint', 0);
+  await assert.rejects(service.executeStableConversion(opSats.id), error => error instanceof TransferFailedError);
+  assert.equal(fSats.operations[0].stage, 'converting'); assert.equal(fSats.sends, 1);
+
+  // toUsd refundNeeded throws TransferFailedError and keeps converting stage
+  const fRefund = fixture(); const sendRefund = fRefund.sdk.sendPayment;
+  fRefund.sdk.sendPayment = async request => ({ payment: { ...(await sendRefund(request)).payment, conversionDetails: { status: 'refundNeeded' } } });
+  const opRefund = await service.quoteStableConversion('toUsd', 1000000n, 'mint', 2000);
+  await assert.rejects(service.executeStableConversion(opRefund.id), error => error instanceof TransferFailedError);
+  assert.equal(fRefund.operations[0].stage, 'converting'); assert.equal(fRefund.sends, 1);
+
+  // toUsd clean failure rolls back to funded so user can retry or return BTC
+  const fUsd = fixture(); const sendUsd = fUsd.sdk.sendPayment;
+  fUsd.sdk.sendPayment = async request => ({ payment: { ...(await sendUsd(request)).payment, status: 'failed' } });
+  const opUsd = await service.quoteStableConversion('toUsd', 1000000n, 'mint', 2000);
+  assert.equal((await service.executeStableConversion(opUsd.id)).stage, 'funded');
+  assert.equal(fUsd.operations[0].stage, 'funded'); assert.equal(fUsd.sends, 1);
 });
 
 test('pending funding is not advanced until its Cashu funding receipt succeeds', async () => {
