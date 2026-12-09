@@ -242,7 +242,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
     <BottomSheet
       onClose={onClose}
       aria-label="Transaction details"
-      className="bg-surface-container-high/98 backdrop-blur-2xl rounded-t-[2rem] sm:rounded-3xl w-full max-w-md border-t border-x sm:border border-outline-variant/20 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col relative max-h-[92vh]"
+      className="bg-surface-container-high/98 backdrop-blur-2xl rounded-t-[2rem] sm:rounded-3xl w-full max-w-md border-t border-x sm:border border-outline-variant/20 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.7)] overflow-hidden flex flex-col relative"
     >
       {({ dragHandleProps, closeButtonProps }) => (
         <>

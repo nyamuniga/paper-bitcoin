@@ -42,7 +42,7 @@ export const AddMintModal: React.FC<AddMintModalProps> = ({ onClose }) => {
     <BottomSheet
       onClose={onClose}
       aria-label="Add New Mint"
-      className="bg-surface-container-high/95 backdrop-blur-xl rounded-t-[2rem] sm:rounded-3xl w-full max-w-lg border-t border-x sm:border border-outline-variant/20 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.6)] overflow-hidden flex flex-col relative max-h-[92vh] pb-6 sm:pb-0"
+      className="bg-surface-container-high/95 backdrop-blur-xl rounded-t-[2rem] sm:rounded-3xl w-full max-w-lg border-t border-x sm:border border-outline-variant/20 shadow-[0_16px_48px_-8px_rgba(0,0,0,0.6)] overflow-hidden flex flex-col relative pb-6 sm:pb-0"
     >
       {({ dragHandleProps, closeButtonProps, close }) => (
         <>
