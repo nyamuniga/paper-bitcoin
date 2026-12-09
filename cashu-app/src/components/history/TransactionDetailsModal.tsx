@@ -183,13 +183,13 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
     if (tx.momo_direction === 'SATS_TO_RWF') return 'MoMo Cash Out';
     if (isRequest) return 'Ecash request';
     if (isMint) return 'Lightning Deposit';
-    if (isReceiveEcash) return 'Received eCash';
+    if (isReceiveEcash) return 'Received Ecash';
     if (isReceiveLightning) return 'Lightning Deposit';
     if (isReceiveOnchain) return 'Bitcoin Deposit';
     if (isIssue) return 'Exported Note';
     if (isDeferredRedeem) return 'Saved Note';
     if (isRedeem) return 'Redeemed Note';
-    if (isSend) return 'Sent eCash';
+    if (isSend) return 'Sent Ecash';
     if (isSendOnchain) return 'Bitcoin Payment';
     return isMelt ? 'Lightning Payment' : 'Transaction';
   };
@@ -373,7 +373,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 </div>
               )}
 
-              {/* QR Code for Sent eCash (right below status label) */}
+              {/* QR Code for Sent Ecash (right below status label) */}
               {(isSend || isReceiveEcash) && tokenString && (
                 <div className="mt-4 flex flex-col items-center">
                   <div

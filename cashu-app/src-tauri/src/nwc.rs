@@ -707,13 +707,13 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                 let desc = match tx.tx_type {
                                     TransactionTypeSummary::Mint { .. } => "Minted from Lightning",
                                     TransactionTypeSummary::ReceiveLightning { .. } => "Received Lightning",
-                                    TransactionTypeSummary::ReceiveEcash { .. } => "Received eCash",
+                                    TransactionTypeSummary::ReceiveEcash { .. } => "Received Ecash",
                                     TransactionTypeSummary::ReceiveOnchain { .. } => "Received Bitcoin",
                                     TransactionTypeSummary::Melt { .. } => "Paid Lightning Invoice",
-                                    TransactionTypeSummary::Send { .. } => "Sent eCash",
+                                    TransactionTypeSummary::Send { .. } => "Sent Ecash",
                                     TransactionTypeSummary::SendOnchain { .. } => "Sent Bitcoin",
-                                    TransactionTypeSummary::Issue { .. } => "Issued eCash",
-                                    TransactionTypeSummary::Redeem { .. } => "Redeemed eCash",
+                                    TransactionTypeSummary::Issue { .. } => "Issued Ecash",
+                                    TransactionTypeSummary::Redeem { .. } => "Redeemed Ecash",
                                 };
 
                                 let settled_at = nwc_settled_at_status(&tx.status, tx.timestamp);

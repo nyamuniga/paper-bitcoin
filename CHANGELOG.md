@@ -196,9 +196,9 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
   - `Download SVG / PDF` for exported notes.
   - `Retry Mint` for pending Lightning deposits.
   - `Check Status & Resume` for pending note issuances.
-  - `Check Status & Claim / Recover / Refund` for eCash claims, note redemptions, and Lightning payments.
+  - `Check Status & Claim / Recover / Refund` for Ecash claims, note redemptions, and Lightning payments.
   - `Check Note Spend Status / Check if Claimed` for tracking offline and online proof states.
-  - `Retry Claim` for failed eCash claims.
+  - `Retry Claim` for failed Ecash claims.
 - **Mint Settlement Error Guidance**: For transactions flagged with `FailedMintError` (where proofs were spent by the mint but Lightning invoice routing failed), an explanation alert is rendered in the modal alongside copyable Quote IDs and invoices for mint operator support.
 
 ### 🎨 Unified Icon Alignment
@@ -207,7 +207,7 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
   - Send Action Sheet ("Printable Note").
   - Transaction History Cards & Recent Activity ("Exported Note").
   - Transaction Details Modal hero badge.
-- **Bitcoin (`<Bitcoin />`)**: Replaced lightning bolts (`Zap`) in action menus and the Bitcoin Modal header with the official **₿** symbol, establishing a unified financial triad (`Banknote` for physical cash, `Coins` for eCash tokens, and `Bitcoin` for the base network).
+- **Bitcoin (`<Bitcoin />`)**: Replaced lightning bolts (`Zap`) in action menus and the Bitcoin Modal header with the official **₿** symbol, establishing a unified financial triad (`Banknote` for physical cash, `Coins` for Ecash tokens, and `Bitcoin` for the base network).
 - **Consistent Sizing**: Standardized icon sizes across all bottom action sheets (`size={20}`).
 
 ### ⚡ Note Redemption & Settlement Fixes
@@ -217,7 +217,7 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
 - **Derivation Synchronization**: Preserved correct derivation indices across external invoice redemptions and cross-mint hops.
 
 ### 🔍 Universal Scanner & Vocabulary Standardization
-- **Scan Subtitle**: Updated Scan page header from `"Redeem ecash voucher"` to **`"Scan notes, eCash tokens, or Lightning invoices"`**, clarifying that the scanner universally handles physical notes, Cashu eCash tokens, and Lightning / LNURL invoices.
+- **Scan Subtitle**: Updated Scan page header from `"Redeem ecash voucher"` to **`"Scan notes, Ecash tokens, or Lightning invoices"`**, clarifying that the scanner universally handles physical notes, Cashu Ecash tokens, and Lightning / LNURL invoices.
 - **Vocabulary Consistency**: Completely eradicated the inconsistent term `"voucher"` across all UI strings, loaders, and alerts in favor of `"note"` (for physical ecash) and `"token"` (for digital Cashu tokens).
 - **Issuance Wizard Title**: Renamed Step 1 of the note issuance flow from `"Issue Note"` to **`"Enter Amount"`**, creating a consistent 3-step hierarchy (*Step 1: Enter Amount*, *Step 2: Select Mints*, *Step 3: Confirm & Create*).
 - **Activity Label Clarity**: Standardized activity naming to `"Exported Note"` for physical notes generated, and `"Printable Note"` in the Send menu.

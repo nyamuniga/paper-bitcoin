@@ -83,7 +83,7 @@ export const fulfillMomoTransaction = async ({ transactionId, transactions, oper
         mintErrMessage = String(error);
       }
     }
-    if (!mintSuccess) throw new Error(`Payment succeeded but failed to mint eCash. Please retry from History. Error: ${mintErrMessage}`);
+    if (!mintSuccess) throw new Error(`Payment succeeded but failed to mint Ecash. Please retry from History. Error: ${mintErrMessage}`);
     if (!current()) return;
     transactions.updateById(transactionId, {
       fulfillmentStep: FulfillmentStep.COMPLETED,

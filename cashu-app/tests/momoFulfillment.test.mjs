@@ -76,7 +76,7 @@ test('a failed post-payment mint check retries status without paying again',asyn
 test('exhausted mint attempts preserve recovery, and a later claimed quote avoids another payment',async()=>{
   const f=fixture();f.operations.checkMintStatus=async id=>{f.checks.push(id);return 'Pending';};await f.run();
   assert.equal(f.active.status,'PENDING');assert.equal(f.active.currentPhase,'RECOVERY_REQUIRED');
-  assert.equal(f.checks.length,21);assert.equal(f.waits.length,20);assert.match(f.error,/Payment succeeded but failed to mint eCash/);
+  assert.equal(f.checks.length,21);assert.equal(f.waits.length,20);assert.match(f.error,/Payment succeeded but failed to mint Ecash/);
   f.operations.checkMintStatus=async()=> 'Success';await f.run();
   assert.equal(f.active.status,'COMPLETED');assert.deepEqual(f.payments,['selected-invoice']);
 });
@@ -96,7 +96,7 @@ test('failure saving the post-payment phase preserves recovery before any furthe
 test('an interrupted retry wait enters recovery without another external call',async()=>{
   const f=fixture();f.operations.wait=async()=>{throw new Error('Synthetic interrupted wait');};await f.run();
   assert.equal(f.active.currentPhase,'RECOVERY_REQUIRED');assert.equal(f.checks.length,1);assert.equal(f.payments.length,1);
-  assert.match(f.active.recoveryMessage,/Payment succeeded but failed to mint eCash.*Synthetic interrupted wait/);
+  assert.match(f.active.recoveryMessage,/Payment succeeded but failed to mint Ecash.*Synthetic interrupted wait/);
 });
 test('a saved target can finish without updating a different foreground transfer or error',async()=>{
   const f=fixture();const status=deferred();f.operations.checkMintStatus=()=>status.promise;

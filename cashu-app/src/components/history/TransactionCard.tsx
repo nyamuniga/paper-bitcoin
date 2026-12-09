@@ -61,15 +61,15 @@ export const TransactionCard = React.memo(({ tx, onClick, onSelect, compact = fa
   const getTxTitle = () => {
     if (tx.momo_direction === 'RWF_TO_SATS') return 'MoMo Top Up';
     if (tx.momo_direction === 'SATS_TO_RWF') return 'MoMo Cash Out';
-    if (isRequest) return 'Requested eCash';
+    if (isRequest) return 'Requested Ecash';
     if (isMint) return 'Received Lightning';
-    if (isReceiveEcash) return 'Received eCash';
+    if (isReceiveEcash) return 'Received Ecash';
     if (isReceiveLightning) return 'Received Lightning';
     if (isReceiveOnchain) return 'Received Bitcoin';
     if (isIssue) return 'Exported Note';
     if (isDeferredRedeem) return 'Saved Note';
     if (isRedeem) return 'Redeemed Note';
-    if (isSend) return 'Sent eCash';
+    if (isSend) return 'Sent Ecash';
     if (isMelt) return 'Sent Lightning';
     if (isSendOnchain) return 'Sent Bitcoin';
     return 'Transaction';

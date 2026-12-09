@@ -1,4 +1,4 @@
-//! Pure construction of outgoing eCash records, payloads and responses.
+//! Pure construction of outgoing Ecash records, payloads and responses.
 
 use crate::token::{encode_token_v3, encode_token_v4};
 use anyhow::{anyhow, Result};

@@ -71,7 +71,7 @@ fn pending_send_without_a_request_keeps_the_legacy_omitted_field() {
 
     assert_eq!(transaction.status, TransactionStatus::Pending);
     let TransactionType::Send(data) = &transaction.tx_type else {
-        panic!("expected an eCash send record");
+        panic!("expected an Ecash send record");
     };
     assert!(data.token_string.is_empty());
     assert_eq!(data.payment_request, None);

@@ -144,8 +144,8 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     if (isClaimed && !hasCelebratedClaim && token) {
       setHasCelebratedClaim(true);
       setPaymentAmount(paymentAmount || parsedAmount);
-      setPaymentTitle('eCash Claimed');
-      setPaymentSubtitle('The recipient has claimed your eCash token.');
+      setPaymentTitle('Ecash Claimed');
+      setPaymentSubtitle('The recipient has claimed your Ecash token.');
       setPaymentBadgeLabel('Claimed');
       setPaymentStatus('success');
     }
@@ -207,7 +207,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
           // Fall through to standard service-unavailable toast.
         }
       }
-      toast.error(mintErr || 'Could not create eCash token from mint.');
+      toast.error(mintErr || 'Could not create Ecash token from mint.');
     }
   };
 
@@ -244,7 +244,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     if (received !== null) {
       setReceivedAmount(received);
       setPaymentAmount(received);
-      setPaymentTitle('eCash Received');
+      setPaymentTitle('Ecash Received');
       setPaymentSubtitle('Tokens claimed and balance settled to your wallet.');
       setPaymentBadgeLabel('Received');
       setPaymentStatus('success');
@@ -258,7 +258,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
         lower.includes('could not be recovered');
       if (isAlreadySpent) {
         setPaymentTitle('Token Already Used');
-        setPaymentSubtitle('This eCash token has already been claimed or redeemed.');
+        setPaymentSubtitle('This Ecash token has already been claimed or redeemed.');
         setPaymentErrorMessage(mintErr || 'Tokens are already spent and cannot be claimed again.');
         setPaymentBadgeLabel('Already Spent');
       } else if (isOfflineReceiveError(mintErr)) {
@@ -270,13 +270,13 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
           return;
         } catch {
           setPaymentTitle('Claim Failed');
-          setPaymentSubtitle(mintErr || 'Failed to claim eCash token.');
+          setPaymentSubtitle(mintErr || 'Failed to claim Ecash token.');
           setPaymentErrorMessage(mintErr || 'The mint could not be reached.');
           setPaymentBadgeLabel('Failed');
         }
       } else {
         setPaymentTitle('Claim Failed');
-        setPaymentSubtitle(mintErr || 'Failed to claim eCash token.');
+        setPaymentSubtitle(mintErr || 'Failed to claim Ecash token.');
         setPaymentErrorMessage(mintErr || 'The mint rejected this token proof.');
         setPaymentBadgeLabel('Failed');
       }
@@ -448,7 +448,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
           className="flex justify-between items-center px-5 sm:px-6 py-3 sm:py-4 border-b border-outline-variant/10 relative z-10 cursor-grab active:cursor-grabbing"
         >
           <h2 className="text-headline-sm font-headline-sm text-on-surface flex items-center gap-2">
-            <Coins className="text-primary w-5 h-5" /> eCash
+            <Coins className="text-primary w-5 h-5" /> Ecash
           </h2>
           <button
             type="button"
@@ -559,7 +559,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
                   onPaid={(paidAmount) => {
                     setReceivedAmount(paidAmount);
                     setPaymentAmount(paidAmount);
-                    setPaymentTitle('eCash Received');
+                    setPaymentTitle('Ecash Received');
                     setPaymentSubtitle('Invoice paid and ecash redeemed to your wallet.');
                     setPaymentBadgeLabel('Received');
                     setPaymentStatus('success');
@@ -791,8 +791,8 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
 
   const overlays = (
     <>
-      {sending && <FullScreenLoader title="Creating eCash Token..." message="Preparing your tokens for sending." />}
-      {receiving && <FullScreenLoader title="Receiving eCash..." message="Claiming tokens to your wallet." />}
+      {sending && <FullScreenLoader title="Creating Ecash Token..." message="Preparing your tokens for sending." />}
+      {receiving && <FullScreenLoader title="Receiving Ecash..." message="Claiming tokens to your wallet." />}
       <SovereignStampOverlay
         status={paymentStatus}
         amountSats={paymentAmount}

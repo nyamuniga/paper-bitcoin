@@ -985,7 +985,7 @@ fn prompt_optional_p2pk_lock(state: &WalletState) -> Result<Option<ecash_core::p
 }
 
 async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()> {
-    ui::print_header("Physical eCash Wallet");
+    ui::print_header("Physical Ecash Wallet");
 
     loop {
         let options = vec![

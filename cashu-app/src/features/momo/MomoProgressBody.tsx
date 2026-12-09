@@ -414,7 +414,7 @@ export const MomoProgressBody: React.FC<MomoProgressBodyProps> = ({
                           done: phase === AppPhase.FULFILLING,
                         },
                         {
-                          title: 'Minting eCash',
+                          title: 'Minting Ecash',
                           subtitle: 'Issuing tokens to your wallet',
                           active: phase === AppPhase.FULFILLING,
                           done: false,
@@ -548,7 +548,7 @@ export const MomoProgressBody: React.FC<MomoProgressBodyProps> = ({
                         },
                         {
                           title: 'Funding Transfer',
-                          subtitle: 'Paying Lightning invoice from eCash',
+                          subtitle: 'Paying Lightning invoice from Ecash',
                           active: [AppPhase.AWAITING_INVOICE_PAYMENT, AppPhase.PAYING_INVOICE].includes(phase),
                           done: [AppPhase.INITIATING_PAYOUT, AppPhase.VERIFYING_PAYOUT].includes(phase),
                         },

@@ -1,6 +1,6 @@
 # QR ecash invoices
 
-Use **Receive → Request** to create a single-use Cashu payment request at the selected mint. Requests and their receiving keys are saved in the encrypted wallet before a payable QR is displayed. Open **History → Requested eCash** to resume a request, check its relay inbox, or retry claiming a saved payment after closing or restarting the app. A compatible payer sends an encrypted NIP-17 payment payload to the temporary inbox advertised by the QR.
+Use **Receive → Request** to create a single-use Cashu payment request at the selected mint. Requests and their receiving keys are saved in the encrypted wallet before a payable QR is displayed. Open **History → Requested Ecash** to resume a request, check its relay inbox, or retry claiming a saved payment after closing or restarting the app. A compatible payer sends an encrypted NIP-17 payment payload to the temporary inbox advertised by the QR.
 
 Use the main **Scan** page to review and pay a request. The Send tab receives the scanned request for confirmation. The payment review shows the amount, source mint, combined fees and total, with fee allowances and mint addresses under Payment details. A failed delivery retries the same saved token from History. Relay acknowledgement is not proof of redemption.
 

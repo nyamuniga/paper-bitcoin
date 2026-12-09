@@ -288,7 +288,7 @@ export const useHistory = () => {
         tokenString: cleanToken,
         nostrKey: nostrKey || undefined,
       });
-      toast.success('Successfully claimed eCash!', { id: txId });
+      toast.success('Successfully claimed Ecash!', { id: txId });
       await refreshWallet();
     } catch (e: unknown) {
       toast.error(`Failed to claim: ${e}`, { id: txId });

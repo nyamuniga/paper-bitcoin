@@ -12,11 +12,11 @@ export interface SendEcashFailure {
 
 const messages: Record<SendEcashErrorCode, string> = {
   INVALID_REQUEST: 'Check the amount, mint and payment details before sending.',
-  WALLET_LOCKED: 'Unlock your wallet before sending eCash.',
+  WALLET_LOCKED: 'Unlock your wallet before sending Ecash.',
   INSUFFICIENT_FUNDS: 'There is not enough balance to cover this send and its fees.',
   REVIEW_REQUIRED: 'The fees changed. Review this send before trying again.',
   SERVICE_UNAVAILABLE: 'The mint service is unavailable. Check your connection before trying again.',
-  OUTCOME_UNKNOWN: 'We could not confirm whether an eCash token was created. Check History before sending again.',
+  OUTCOME_UNKNOWN: 'We could not confirm whether an Ecash token was created. Check History before sending again.',
   INTERNAL_ERROR: 'The wallet could not prepare this send. Check your wallet before trying again.',
 };
 

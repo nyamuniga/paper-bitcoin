@@ -97,7 +97,7 @@ export const Scan = () => {
         title={noteInfo || activeTab === 'scan' ? 'Scan' : 'My QR'}
         subtitle={
           noteInfo || activeTab === 'scan'
-            ? 'Scan notes, eCash, Bitcoin, or Lightning'
+            ? 'Scan notes, Ecash, Bitcoin, or Lightning'
             : 'Share your address to receive Lightning payments'
         }
       />

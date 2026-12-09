@@ -256,7 +256,7 @@ export const IssueSummaryStep: React.FC<IssueSummaryStepProps> = ({
                   <p className="text-[12px] text-on-surface-variant font-sans leading-snug">
                     {fundMethod === 'lightning'
                       ? 'Pay note invoice using any external Lightning wallet.'
-                      : 'Deduct amount directly from your current eCash balance.'}
+                      : 'Deduct amount directly from your current Ecash balance.'}
                   </p>
                 </div>
               </div>

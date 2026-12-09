@@ -383,7 +383,7 @@ async fn swap_failure_and_recovery_save_failure_preserve_both_diagnostics() {
     let (saved_mint, saved_proofs) = saved.proofs.iter().next().unwrap();
     assert_eq!(&transaction.mint_url, saved_mint);
     let TransactionType::Send(data) = &transaction.tx_type else {
-        panic!("the durable intent must be an eCash send");
+        panic!("the durable intent must be an Ecash send");
     };
     assert!(data.token_string.is_empty());
     assert_eq!(data.payment_request, None);

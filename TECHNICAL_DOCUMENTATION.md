@@ -1,4 +1,4 @@
-# Physical eCash: Technical Documentation
+# Physical Ecash: Technical Documentation
 
 This document outlines the architecture and mechanics of BitNotes (both the `bitnotes` CLI and the Tauri desktop/mobile app), covering multi-mint Hub-and-Spoke note issuance, NUT-15 redemption, optional NUT-11 P2PK physical notes (`v0x04`), offline verification, fund-safety recovery, and workspace layout.
 

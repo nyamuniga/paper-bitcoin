@@ -444,7 +444,7 @@ Each owner ignores queued triggers and late refreshes after cleanup; an automati
 Run `npm run test:wallet-reconciliation` for build, deterministic service tests and isolated Chrome production-wiring regressions, including existing Mobile Money/fulfillment coverage. Fixtures use synthetic payment/native/Spark boundaries and independent scheduling clocks; no funded execution is performed.
 
 
-### Native eCash send recovery diagnostics
+### Native Ecash send recovery diagnostics
 
 G1 changes only the split-error recovery branch in [send_ecash_operation](src-tauri/src/commands/send.rs). A failed split still leaves its receipt pending and returns OUTCOME_UNKNOWN with the original transaction ID. When the subsequent recovery save succeeds, the original split-error message is unchanged. When that save fails, the returned diagnostic includes both the split error and the save-error chain, explicitly keeps the outcome unknown and says not to resend. The receipt-correlated diagnostic is also written to stderr; no new logging infrastructure is introduced.
 
@@ -453,7 +453,7 @@ The structured v2 error shape and legacy message conversion are unchanged. Front
 The native regression uses an isolated temporary wallet and localhost-only mint responses. After the initial pending intent is saved, the fixture preserves that snapshot and replaces the destination file with a directory to force the later rename/save to fail. It verifies both diagnostics, original receipt identity, pending state and legacy compatibility. The fixture fails during swap preparation and issues only two GETs; it does not simulate a funded swap, real process termination or a mint spending proofs. The frontend regression verifies one dispatch across two attempts after the combined OUTCOME_UNKNOWN error. G2's receive recovery policy is described below.
 
 
-### Native eCash receive recovery diagnostics
+### Native Ecash receive recovery diagnostics
 
 G2 applies the same durability reporting policy to the generic non-spent swap-error branch of [receive_ecash](src-tauri/src/commands/send.rs). The public Tauri command delegates to a private receive_ecash_operation with the same six arguments and unchanged validation/locking/body, apart from that branch. This provides a test seam without moving receive orchestration into the wallet crate; that remains G8.
 
@@ -462,7 +462,7 @@ A failed receive still leaves its receipt pending and returns an error. If its r
 The G1 local-mint/filesystem fixture is shared by both directions. Receive regressions cover a real failed rename after the initial pending receipt was saved and a successful recovery save. They verify pending identity, no new balance credit, both diagnostics on failure and the exact legacy message on a successful save. The synthetic mint fails during preparation with two GET requests, before any funded swap/restore; process-crash recovery is not simulated. G1 assertions remain intact. Special spent-token restore branches, their save calls and the final successful receive path are unchanged. Pure proof selection is described below.
 
 
-### Pure eCash proof selection
+### Pure Ecash proof selection
 
 G3 moves select_exact_proofs from the native send command into [ecash-wallet/src/proof_selection.rs](../crates/ecash-wallet/src/proof_selection.rs). Both existing native send call sites use this pure helper. It accepts borrowed proofs and a target amount, returning copied proof credentials for an exact match or None for the caller's existing swap fallback. It performs no mint requests, wallet mutation, locking or persistence.
 
@@ -471,7 +471,7 @@ The selector preserves the existing stable, largest-first greedy policy, includi
 A remaining-amount calculation replaces sum + proof.amount, preventing u64 addition overflow when large proofs are skipped. The normal selection policy is unchanged, and the already-owned selected proof no longer needs a second clone. [Pure integration tests](../crates/ecash-wallet/tests/proof_selection.rs) cover exact selection, insufficient funds, missing denominations, stable identity and metadata, zero cases, all 64 binary denominations, overflow and an independent subset-sum oracle over 81 small Cashu inventories. Fixtures are synthetic credentials and require no wallet, provider or network. Send/receive orchestration, fees and token encoding remain in their current owners for later G tasks.
 
 
-### Outgoing eCash payloads and send results
+### Outgoing Ecash payloads and send results
 
 G4 moves dual-format token encoding and the serialized SendEcashResult into [ecash-wallet/src/outgoing.rs](../crates/ecash-wallet/src/outgoing.rs). encode_outgoing_tokens creates both sat-denominated formats through the existing encoders, in V3-then-V4 order, before the native command records success. The command continues to store the V3 token in history and saves the wallet before calling into_send_result with the existing transaction ID. The result retains exactly token, token_v3, token_v4 and tx_id; token remains the V3 cashuA value. The command module re-exports the result type for existing Rust callers.
 
@@ -480,7 +480,7 @@ The helper has no wallet, Tauri, storage, clock or network dependency. Existing 
 [Frozen outgoing fixtures](../crates/ecash-wallet/tests/fixtures/outgoing_tokens.json) use synthetic unfunded credentials and an invalid-domain mint. They characterize ordinary proofs, long keyset IDs, object/string witnesses, omission of incomplete DLEQ/wallet-only metadata, empty input and multiple keysets. [Tests](../crates/ecash-wallet/tests/outgoing_tokens.rs) compare V3 bytes and single-keyset V4 bytes exactly. For multiple keysets they compare decoded CBOR after sorting only keyset entries: the existing encoder uses a HashMap and does not promise keyset order. Proof order within a keyset and all other payload fields remain part of the comparison. No encoder implementation or token format is changed.
 
 
-### Pending eCash send records
+### Pending Ecash send records
 
 G5 adds PendingSend in [ecash-wallet/src/outgoing.rs](../crates/ecash-wallet/src/outgoing.rs). Named input fields keep the recovery ID, payment request, selected proofs, amount, fee, timestamp and mint explicit. into_transaction creates the existing Send transaction with an empty token string and Pending status, moving the supplied proof credentials unchanged. It does not generate IDs, read a clock, recalculate fees, normalize proofs or access wallet/storage/network state.
 
@@ -489,7 +489,7 @@ The native command keeps its original tx_send_ ID generation and timestamp sampl
 [Pure record tests](../crates/ecash-wallet/tests/pending_send.rs) check the serialized recovery contract, full proof metadata/order, request presence/omission and caller-supplied identity/scalar boundaries. The existing [native recovery fixture](src-tauri/src/commands/send_tests.rs) also checks the actual encrypted pre-swap snapshot for the original pending identity, amount, fee, mint, empty token and original proofs. That fixture fails during swap preparation with synthetic localhost responses and does not simulate a funded swap or mint spend.
 
 
-### eCash send application operation
+### Ecash send application operation
 
 G6 moves the send workflow to [ecash-wallet/src/send.rs](../crates/ecash-wallet/src/send.rs). send_ecash accepts an exclusively borrowed WalletState, the existing encrypted wallet path/passphrase and a named SendEcashRequest. It owns the original validation, duplicate-request check, fee quoting/caps, exact selection, spent-proof cleanup, swap preparation, durable pending intent, unknown-outcome recovery, token construction and final save in their existing order. It has no Tauri/AppState dependency. Persistence and mint access remain concrete; storage injection is deferred to G9/G10.
 
@@ -500,7 +500,7 @@ The legacy and structured native commands retain their public signatures and sha
 [Standalone operation tests](../crates/ecash-wallet/tests/send_operation.rs) exercise real temporary WalletState/encrypted files without AppState. Duplicate requests retain their existing receipt across all four transaction statuses and mint differences, without another send. Localhost fee fixtures verify review rejection at the initial quote and after a later input-fee increase; an exactly approved later total reaches a durable pending receipt before synthetic swap preparation fails. All fixture requests are GETs, with no funded swap submission. The existing native result/recovery regressions remain, and the new [native lock test](src-tauri/src/commands/send_tests.rs) gates a mint response to prove the guard survives network awaits, another send queues, and both guards are eventually released. Tokio's FIFO handoff is respected by checking the queued send's completion before final lock availability.
 
 
-### Staged eCash receive-input preparation
+### Staged Ecash receive-input preparation
 
 G7 adds [ecash-wallet/src/receive_input.rs](../crates/ecash-wallet/src/receive_input.rs) with three pure boundaries. validate_receive_constraints runs at the original pre-wallet point: it checks complete invoice constraints, byte limits and invoice token/mint/amount validity, leaving ordinary receives undecoded. decode_receive_token runs after authenticated access, the existing Nostr-key update and raw-token receipt lookup; it retains the ordinary Failed to parse token: error context. prepare_receive_input runs after the native mint-metadata read and owns the original strict invoice keyset resolution, permissive legacy/v2 prefix resolution, checked aggregate fee calculation, positive-net guard and post-fee invoice coverage check. Named decoded/prepared values make the data passed between stages explicit.
 
@@ -509,7 +509,7 @@ The helpers use the existing token decoder and invoice validators. URI/whitespac
 [Receive fixtures](../crates/ecash-wallet/tests/fixtures/receive_inputs.json) freeze 26 syntactically valid/malformed synthetic token cases, including V3/V4 wrappers, base64 variants, metadata/witnesses, keyset IDs, missing fields, amount overflow and zero-value inputs. [Pure tests](../crates/ecash-wallet/tests/receive_input.rs) cover those fixtures plus invoice completeness/byte boundaries, resolution policy, aggregate rounding, overflow, fee coverage and post-fee invoice checks. New [native regressions](src-tauri/src/commands/send_tests.rs) characterize error/auth precedence, Nostr update ordering and receipt return before ordinary decoding against the original workflow, then verify the helper integration. No helper fetches mint data or reads wallet/storage/clock state. Locking, receipt ownership, claim/save/swap/restore handling and G2 recovery diagnostics remain native for G8. Fixtures do not establish cryptographic validity or funded mint interoperability.
 
 
-### eCash receive application operation
+### Ecash receive application operation
 
 G8 moves the receive workflow to [ecash-wallet/src/receive.rs](../crates/ecash-wallet/src/receive.rs). `receive_ecash` accepts an exclusively borrowed `WalletState`, the existing encrypted wallet path/passphrase and a named `ReceiveEcashRequest`. For callers that must preserve pre-wallet validation precedence before acquiring a wallet lock, `ReceiveEcashRequest::validate()` runs `validate_receive_constraints` upfront and produces a `ValidatedReceiveRequest` consumed by `receive_ecash_validated`. The operation has no Tauri/AppState dependency; storage and mint access remain concrete for G9–G14.
 
