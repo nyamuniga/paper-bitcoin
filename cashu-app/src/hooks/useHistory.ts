@@ -76,6 +76,7 @@ export const useHistory = () => {
       let status = tx.status;
       let momo_direction: string | undefined = undefined;
       let momo_tx_id: string | undefined = undefined;
+      let momo_phone_number: string | undefined = undefined;
       let momo_recovery_message: string | undefined = undefined;
 
       const isMint = 'Mint' in tx.tx_type;
@@ -114,6 +115,7 @@ export const useHistory = () => {
         if (momoTx) {
           momo_direction = momoTx.direction;
           momo_tx_id = momoTx.id;
+          momo_phone_number = momoTx.momoPhoneNumber || undefined;
           momo_recovery_message = momoTx.recoveryMessage;
           if (momoTx.direction === 'SATS_TO_RWF') {
             const payoutDone =
@@ -138,7 +140,7 @@ export const useHistory = () => {
           ) {
             status = 'Failed' as const;
           }
-          return { ...tx, status, momo_direction, momo_tx_id, momo_recovery_message };
+          return { ...tx, status, momo_direction, momo_tx_id, momo_phone_number, momo_recovery_message };
         }
       }
       return tx;

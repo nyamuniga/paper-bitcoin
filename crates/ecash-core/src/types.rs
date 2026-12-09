@@ -211,6 +211,10 @@ pub struct MeltTransactionData {
     pub change_outputs: Vec<serde_json::Value>,
     #[serde(default)]
     pub change_blinding_sessions_hex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,6 +287,8 @@ pub struct ReceiveLightningTransactionData {
     pub outputs: Vec<serde_json::Value>,
     #[serde(default)]
     pub blinding_sessions_hex: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

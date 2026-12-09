@@ -16,7 +16,7 @@ export interface BitcoinSendOptions {
   readValidation: (destination: string) => LnurlValidationResult | null;
   resolveLnurl: (destination: string) => Promise<{ params: LnurlPayParams | null; error: string | null } | null>;
   fetchInvoice: (callback: string, millisats: number) => Promise<{ pr: string } | null>;
-  payInvoice: (invoice: string, mint: string, onError: (message: string) => void) => Promise<boolean>;
+  payInvoice: (invoice: string, mint: string, onError: (message: string) => void, recipient?: string) => Promise<boolean>;
   estimate: (destination: string, amount: number, mint: string, onError: (message: string) => void) => Promise<OnchainSendEstimate | null>;
   execute: (estimate: OnchainSendEstimate, destination: string, mint: string, onError: (message: string) => void) => Promise<{ txid: string } | null>;
   onError: (message: string) => void;
@@ -187,7 +187,7 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
           invoice = result.pr;
         }
         setPaying(true);
-        success = await latest.current.payInvoice(invoice, token.mint, message => { mintError = message; });
+        success = await latest.current.payInvoice(invoice, token.mint, message => { mintError = message; }, recipient);
       }
       currentAttempt.status = success ? 'success' : 'failed';
       if (success && intent.kind !== 'lightning') {

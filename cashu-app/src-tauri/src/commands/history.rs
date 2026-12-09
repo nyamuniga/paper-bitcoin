@@ -16,6 +16,9 @@ pub enum TransactionTypeSummary {
     Melt {
         quote_id: String,
         proof_count: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recipient: Option<String>,
+        has_invoice: bool,
     },
     Issue {
         quote_id: String,
@@ -39,6 +42,7 @@ pub enum TransactionTypeSummary {
     },
     ReceiveLightning {
         quote_id: String,
+        has_invoice: bool,
     },
     SendOnchain {
         txid: Option<String>,
@@ -74,6 +78,8 @@ impl TransactionSummary {
             TransactionType::Melt(d) => TransactionTypeSummary::Melt {
                 quote_id: d.quote_id.clone(),
                 proof_count: d.proofs.len(),
+                recipient: d.recipient.clone(),
+                has_invoice: d.invoice.as_ref().is_some_and(|s| !s.is_empty()),
             },
             TransactionType::Issue(d) => TransactionTypeSummary::Issue {
                 quote_id: d.quote_id.clone(),
@@ -94,6 +100,7 @@ impl TransactionSummary {
             },
             TransactionType::ReceiveLightning(d) => TransactionTypeSummary::ReceiveLightning {
                 quote_id: d.quote_id.clone(),
+                has_invoice: d.invoice.as_ref().is_some_and(|s| !s.is_empty()),
             },
             TransactionType::SendOnchain(d) => TransactionTypeSummary::SendOnchain {
                 txid: d.txid.clone(),
@@ -127,34 +134,57 @@ pub struct TransactionDetail {
     pub token_string: Option<String>,
     pub proof_count: Option<usize>,
     pub note_serial: Option<String>,
+    pub invoice: Option<String>,
+    pub recipient: Option<String>,
 }
 
 impl TransactionDetail {
     pub fn from_transaction(tx: &Transaction) -> Self {
-        let (token_string, proof_count, note_serial) = match &tx.tx_type {
+        let (token_string, proof_count, note_serial, invoice, recipient) = match &tx.tx_type {
             TransactionType::Send(d) => (
                 (!d.token_string.is_empty()).then(|| d.token_string.clone()),
                 Some(d.proofs.len()),
+                None,
+                None,
                 None,
             ),
             TransactionType::ReceiveEcash(d) => (
                 (!d.token_string.is_empty()).then(|| d.token_string.clone()),
                 None,
                 None,
+                None,
+                None,
             ),
-            TransactionType::Melt(d) => (None, Some(d.proofs.len()), None),
+            TransactionType::Melt(d) => (
+                None,
+                Some(d.proofs.len()),
+                None,
+                d.invoice.clone().filter(|s| !s.is_empty()),
+                d.recipient.clone().filter(|s| !s.is_empty()),
+            ),
+            TransactionType::ReceiveLightning(d) => (
+                None,
+                None,
+                None,
+                d.invoice.clone().filter(|s| !s.is_empty()),
+                None,
+            ),
             TransactionType::Issue(d) => (
                 None,
                 None,
                 d.note.as_ref().map(|n| n.serial.clone()),
+                None,
+                None,
             ),
-            _ => (None, None, None),
+            _ => (None, None, None, None, None),
         };
         Self {
             id: tx.id.clone(),
             token_string,
             proof_count,
             note_serial,
+            invoice,
+            recipient,
         }
     }
 }
@@ -615,5 +645,64 @@ mod tests {
             Some("cashuB_super_long_token_payload")
         );
         assert_eq!(detail.proof_count, Some(0));
+    }
+
+    #[test]
+    fn lightning_summary_strips_invoice_and_detail_recovers_invoice_and_recipient() {
+        let melt_tx = Transaction {
+            id: "melt_1".to_string(),
+            tx_type: TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                quote_id: "q_melt_1".to_string(),
+                proofs: vec![],
+                change_outputs: vec![],
+                change_blinding_sessions_hex: vec![],
+                invoice: Some("lnbc100n1p_synthetic_send_invoice".to_string()),
+                recipient: Some("alice@bit-notes.com".to_string()),
+            }),
+            amount: 100,
+            fee: 2,
+            status: TransactionStatus::Success,
+            timestamp: 1_700_000_001,
+            mint_url: "https://mint.example".to_string(),
+        };
+        let melt_summary_json =
+            serde_json::to_string(&TransactionSummary::from_transaction(&melt_tx)).unwrap();
+        assert!(!melt_summary_json.contains("lnbc100n1p_synthetic_send_invoice"));
+        assert!(melt_summary_json.contains("\"has_invoice\":true"));
+        assert!(melt_summary_json.contains("\"recipient\":\"alice@bit-notes.com\""));
+
+        let melt_detail = TransactionDetail::from_transaction(&melt_tx);
+        assert_eq!(
+            melt_detail.invoice.as_deref(),
+            Some("lnbc100n1p_synthetic_send_invoice")
+        );
+        assert_eq!(melt_detail.recipient.as_deref(), Some("alice@bit-notes.com"));
+
+        let recv_tx = Transaction {
+            id: "recv_ln_1".to_string(),
+            tx_type: TransactionType::ReceiveLightning(
+                ecash_core::types::ReceiveLightningTransactionData {
+                    quote_id: "q_recv_1".to_string(),
+                    outputs: vec![],
+                    blinding_sessions_hex: vec![],
+                    invoice: Some("lnbc500n1p_synthetic_recv_invoice".to_string()),
+                },
+            ),
+            amount: 500,
+            fee: 0,
+            status: TransactionStatus::Success,
+            timestamp: 1_700_000_002,
+            mint_url: "https://mint.example".to_string(),
+        };
+        let recv_summary_json =
+            serde_json::to_string(&TransactionSummary::from_transaction(&recv_tx)).unwrap();
+        assert!(!recv_summary_json.contains("lnbc500n1p_synthetic_recv_invoice"));
+        assert!(recv_summary_json.contains("\"has_invoice\":true"));
+
+        let recv_detail = TransactionDetail::from_transaction(&recv_tx);
+        assert_eq!(
+            recv_detail.invoice.as_deref(),
+            Some("lnbc500n1p_synthetic_recv_invoice")
+        );
     }
 }

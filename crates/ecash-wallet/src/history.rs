@@ -1020,7 +1020,7 @@ mod receipt_tests {
         state.transactions.push(Transaction {
             id: "return-quote".into(),
             tx_type: TransactionType::ReceiveLightning(ReceiveLightningTransactionData {
-                quote_id: "return-quote".into(), outputs: vec![], blinding_sessions_hex: vec![],
+                quote_id: "return-quote".into(), outputs: vec![], blinding_sessions_hex: vec![], invoice: None,
             }),
             amount: 980, fee: 0, status, timestamp: 0, mint_url: "https://mint.invalid".into(),
         });

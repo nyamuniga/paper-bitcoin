@@ -937,6 +937,8 @@ mod tests {
                 proofs: vec![],
                 change_outputs: vec![],
                 change_blinding_sessions_hex: vec![],
+                invoice: None,
+                recipient: None,
             }),
             amount: 100,
             fee: 1,

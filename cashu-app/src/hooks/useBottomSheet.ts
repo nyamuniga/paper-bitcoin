@@ -23,6 +23,8 @@ const INTERACTIVE_DRAG_IGNORE_SELECTOR = 'button, a, input, textarea, select, [r
 const CLICKABLE_TARGET_SELECTOR = 'button, a, label, input, textarea, select, [role="button"], [tabindex]';
 
 let openBottomSheetCount = 0;
+let lockedScrollY = 0;
+let appliedBodyFixedLock = false;
 let cancelPostSwipeRecovery: (() => void) | null = null;
 
 function resolveClickableHtmlElement(rawTarget: EventTarget | null): HTMLElement | null {
@@ -202,16 +204,52 @@ function armPostSwipeTapRecovery() {
 export function registerBottomSheetOpen() {
   openBottomSheetCount++;
   if (openBottomSheetCount === 1) {
+    lockedScrollY =
+      typeof window !== 'undefined'
+        ? (window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0)
+        : 0;
     document.documentElement.classList.add('has-bottom-sheet-open');
     document.body.classList.add('has-bottom-sheet-open');
+    // Some WebKit / WKWebView builds reset window.scrollY to 0 when overflow:hidden is
+    // toggled on the root scrolling element. Preserve the visual offset if that happens.
+    if (lockedScrollY > 0 && typeof window !== 'undefined') {
+      const currentY = window.scrollY || document.documentElement.scrollTop || 0;
+      if (currentY !== lockedScrollY) {
+        document.body.style.position = 'fixed';
+        document.body.style.top = `-${lockedScrollY}px`;
+        document.body.style.left = '0';
+        document.body.style.right = '0';
+        document.body.style.width = '100%';
+        appliedBodyFixedLock = true;
+      }
+    }
   }
 }
 
 export function registerBottomSheetClose() {
   openBottomSheetCount = Math.max(0, openBottomSheetCount - 1);
   if (openBottomSheetCount === 0) {
+    const restoreY = lockedScrollY;
+    const wasFixed = appliedBodyFixedLock;
+    lockedScrollY = 0;
+    appliedBodyFixedLock = false;
+
     document.documentElement.classList.remove('has-bottom-sheet-open');
     document.body.classList.remove('has-bottom-sheet-open');
+
+    if (wasFixed) {
+      document.body.style.position = '';
+      document.body.style.top = '';
+      document.body.style.left = '';
+      document.body.style.right = '';
+      document.body.style.width = '';
+    }
+    if (restoreY > 0 && typeof window !== 'undefined') {
+      const currentY = window.scrollY || document.documentElement.scrollTop || 0;
+      if (currentY !== restoreY) {
+        window.scrollTo(0, restoreY);
+      }
+    }
   }
 }
 

@@ -14,6 +14,8 @@ import { openMempoolTx, openMempoolAddress } from '../../utils/mempool';
 import { writeClipboardText } from '../../utils/clipboard';
 import { useTransactionStore } from '../../store/transactionStore';
 import { useWalletStore } from '../../store/wallet';
+import { useAddressBookStore } from '../../store/addressBookStore';
+import { findMatchingContact, customContactName } from '../../services/contactLookup';
 import { getGlobalNostrPrivateKey } from '../../hooks/useNostr';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -81,29 +83,44 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
         ? tx.tx_type.Issue.quote_id
         : (isReceiveLightning ? tx.tx_type.ReceiveLightning.quote_id : '')));
 
+  const contacts = useAddressBookStore((s) => s.contacts);
+  const isMomo = tx.momo_direction === 'RWF_TO_SATS' || tx.momo_direction === 'SATS_TO_RWF';
+
   const inlineTokenString = isSend
     ? (tx.tx_type.Send?.token_string ?? null)
     : (isReceiveEcash ? (tx.tx_type.ReceiveEcash?.token_string ?? null) : null);
-  const expectsOnDemandToken =
-    !inlineTokenString &&
-    ((isSend && Boolean(tx.tx_type.Send?.has_token)) ||
-      (isReceiveEcash && Boolean(tx.tx_type.ReceiveEcash?.has_token)));
+  const inlineInvoice = isMelt
+    ? (tx.tx_type.Melt?.invoice ?? null)
+    : (isReceiveLightning ? (tx.tx_type.ReceiveLightning?.invoice ?? null) : null);
+  const inlineRecipient = isMelt ? (tx.tx_type.Melt?.recipient ?? null) : null;
+
+  const expectsOnDemandDetail =
+    (!inlineTokenString &&
+      ((isSend && Boolean(tx.tx_type.Send?.has_token)) ||
+        (isReceiveEcash && Boolean(tx.tx_type.ReceiveEcash?.has_token)))) ||
+    (!inlineInvoice &&
+      ((isMelt && Boolean(tx.tx_type.Melt?.has_invoice)) ||
+        (isReceiveLightning && Boolean(tx.tx_type.ReceiveLightning?.has_invoice))));
 
   const [loadedDetail, setLoadedDetail] = useState<{
     id: string;
     token_string: string | null;
     proof_count: number | null;
     note_serial: string | null;
+    invoice: string | null;
+    recipient: string | null;
   } | null>(null);
 
   useEffect(() => {
-    if (!expectsOnDemandToken) return;
+    if (!expectsOnDemandDetail) return;
     let cancelled = false;
     invoke<{
       id: string;
       token_string?: string | null;
       proof_count?: number | null;
       note_serial?: string | null;
+      invoice?: string | null;
+      recipient?: string | null;
     }>('get_transaction_detail', { txId: tx.id })
       .then((detail) => {
         if (!cancelled) {
@@ -112,6 +129,8 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
             token_string: detail.token_string ?? null,
             proof_count: detail.proof_count ?? null,
             note_serial: detail.note_serial ?? null,
+            invoice: detail.invoice ?? null,
+            recipient: detail.recipient ?? null,
           });
         }
       })
@@ -121,10 +140,28 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
     return () => {
       cancelled = true;
     };
-  }, [tx.id, expectsOnDemandToken]);
+  }, [tx.id, expectsOnDemandDetail]);
 
   const tokenString =
     inlineTokenString ?? (loadedDetail?.id === tx.id ? loadedDetail.token_string : null);
+  const lightningInvoice = !isMomo
+    ? (inlineInvoice ?? (loadedDetail?.id === tx.id ? loadedDetail.invoice : null))
+    : null;
+  const lightningRecipient = !isMomo && isMelt
+    ? (inlineRecipient ?? (loadedDetail?.id === tx.id ? loadedDetail.recipient : null))
+    : null;
+  const momoPhone = isMomo ? (tx.momo_phone_number?.trim() || null) : null;
+
+  const momoContact = momoPhone ? findMatchingContact(contacts, 'momo', momoPhone) : null;
+  const momoContactName = customContactName(momoContact, 'momo', momoPhone);
+  const lightningContact = lightningRecipient
+    ? findMatchingContact(contacts, 'lightning', lightningRecipient)
+    : null;
+  const lightningContactName = customContactName(lightningContact, 'lightning', lightningRecipient);
+  const onchainContact = onchainAddress
+    ? findMatchingContact(contacts, 'onchain', onchainAddress)
+    : null;
+  const onchainContactName = customContactName(onchainContact, 'onchain', onchainAddress);
   const meltProofCount: number | null = isMelt
     ? (typeof tx.tx_type.Melt?.proof_count === 'number'
         ? tx.tx_type.Melt.proof_count
@@ -381,6 +418,58 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 <span className="text-body-md font-medium text-on-surface text-right">{getTxLabel()}</span>
               </div>
 
+              {momoPhone && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">
+                      {tx.momo_direction === 'SATS_TO_RWF' ? 'RECIPIENT' : 'MOMO NUMBER'}
+                    </span>
+                    <div className="text-right min-w-0">
+                      {momoContactName ? (
+                        <>
+                          <span className="text-body-md font-medium text-on-surface block truncate">{momoContactName}</span>
+                          <span className="text-xs font-mono text-on-surface-variant block truncate">{momoPhone}</span>
+                        </>
+                      ) : (
+                        <span className="text-body-md font-mono font-medium text-on-surface truncate block">{momoPhone}</span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {lightningRecipient && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">RECIPIENT</span>
+                    <div className="text-right min-w-0">
+                      {lightningContactName ? (
+                        <>
+                          <span className="text-body-md font-medium text-on-surface block truncate">{lightningContactName}</span>
+                          <span className="text-xs font-mono text-on-surface-variant block truncate">{lightningRecipient}</span>
+                        </>
+                      ) : (
+                        <span className="text-body-md font-mono font-medium text-on-surface truncate block">{lightningRecipient}</span>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {!momoPhone && !lightningRecipient && onchainContactName && (
+                <>
+                  <div className="border-b border-outline-variant/15"></div>
+                  <div className="flex justify-between items-center gap-4">
+                    <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">
+                      {isSendOnchain ? 'RECIPIENT' : 'CONTACT'}
+                    </span>
+                    <span className="text-body-md font-medium text-on-surface text-right truncate">{onchainContactName}</span>
+                  </div>
+                </>
+              )}
+
               <div className="border-b border-outline-variant/15"></div>
 
               {/* Compact Date and Time */}
@@ -484,7 +573,75 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 </div>
               )}
 
-              {quoteId && (
+              {momoPhone && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
+                      {tx.momo_direction === 'SATS_TO_RWF' ? 'Recipient Phone' : 'Mobile Money Phone'}
+                    </span>
+                    <span className="font-mono text-xs text-on-surface truncate">
+                      {momoContactName ? `${momoContactName} · ${momoPhone}` : momoPhone}
+                    </span>
+                  </div>
+                  <IconButton
+                    type="button"
+                    onClick={() => copyToClipboard(momoPhone, 'Phone number copied')}
+                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                    aria-label="Copy Phone Number"
+                    title="Copy Phone Number"
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              )}
+
+              {lightningRecipient && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
+                      {lightningRecipient.includes('@') ? 'Lightning Address' : 'LNURL'}
+                    </span>
+                    <span className="font-mono text-xs text-on-surface truncate">
+                      {lightningContactName ? `${lightningContactName} · ${lightningRecipient}` : lightningRecipient}
+                    </span>
+                  </div>
+                  <IconButton
+                    type="button"
+                    onClick={() => copyToClipboard(lightningRecipient, 'Lightning address copied')}
+                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                    aria-label="Copy Lightning Address"
+                    title="Copy Lightning Address"
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              )}
+
+              {lightningInvoice && (
+                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">
+                      Lightning Invoice
+                    </span>
+                    <span className="font-mono text-xs text-on-surface truncate">
+                      {lightningInvoice.length > 32
+                        ? `${lightningInvoice.slice(0, 18)}...${lightningInvoice.slice(-10)}`
+                        : lightningInvoice}
+                    </span>
+                  </div>
+                  <IconButton
+                    type="button"
+                    onClick={() => copyToClipboard(lightningInvoice, 'Invoice copied')}
+                    className="p-2 rounded-xl bg-surface-container-high/80 hover:bg-surface-bright text-on-surface-variant hover:text-on-surface transition-colors flex-shrink-0 border border-outline-variant/20"
+                    aria-label="Copy Lightning Invoice"
+                    title="Copy Lightning Invoice"
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                  </IconButton>
+                </div>
+              )}
+
+              {quoteId && quoteId !== lightningInvoice && (
                 <div className="flex items-center justify-between p-3.5 rounded-2xl bg-surface-container/60 border border-outline-variant/20 shadow-sm">
                   <div className="flex flex-col min-w-0 pr-2">
                     <span className="text-[10px] font-semibold tracking-wider text-on-surface-variant uppercase">

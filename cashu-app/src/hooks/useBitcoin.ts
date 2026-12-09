@@ -30,7 +30,7 @@ export const useBitcoin = (mintUrl?: string) => {
   const payInvoice = async (
     invoice: string,
     overrideMintUrl?: string,
-    opts?: { silent?: boolean; onError?: (message: string) => void }
+    opts?: { silent?: boolean; onError?: (message: string) => void; recipient?: string }
   ) => {
     if (isPayingRef.current) return false;
     const targetMint = overrideMintUrl || mintUrl;
@@ -38,11 +38,10 @@ export const useBitcoin = (mintUrl?: string) => {
     isPayingRef.current = true;
     setPaying(true);
     try {
-      if (targetMint) {
-        await invoke<void>('pay_invoice', { invoice, mintUrl: targetMint });
-      } else {
-        await invoke<void>('pay_invoice', { invoice });
-      }
+      const payload: { invoice: string; mintUrl?: string; recipient?: string } = { invoice };
+      if (targetMint) payload.mintUrl = targetMint;
+      if (opts?.recipient) payload.recipient = opts.recipient;
+      await invoke<void>('pay_invoice', payload);
       if (!opts?.silent) toast.success('Invoice paid successfully!');
       void refreshWallet().catch(() => {});
       return true;

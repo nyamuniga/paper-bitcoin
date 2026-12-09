@@ -294,9 +294,13 @@ html {
 }
 
 /* Prevent background page scroll & pull rubberband when bottom sheet or modal is open */
-html.has-bottom-sheet-open,
-body.has-bottom-sheet-open {
+html.has-bottom-sheet-open {
   overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
+}
+
+body.has-bottom-sheet-open {
   overscroll-behavior: none !important;
   touch-action: none !important;
 }

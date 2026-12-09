@@ -121,6 +121,7 @@ pub(crate) async fn persist_receive_quote(
                 .iter()
                 .map(|(_, sess, _)| sess.to_session_hex())
                 .collect(),
+            invoice: (!invoice.trim().is_empty()).then(|| invoice.clone()),
         }),
         amount,
         fee: 0,

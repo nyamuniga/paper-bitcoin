@@ -343,6 +343,8 @@ pub async fn resume_issue_note(
                 proofs: melt_proofs.clone(),
                 change_outputs: Vec::new(),
                 change_blinding_sessions_hex: Vec::new(),
+                invoice: Some(inv.clone()),
+                recipient: None,
             }),
             amount: *amt,
             fee: *fee,

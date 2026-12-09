@@ -811,6 +811,8 @@ async fn redeem_note_legacy(
             proofs: melt_proofs.clone(),
             change_outputs: Vec::new(),
             change_blinding_sessions_hex: Vec::new(),
+            invoice: Some(external_invoice.to_string()),
+            recipient: None,
         }),
         amount: required_amt,
         fee: fee_reserve,
@@ -1155,6 +1157,11 @@ pub async fn pay_invoice(state: &mut WalletState, wallet_path: &PathBuf, passphr
 
 /// Check the reviewed debit before any proof swap, and persist a caller-supplied recovery ID.
 pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, passphrase: &str, invoice: &str, target_mint: Option<String>, max_total: Option<u64>, recovery_id: Option<String>) -> Result<(u64, String)> {
+    pay_invoice_capped_with_recipient(state, wallet_path, passphrase, invoice, target_mint, max_total, recovery_id, None).await
+}
+
+/// Same as `pay_invoice_capped`, additionally storing an optional recipient label (e.g. Lightning Address / LNURL) on the persisted Melt record.
+pub async fn pay_invoice_capped_with_recipient(state: &mut WalletState, wallet_path: &PathBuf, passphrase: &str, invoice: &str, target_mint: Option<String>, max_total: Option<u64>, recovery_id: Option<String>, recipient: Option<String>) -> Result<(u64, String)> {
     let mut selected_mint = None;
     let mut required_amt = 0;
     let mut fee_reserve = 0;
@@ -1441,6 +1448,9 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
         .collect();
 
     let tx_id = recovery_id.unwrap_or_else(|| format!("tx_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()));
+    let normalized_recipient = recipient
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
     let pending_tx = Transaction {
         id: tx_id.clone(),
         tx_type: TransactionType::Melt(MeltTransactionData {
@@ -1448,6 +1458,8 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
             proofs: melt_proofs.clone(),
             change_outputs: outputs.clone(),
             change_blinding_sessions_hex: change_sessions_hex,
+            invoice: (!invoice.trim().is_empty()).then(|| invoice.trim().to_string()),
+            recipient: normalized_recipient,
         }),
         amount: required_amt,
         fee: fee_reserve,

@@ -75,7 +75,7 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
     },
     readValidation: destination => destination === parsedInput.addressOrInvoice ? lnurlValidation : null,
     resolveLnurl: validateLnurlPay, fetchInvoice: fetchLnurlPayInvoice,
-    payInvoice: (invoice, mint, onError) => payInvoice(invoice, mint, { silent: true, onError }),
+    payInvoice: (invoice, mint, onError, recipient) => payInvoice(invoice, mint, { silent: true, onError, recipient }),
     estimate: (destination, amount, mint, onError) => estimateOnChain(destination, amount, mint, { silent: true, onError }),
     execute: (estimate, destination, mint, onError) => executeOnChain(estimate, destination, mint, { silent: true, onError }),
     onError: message => toast.error(message),

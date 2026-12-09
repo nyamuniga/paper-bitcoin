@@ -72,6 +72,9 @@ export const VirtualizedTransactionList: React.FC<VirtualizedTransactionListProp
     let rafId: number | null = null;
     const syncViewport = () => {
       rafId = null;
+      if (document.documentElement.classList.contains('has-bottom-sheet-open')) {
+        return;
+      }
       const el = containerRef.current;
       const containerTop = el ? el.getBoundingClientRect().top + window.scrollY : 140;
       const nextScrollY = window.scrollY;
