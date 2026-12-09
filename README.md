@@ -1,6 +1,6 @@
 # BitNotes / Physical Ecash
 
-**Current version: 0.1.20.** A Rust implementation of the [Cashu](https://github.com/cashubtc/nuts) blind-signature protocol for physical bearer notes and self-custodial ecash.
+**Current version: 0.2.0.** A Rust implementation of the [Cashu](https://github.com/cashubtc/nuts) blind-signature protocol for physical bearer notes and self-custodial ecash.
 
 ## Overview
 

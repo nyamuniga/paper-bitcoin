@@ -12,8 +12,11 @@ newnotes/
 demo-notes/
 *.local
 *.local.ts
-# Scratch / research notes (not part of the codebase)
+# Scratch / internal working notes (not part of the public repo)
 qr_code_data_compression.md
+/code_review.md
+/HANDOFF.md
+/RELEASE_CHECKS.md
 
 # macOS
 .DS_Store
