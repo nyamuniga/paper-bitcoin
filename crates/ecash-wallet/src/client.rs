@@ -28,8 +28,22 @@ pub struct MintClient {
 static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
 type QuoteKeysets = std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, Vec<KeysetSummary>)>>>;
+type CachedMintInfo = std::sync::Arc<tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>>;
 static QUOTE_KEYSETS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, QuoteKeysets>>> = std::sync::OnceLock::new();
 static QUOTE_COOLDOWNS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> = std::sync::OnceLock::new();
+/// Per NUT-02, a keyset ID is a cryptographic commitment to its public keys and is immutable.
+/// Only non-empty keymaps are cached here so placeholder/error fixtures never pollute the cache.
+static IMMUTABLE_KEYSET_KEYS: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, String), HashMap<u64, String>>>> =
+    std::sync::OnceLock::new();
+static MINT_INFO_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, CachedMintInfo>>> =
+    std::sync::OnceLock::new();
+
+const MAX_IMMUTABLE_KEYSET_ENTRIES: usize = 256;
+const MINT_INFO_TTL_SECS: u64 = 300;
+
+fn immutable_keyset_cache() -> &'static std::sync::Mutex<HashMap<(String, String), HashMap<u64, String>>> {
+    IMMUTABLE_KEYSET_KEYS.get_or_init(Default::default)
+}
 
 fn quote_cooldowns() -> &'static std::sync::Mutex<HashMap<String, std::time::Instant>> {
     QUOTE_COOLDOWNS.get_or_init(Default::default)
@@ -117,8 +131,10 @@ impl MintClient {
         let http = SHARED_HTTP_CLIENT
             .get_or_init(|| {
                 reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(10))
                     .timeout(std::time::Duration::from_secs(60))
-                    .pool_idle_timeout(std::time::Duration::from_secs(30))
+                    .pool_idle_timeout(std::time::Duration::from_secs(90))
+                    .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
                     .build()
                     .unwrap_or_default()
             })
@@ -129,12 +145,73 @@ impl MintClient {
         }
     }
 
+    /// Look up immutable public keys for `(self.url, keyset_id)` from the in-memory cache.
+    pub fn cached_keyset(&self, keyset_id: &str) -> Option<KeysetInfo> {
+        let cache = immutable_keyset_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .get(&(self.url.clone(), keyset_id.to_string()))
+            .filter(|keys| !keys.is_empty())
+            .map(|keys| KeysetInfo {
+                id: keyset_id.to_string(),
+                keys: keys.clone(),
+            })
+    }
+
+    fn cache_keyset_keys(&self, keyset_id: &str, keys: &HashMap<u64, String>) {
+        if keyset_id.is_empty() || keys.is_empty() {
+            return;
+        }
+        let mut cache = immutable_keyset_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let cache_key = (self.url.clone(), keyset_id.to_string());
+        if cache.len() >= MAX_IMMUTABLE_KEYSET_ENTRIES && !cache.contains_key(&cache_key) {
+            if let Some(evict_key) = cache.keys().next().cloned() {
+                cache.remove(&evict_key);
+            }
+        }
+        cache.insert(cache_key, keys.clone());
+    }
+
+    /// Resolve the active sat keyset using freshly fetched `/v1/keysets` summaries when its
+    /// immutable public keys are already cached, falling back to `GET /v1/keys` on a cold miss
+    /// or after a keyset rotation.
+    pub async fn resolve_active_keyset(&self, all_keysets: &[KeysetSummary]) -> Result<KeysetInfo> {
+        let preferred = all_keysets
+            .iter()
+            .find(|ks| ks.active && ks.unit.eq_ignore_ascii_case("sat"))
+            .or_else(|| all_keysets.iter().find(|ks| ks.unit.eq_ignore_ascii_case("sat")))
+            .or_else(|| all_keysets.iter().find(|ks| ks.active))
+            .or_else(|| all_keysets.first());
+
+        if let Some(ks) = preferred {
+            if let Some(cached) = self.cached_keyset(&ks.id) {
+                return Ok(cached);
+            }
+        }
+        self.fetch_keyset().await
+    }
+
     pub async fn fetch_keyset(&self) -> Result<KeysetInfo> {
         let v: serde_json::Value = self.http.get(format!("{}/v1/keys", self.url)).send().await?.json().await?;
         check_api_error(&v, "Mint")?;
         
         let ks_array = v.get("keysets").and_then(|k| k.as_array()).ok_or_else(|| anyhow!("Missing keysets in response: {:?}", v))?;
         if ks_array.is_empty() { return Err(anyhow!("Mint returned empty keysets")); }
+
+        // Opportunistically cache every non-empty keyset returned by `/v1/keys`.
+        for entry in ks_array {
+            if let (Some(id), Some(keys_obj)) = (
+                entry.get("id").and_then(|i| i.as_str()),
+                entry.get("keys").and_then(|k| k.as_object()),
+            ) {
+                let mut entry_keys = HashMap::with_capacity(keys_obj.len());
+                for (amt_str, pk) in keys_obj {
+                    if let (Ok(amt), Some(pk_str)) = (amt_str.parse::<u64>(), pk.as_str()) {
+                        entry_keys.insert(amt, pk_str.to_string());
+                    }
+                }
+                self.cache_keyset_keys(id, &entry_keys);
+            }
+        }
         
         // Prioritize active keyset with unit "sat", then active keyset, then first keyset
         let ks = ks_array.iter()
@@ -157,6 +234,7 @@ impl MintClient {
         for (amt_str, pk) in keys_obj {
             keys.insert(amt_str.parse()?, pk.as_str().ok_or_else(|| anyhow!("Invalid pubkey"))?.to_string());
         }
+        self.cache_keyset_keys(&id, &keys);
         Ok(KeysetInfo { id, keys })
     }
 
@@ -217,19 +295,30 @@ impl MintClient {
                     keys.insert(amt, pk_str.to_string());
                 }
             }
+            self.cache_keyset_keys(id, &keys);
             out.insert(id.to_string(), keys);
         }
         Ok(out)
     }
 
     pub async fn fetch_keyset_by_id(&self, keyset_id: &str) -> Result<KeysetInfo> {
+        if let Some(cached) = self.cached_keyset(keyset_id) {
+            return Ok(cached);
+        }
+
         let mut actual_id = keyset_id.to_string();
-        if (actual_id.starts_with("01") && actual_id.len() == 16) || actual_id.len() != 66 {
+        // Only pre-expand truncated v2 ("01..." < 66 chars) or short (< 16 chars) keyset IDs;
+        // standard 16-char v1 ("00...") IDs can query /v1/keys/{id} directly in 1 RTT.
+        if (actual_id.starts_with("01") && actual_id.len() < 66) || actual_id.len() < 16 {
             if let Ok(keysets) = self.fetch_keysets().await {
                 if let Some(matching) = keysets.iter().find(|ks| {
                     ks.id == actual_id || (actual_id.starts_with("01") && ks.id.starts_with(&actual_id))
                 }) {
                     actual_id = matching.id.clone();
+                    if let Some(cached) = self.cached_keyset(&actual_id) {
+                        self.cache_keyset_keys(keyset_id, &cached.keys);
+                        return Ok(cached);
+                    }
                 }
             }
         }
@@ -288,6 +377,10 @@ impl MintClient {
             keys.insert(amt, pk_str);
         }
 
+        self.cache_keyset_keys(&id, &keys);
+        if keyset_id != id {
+            self.cache_keyset_keys(keyset_id, &keys);
+        }
         Ok(KeysetInfo { id, keys })
     }
 
@@ -338,8 +431,13 @@ impl MintClient {
     }
 
     pub async fn wait_for_quote_paid(&self, quote_id: &str) -> Result<()> {
-        for _ in 0..300 {
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+        const BACKOFF_MS: [u64; 4] = [250, 500, 750, 1000];
+        let mut attempt: usize = 0;
+        while tokio::time::Instant::now() < deadline {
+            let wait_ms = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+            attempt += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             
             let resp = match self.http.get(format!("{}/v1/mint/quote/bolt11/{}", self.url, quote_id)).send().await {
                 Ok(r) => r,
@@ -384,11 +482,17 @@ impl MintClient {
             qv["quote"].as_str().ok_or_else(|| anyhow!("No quote returned"))?.to_string()
         };
 
-        let keysets = self.fetch_keysets().await.unwrap_or_default();
-        let id_mapping: HashMap<String, String> = keysets.into_iter()
-            .filter(|ks| ks.id.starts_with("01") && ks.id.len() == 66)
-            .map(|ks| (ks.id[..16].to_string(), ks.id))
-            .collect();
+        let id_mapping: HashMap<String, String> =
+            if proofs.iter().any(|p| p.id.starts_with("01") && p.id.len() == 16) {
+                let keysets = self.fetch_keysets().await.unwrap_or_default();
+                keysets
+                    .into_iter()
+                    .filter(|ks| ks.id.starts_with("01") && ks.id.len() == 66)
+                    .map(|ks| (ks.id[..16].to_string(), ks.id))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
 
         let mut inputs = Vec::new();
         for p in proofs {
@@ -466,11 +570,13 @@ impl MintClient {
             .unwrap_or_default();
 
         // If the payment is not yet confirmed (e.g. mint returned PENDING or in-flight routing),
-        // poll the quote endpoint for up to 10 seconds to detect settlement.
+        // poll the quote endpoint with progressive backoff (~10s total) to detect settlement quickly.
         if !paid && (is_pending_state || (!paid_bool && !has_preimage)) {
             println!("[MintClient] Melt status is pending or unconfirmed. Polling quote {} on {}...", qid, self.url);
-            for i in 1..=10 {
-                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            const POLL_DELAYS_MS: [u64; 12] = [250, 500, 750, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000];
+            for (idx, &delay_ms) in POLL_DELAYS_MS.iter().enumerate() {
+                let i = idx + 1;
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 if let Ok(resp) = self.http.get(format!("{}/v1/melt/quote/bolt11/{}", self.url, qid)).send().await {
                     if let Ok(qv) = resp.json::<serde_json::Value>().await {
                         let q_state = qv["state"].as_str().unwrap_or("");
@@ -478,7 +584,7 @@ impl MintClient {
                         let q_preimage = qv.get("payment_preimage").and_then(|p| p.as_str()).map(|s| s.to_string());
                         let q_has_preimage = q_preimage.as_ref().map(|p| !p.is_empty()).unwrap_or(false);
 
-                        println!("[MintClient] Poll attempt {}/10 for quote {}: state='{}', paid={}", i, qid, q_state, q_paid);
+                        println!("[MintClient] Poll attempt {}/{} for quote {}: state='{}', paid={}", i, POLL_DELAYS_MS.len(), qid, q_state, q_paid);
 
                         if q_state.eq_ignore_ascii_case("paid") || q_paid || q_has_preimage {
                             println!("[MintClient] Quote {} confirmed PAID via polling!", qid);
@@ -536,12 +642,17 @@ impl MintClient {
             "outputs": outputs
         });
 
-        let mut backoff = std::time::Duration::from_millis(2000);
-        for attempt in 0..2 {
+        const MAX_ATTEMPTS: usize = 5;
+        const MAX_WAIT_SECS: u64 = 60;
+        let mut backoff = std::time::Duration::from_secs(3);
+        for attempt in 0..MAX_ATTEMPTS {
             let resp = self.http.post(format!("{}/v1/restore", self.url))
                 .json(&req).send().await?;
 
             if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                if attempt + 1 >= MAX_ATTEMPTS {
+                    break;
+                }
                 let retry_after_secs = resp.headers()
                     .get("retry-after")
                     .and_then(|h| h.to_str().ok())
@@ -549,17 +660,17 @@ impl MintClient {
                     .unwrap_or(0);
 
                 let wait_time = if retry_after_secs > 0 {
-                    std::time::Duration::from_secs(retry_after_secs + 1)
+                    std::time::Duration::from_secs(std::cmp::min(retry_after_secs + 1, MAX_WAIT_SECS))
                 } else {
-                    backoff
+                    std::cmp::min(backoff, std::time::Duration::from_secs(MAX_WAIT_SECS))
                 };
 
                 println!(
-                    "[MintClient] Rate limited (HTTP 429) on {} /v1/restore. Waiting {:?} (attempt {}/2)...",
-                    self.url, wait_time, attempt + 1
+                    "[MintClient] Rate limited (HTTP 429) on {} /v1/restore. Waiting {:?} (attempt {}/{})...",
+                    self.url, wait_time, attempt + 1, MAX_ATTEMPTS
                 );
                 tokio::time::sleep(wait_time).await;
-                backoff *= 2;
+                backoff = std::cmp::min(backoff * 2, std::time::Duration::from_secs(MAX_WAIT_SECS));
                 continue;
             }
 
@@ -638,13 +749,29 @@ impl MintClient {
     }
 
     pub async fn fetch_info(&self) -> Result<serde_json::Value> {
+        let entry = {
+            let mut entries = MINT_INFO_CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+            if entries.len() >= 32 && !entries.contains_key(&self.url) {
+                if let Some(key) = entries.keys().next().cloned() {
+                    entries.remove(&key);
+                }
+            }
+            entries.entry(self.url.clone()).or_default().clone()
+        };
+        let mut cached = entry.lock().await;
+        if let Some((until, info)) = &*cached {
+            if *until > std::time::Instant::now() {
+                return Ok(info.clone());
+            }
+        }
+
         let mut attempts = 0;
-        loop {
+        let info: serde_json::Value = loop {
             attempts += 1;
             match self.http.get(format!("{}/v1/info", self.url)).send().await {
                 Ok(resp) => {
                     match resp.json().await {
-                        Ok(json) => return Ok(json),
+                        Ok(json) => break json,
                         Err(e) if attempts >= 3 => return Err(anyhow!("Failed to parse info response: {}", e)),
                         Err(_) => {
                             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -659,7 +786,30 @@ impl MintClient {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
             }
+        };
+        *cached = Some((
+            std::time::Instant::now() + std::time::Duration::from_secs(MINT_INFO_TTL_SECS),
+            info.clone(),
+        ));
+        Ok(info)
+    }
+
+    /// Check if the mint supports NUT-11 (Pay-to-Public-Key / P2PK).
+    /// Cashu `/v1/info` advertises `"11": {"supported": true}` (or `"11": true`).
+    pub async fn supports_nut11(&self) -> Result<bool> {
+        let info = self.fetch_info().await?;
+        if let Some(nuts) = info.get("nuts").and_then(|n| n.as_object()) {
+            if let Some(nut11) = nuts.get("11") {
+                if nut11.as_bool() == Some(true) {
+                    return Ok(true);
+                }
+                if nut11.get("supported").and_then(|s| s.as_bool()) == Some(true) {
+                    return Ok(true);
+                }
+                return Ok(false);
+            }
         }
+        Ok(false)
     }
 
     /// Check if the mint supports NUT-15 (Multi-Path Payments).
@@ -722,6 +872,46 @@ impl MintClient {
     }
 }
 
+
+/// Query NUT-11 (P2PK) support concurrently for every URL in `mint_urls`.
+pub async fn check_mints_nut11(mint_urls: &[String]) -> HashMap<String, bool> {
+    let mut checks = Vec::with_capacity(mint_urls.len());
+    for url in mint_urls {
+        let mint_url = url.clone();
+        checks.push(async move {
+            let client = MintClient::new(&mint_url);
+            let supported = client.supports_nut11().await.unwrap_or(false);
+            (mint_url, supported)
+        });
+    }
+    futures::future::join_all(checks).await.into_iter().collect()
+}
+
+/// Verify concurrently that every selected mint advertises NUT-11 (P2PK) support.
+pub async fn verify_mints_support_nut11(mint_urls: &[&str]) -> Result<()> {
+    let mut checks = Vec::with_capacity(mint_urls.len());
+    for &url in mint_urls {
+        let mint_url = url.to_string();
+        checks.push(async move {
+            let client = MintClient::new(&mint_url);
+            match client.supports_nut11().await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(format!("{} (NUT-11 not supported)", mint_url)),
+                Err(e) => Err(format!("{} (failed to query /v1/info: {})", mint_url, e)),
+            }
+        });
+    }
+
+    let results = futures::future::join_all(checks).await;
+    let unsupported: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    if !unsupported.is_empty() {
+        return Err(anyhow!(
+            "Cannot issue P2PK-locked note because the following mint(s) do not support NUT-11: {}",
+            unsupported.join(", ")
+        ));
+    }
+    Ok(())
+}
 
 pub async fn estimate_melt_fee(mint_url: &str, invoice: &str) -> Result<(u64, String)> {
     let client = MintClient::new(mint_url);
@@ -794,16 +984,25 @@ pub struct KeysetSummary {
 #[derive(Clone)]
 pub struct KeysetInfo { pub id: String, pub keys: HashMap<u64, String> }
 
+/// Look up the NUT-02 `input_fee_ppk` for a single proof keyset ID against `keysets`.
+pub fn proof_input_fee_ppk(proof_id: &str, keysets: &[KeysetSummary]) -> u64 {
+    keysets
+        .iter()
+        .find(|ks| {
+            ks.id == proof_id
+                || (proof_id.len() < ks.id.len() && ks.id.starts_with(proof_id))
+                || (ks.id.len() < proof_id.len() && proof_id.starts_with(&ks.id))
+        })
+        .map(|ks| ks.input_fee_ppk)
+        .unwrap_or(0)
+}
+
 /// Calculate total mint input fees in satoshis for a set of proofs according to NUT-02:
 /// fee = ceil(sum(input_fee_ppk) / 1000) = (sum(input_fee_ppk) + 999) / 1000
 pub fn calculate_input_fee(proofs: &[ecash_core::types::Proof], keysets: &[KeysetSummary]) -> u64 {
     let mut total_fee_ppk: u64 = 0;
     for p in proofs {
-        let fee_ppk = keysets.iter()
-            .find(|ks| ks.id == p.id || (p.id.len() < ks.id.len() && ks.id.starts_with(&p.id)) || (ks.id.len() < p.id.len() && p.id.starts_with(&ks.id)))
-            .map(|ks| ks.input_fee_ppk)
-            .unwrap_or(0);
-        total_fee_ppk += fee_ppk;
+        total_fee_ppk += proof_input_fee_ppk(&p.id, keysets);
     }
     if total_fee_ppk > 0 {
         (total_fee_ppk + 999) / 1000
@@ -829,6 +1028,7 @@ mod tests {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while std::time::Instant::now() < until {
                 if let Ok((mut stream, _)) = server.accept() {
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
                     // Drain the complete request before closing the socket. A response
                     // followed by close with an unread POST body can become a TCP reset.
@@ -973,5 +1173,100 @@ mod tests {
         // Proof from 0 fee keyset -> 0 fee
         let proofs_zero = vec![create_proof("01abcdef", 1000); 5];
         assert_eq!(calculate_input_fee(&proofs_zero, &keysets), 0);
+    }
+
+    #[tokio::test]
+    async fn v1_keyset_by_id_uses_single_rtt_and_immutable_cache_handles_rotation() {
+        let ks_a = "009a1f293252f338";
+        let ks_b = "00bbbbbbbbbbbbbb";
+        let body = format!(
+            r#"{{"keysets":[{{"id":"{ks_a}","unit":"sat","keys":{{"1":"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"}}}}]}}"#
+        );
+        let (url, requests) = mint_server(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ));
+        let client = MintClient::new(&url);
+
+        // First fetch for standard 16-char v1 ID must hit only /v1/keys/{id} (1 RTT, no /v1/keysets).
+        let fetched = client.fetch_keyset_by_id(ks_a).await.unwrap();
+        assert_eq!(fetched.id, ks_a);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Repeat fetch_keyset_by_id and resolve_active_keyset hit immutable cache (0 extra RTTs).
+        let cached = client.fetch_keyset_by_id(ks_a).await.unwrap();
+        assert_eq!(cached.keys, fetched.keys);
+        let resolved = client
+            .resolve_active_keyset(&[KeysetSummary {
+                id: ks_a.to_string(),
+                unit: "sat".to_string(),
+                active: true,
+                input_fee_ppk: 0,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(resolved.id, ks_a);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // If fresh /v1/keysets advertises a rotated active keyset ID, resolve_active_keyset misses
+        // cache and fetches /v1/keys from the mint.
+        let _ = client
+            .resolve_active_keyset(&[KeysetSummary {
+                id: ks_b.to_string(),
+                unit: "sat".to_string(),
+                active: true,
+                input_fee_ppk: 0,
+            }])
+            .await
+            .unwrap();
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn mint_info_is_cached_and_single_flighted() {
+        let body = r#"{"name":"MockMint","nuts":{"11":{"supported":true},"15":{"methods":[{"method":"bolt11","unit":"sat"}]}}}"#;
+        let (url, requests) = mint_server(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ));
+        let client = MintClient::new(&url);
+
+        let (nut11, nut15) = tokio::join!(client.supports_nut11(), client.supports_nut15());
+        assert!(nut11.unwrap());
+        assert!(nut15.unwrap());
+        assert!(client.fetch_info().await.is_ok());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn melt_tokens_skips_keysets_fetch_without_short_v2_keyset_ids() {
+        let body = r#"{"paid":true,"payment_preimage":"preimg","change":[]}"#;
+        let (url, requests) = mint_server(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ));
+        let client = MintClient::new(&url);
+        let proofs = vec![Proof {
+            id: "009a1f293252f338".to_string(),
+            amount: 64,
+            secret: "sec".to_string(),
+            c: "02".to_string() + &"11".repeat(32),
+            witness: None,
+            dleq: None,
+            b_prime: None,
+            c_prime: None,
+            derivation_index: 0,
+        }];
+        let (paid, preimage, _) = client
+            .melt_tokens(&proofs, "lnbc1...", Some("quote-1"), None)
+            .await
+            .unwrap();
+        assert!(paid);
+        assert_eq!(preimage.as_deref(), Some("preimg"));
+        // Only POST /v1/melt/bolt11 ran; no redundant GET /v1/keysets.
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

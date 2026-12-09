@@ -11,6 +11,8 @@ use ecash_core::types::PhysicalNote;
 use qrcode::render::svg;
 use qrcode::QrCode;
 
+pub mod sheet;
+
 const BLANK_NOTE_JPG: &[u8] = include_bytes!("../assets/blank-note.jpg");
 //legacy large notes
 // const BLANK_NOTE_LARGE_JPG: &[u8] = include_bytes!("../assets/blank-note-large.jpg");
@@ -23,8 +25,8 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
     let public_bin = ecash_core::compact::encode_public_data(&note.public_data, note.amount_sats, note.block_height)?;
     let full_note_bin = ecash_core::compact::encode_full_note(note)?;
 
-    let pub_qr = qr_bin(&public_bin);
-    let priv_qr = qr_bin(&full_note_bin);
+    let pub_qr = qr_bin(&public_bin)?;
+    let priv_qr = qr_bin(&full_note_bin)?;
 
     let bg_b64 = base64::engine::general_purpose::STANDARD.encode(BLANK_NOTE_JPG);
     //legacy large notes
@@ -60,23 +62,65 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
     } else {
         "#33691E" // Green for Dynamic strategy
     };
-// if(!bg_b64_large.is_empty()){
-//     Ok(build_large_svg(
-//         &bg_b64_large, 
-//         &amount_num,
-//         &amount_unit,
-//         &mint_display,
-//         &note.serial,
-//         &keyset_display,
-//         &issued,
-//         full_hash,
-//         &pub_qr,
-//         &priv_qr,
-//         amt_color,
-//     ))}
+
+    let (subtitle_text, priv_warn_text, mut lock_svg_block, issuer_y_base) =
+        if let Some(ref lock) = note.public_data.p2pk_lock {
+            let short_pk = format_short_npub(&lock.pubkey);
+            let lock_target = if lock.is_multisig() {
+                format!(
+                    "{}-OF-{} MULTISIG ({})",
+                    lock.n_sigs,
+                    1 + lock.extra_pubkeys.len(),
+                    short_pk
+                )
+            } else {
+                short_pk
+            };
+            let refund_line = lock
+                .locktime
+                .map(|lt| {
+                    format!(
+                        r#"<text x="640" y="458" class="lbl">REFUND AFTER</text>
+<text x="760" y="458" class="val">{}</text>"#,
+                        format_utc_date(lt)
+                    )
+                })
+                .unwrap_or_default();
+            let block = format!(
+                r#"<text x="640" y="422" class="lbl">P2PK LOCKED TO</text>
+<text x="640" y="438" class="val">{lock_target}</text>
+{refund_line}"#
+            );
+            let next_y = if lock.locktime.is_some() { 478 } else { 458 };
+            (
+                "P2PK LOCKED NOTE • KEY-GATED REDEMPTION",
+                "SEALED SEED • REQUIRES AUTHORIZED KEY TO REDEEM",
+                block,
+                next_y,
+            )
+        } else {
+            (
+                "BEARER TOKEN • REDEEMABLE FOR BITCOIN",
+                "DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS",
+                String::new(),
+                422,
+            )
+        };
+
+    if let Some(ref att) = note.public_data.issuer_attestation {
+        let short_npub = format_short_npub(&att.issuer_pubkey);
+        let issuer_val_y = issuer_y_base + 16;
+        if !lock_svg_block.is_empty() {
+            lock_svg_block.push('\n');
+        }
+        lock_svg_block.push_str(&format!(
+            r#"<text x="640" y="{issuer_y_base}" class="lbl">SIGNED ISSUER</text>
+<text x="640" y="{issuer_val_y}" class="val">{short_npub}</text>"#
+        ));
+    }
+
     Ok(build_svg(
         &bg_b64,
-        
         &amount_num,
         &amount_unit,
         &mint_display,
@@ -87,6 +131,9 @@ pub fn generate_note_svg(note: &PhysicalNote) -> Result<String, ecash_core::comp
         &pub_qr,
         &priv_qr,
         amt_color,
+        subtitle_text,
+        priv_warn_text,
+        &lock_svg_block,
     ))
 }
 
@@ -96,7 +143,7 @@ use std::io::Write;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 
-fn qr_bin(data: &[u8]) -> String {
+fn qr_bin(data: &[u8]) -> Result<String, ecash_core::compact::EncodeError> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(data).expect("compression failed");
     let compressed_data = encoder.finish().expect("compression finish failed");
@@ -105,14 +152,17 @@ fn qr_bin(data: &[u8]) -> String {
     let final_payload = format!("ECASHZ:{}", b45);
 
     let code = QrCode::with_error_correction_level(final_payload.as_bytes(), qrcode::EcLevel::M)
-        .unwrap_or_else(|_| QrCode::with_error_correction_level(b"Payload too large.", qrcode::EcLevel::L).unwrap());
+        .or_else(|_| {
+            QrCode::with_error_correction_level(final_payload.as_bytes(), qrcode::EcLevel::L)
+        })
+        .map_err(|_| ecash_core::compact::EncodeError::PayloadTooLarge)?;
 
     let svg_str = code
         .render::<svg::Color<'_>>()
         .quiet_zone(true)
         .min_dimensions(144, 144)
         .build();
-    base64::engine::general_purpose::STANDARD.encode(svg_str.as_bytes())
+    Ok(base64::engine::general_purpose::STANDARD.encode(svg_str.as_bytes()))
 }
 
 fn fmt_amount(sats: u64) -> (String, String) {
@@ -135,8 +185,107 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// Encode a 32-byte x-only hex pubkey (or 33-byte compressed SEC1 hex pubkey) as NIP-19 `npub1...`.
+pub fn encode_npub_from_hex(pubkey_hex: &str) -> Option<String> {
+    let trimmed = pubkey_hex.trim();
+    let xonly_hex = match trimmed.len() {
+        64 => trimmed,
+        66 if trimmed.starts_with("02") || trimmed.starts_with("03") => &trimmed[2..],
+        _ => return None,
+    };
+
+    let mut bytes = [0u8; 32];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&xonly_hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+
+    // Convert 8-bit bytes -> 5-bit Bech32 data groups
+    let mut data5 = Vec::with_capacity(52);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in bytes {
+        acc = (acc << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            data5.push(((acc >> bits) & 31) as u8);
+        }
+    }
+    if bits > 0 {
+        data5.push(((acc << (5 - bits)) & 31) as u8);
+    }
+
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const HRP: &str = "npub";
+
+    fn polymod(values: &[u8]) -> u32 {
+        const GEN: [u32; 5] = [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3];
+        let mut chk: u32 = 1;
+        for &v in values {
+            let top = chk >> 25;
+            chk = ((chk & 0x01ff_ffff) << 5) ^ u32::from(v);
+            for (i, g) in GEN.iter().enumerate() {
+                if (top >> i) & 1 != 0 {
+                    chk ^= g;
+                }
+            }
+        }
+        chk
+    }
+
+    let mut poly_input = Vec::with_capacity(HRP.len() * 2 + 1 + data5.len() + 6);
+    for b in HRP.bytes() {
+        poly_input.push(b >> 5);
+    }
+    poly_input.push(0);
+    for b in HRP.bytes() {
+        poly_input.push(b & 31);
+    }
+    poly_input.extend_from_slice(&data5);
+    poly_input.extend_from_slice(&[0u8; 6]);
+
+    let checksum = polymod(&poly_input) ^ 1;
+    let mut out = String::with_capacity(HRP.len() + 1 + data5.len() + 6);
+    out.push_str(HRP);
+    out.push('1');
+    for v in data5 {
+        out.push(CHARSET[v as usize] as char);
+    }
+    for i in 0..6 {
+        let idx = ((checksum >> (5 * (5 - i))) & 31) as usize;
+        out.push(CHARSET[idx] as char);
+    }
+    Some(out)
+}
+
+fn format_short_npub(pubkey_hex: &str) -> String {
+    let full = encode_npub_from_hex(pubkey_hex).unwrap_or_else(|| pubkey_hex.to_string());
+    if full.len() > 22 {
+        format!("{}…{}", &full[..12], &full[full.len() - 8..])
+    } else {
+        full
+    }
+}
+
+/// Format a Unix timestamp (seconds) as `YYYY-MM-DD UTC` without external date crates.
+fn format_utc_date(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02} UTC", year, m, d)
+}
+
 // ─── SVG template ────────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn build_svg(
     bg_b64: &str,
     amount_num: &str,
@@ -149,6 +298,9 @@ fn build_svg(
     pub_qr: &str,
     priv_qr: &str,
     amt_color: &str,
+    subtitle_text: &str,
+    priv_warn_text: &str,
+    lock_svg_block: &str,
 ) -> String {
     format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -249,7 +401,7 @@ RESERVE BANK OF ECASH
 </text>
 
 <text x="740" y="100" class="sub">
-BEARER TOKEN • REDEEMABLE FOR BITCOIN
+{subtitle_text}
 </text>
 
 <!-- ===================================================== -->
@@ -322,6 +474,8 @@ MINT ENDPOINT
 {mint_url}
 </text>
 
+{lock_svg_block}
+
 <!-- ===================================================== -->
 <!-- PRIVATE QR -->
 <!-- FITS RIGHT SQUARE -->
@@ -342,7 +496,7 @@ MINT ENDPOINT
     y="495"
     text-anchor="middle"
     class="warn">
-DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS
+{priv_warn_text}
 </text>
 
 
@@ -400,6 +554,9 @@ DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS
         pub_qr = pub_qr,
         priv_qr = priv_qr,
         amt_color = amt_color,
+        subtitle_text = subtitle_text,
+        priv_warn_text = priv_warn_text,
+        lock_svg_block = lock_svg_block,
     )
 }
 
@@ -530,3 +687,78 @@ DO NOT SHARE THIS CODE. IT CONTROLS THE FUNDS
 //         amt_color = amt_color,
 //     )
 // }
+
+#[cfg(test)]
+mod npub_tests {
+    use super::*;
+
+    #[test]
+    fn encodes_xonly_and_compressed_hex_to_nip19_npub() {
+        let g_xonly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let expected = "npub10xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqpkge6d";
+        assert_eq!(encode_npub_from_hex(g_xonly).as_deref(), Some(expected));
+        assert_eq!(
+            encode_npub_from_hex(&format!("02{g_xonly}")).as_deref(),
+            Some(expected)
+        );
+        assert_eq!(format_short_npub(g_xonly), "npub10xlxvlh…vqpkge6d");
+    }
+
+    #[test]
+    fn renders_both_p2pk_lock_and_signed_issuer_in_svg() {
+        let g_xonly = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        let entries = vec![ecash_core::types::PublicTokenEntry {
+            mint: "https://mint.example".to_string(),
+            proofs: vec![ecash_core::types::PublicProof {
+                amount: 1000,
+                id: "009a1f293253e41e".to_string(),
+                c: "02".to_string() + &"11".repeat(32),
+                c_prime: Some("02".to_string() + &"22".repeat(32)),
+                b_prime: Some("02".to_string() + &"33".repeat(32)),
+                witness: None,
+                dleq: Some(ecash_core::types::Dleq {
+                    e: "44".repeat(32),
+                    s: "55".repeat(32),
+                }),
+                y: Some("02".to_string() + &"66".repeat(32)),
+                derivation_index: 0,
+            }],
+        }];
+        let lock = ecash_core::p2pk::P2pkLock {
+            pubkey: format!("02{g_xonly}"),
+            extra_pubkeys: vec![],
+            n_sigs: 1,
+            locktime: Some(1_800_000_000),
+            refund_pubkeys: vec![],
+        };
+        let validation_hash =
+            ecash_core::dhke::compute_note_validation_hash(&entries, Some(&lock));
+        let note = PhysicalNote {
+            amount_sats: 1000,
+            mint_urls: vec!["https://mint.example".to_string()],
+            serial: "TEST-1234-5678".to_string(),
+            validation_hash: validation_hash.clone(),
+            block_height: 900_000,
+            fee_strategy: "direct".to_string(),
+            public_data: ecash_core::types::PublicNoteData {
+                entries,
+                validation_hash,
+                face_value_sats: 1000,
+                p2pk_lock: Some(lock),
+                issuer_attestation: Some(ecash_core::IssuerAttestation {
+                    issuer_pubkey: g_xonly.to_string(),
+                    signature: "aa".repeat(64),
+                }),
+            },
+            private_data: ecash_core::types::PrivateNoteData {
+                master_seed_hex: "bb".repeat(32),
+            },
+        };
+
+        let svg = generate_note_svg(&note).expect("svg");
+        assert!(svg.contains("P2PK LOCKED TO"));
+        assert!(svg.contains("REFUND AFTER"));
+        assert!(svg.contains("SIGNED ISSUER"));
+        assert!(svg.contains("npub10xlxvlh…vqpkge6d"));
+    }
+}

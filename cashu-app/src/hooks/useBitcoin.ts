@@ -9,10 +9,20 @@ import {
   OnchainSendEstimate,
 } from '../services/sparkService';
 
+interface BitcoinErrorOptions {
+  silent?: boolean;
+  onError?: (message: string) => void;
+}
+
+function reportBitcoinError(message: string, options?: BitcoinErrorOptions) {
+  if (!options?.silent) toast.error(message);
+  options?.onError?.(message);
+}
+
 export const useBitcoin = (mintUrl?: string) => {
   const [paying, setPaying] = useState(false);
   const [requesting, setRequesting] = useState(false);
-  
+
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const isPayingRef = useRef(false);
   const isRequestingRef = useRef(false);
@@ -20,24 +30,23 @@ export const useBitcoin = (mintUrl?: string) => {
   const payInvoice = async (
     invoice: string,
     overrideMintUrl?: string,
-    opts?: { silent?: boolean; onError?: (message: string) => void }
+    opts?: { silent?: boolean; onError?: (message: string) => void; recipient?: string }
   ) => {
     if (isPayingRef.current) return false;
     const targetMint = overrideMintUrl || mintUrl;
-    
+
     isPayingRef.current = true;
     setPaying(true);
     try {
-      if (targetMint) {
-        await invoke('pay_invoice', { invoice, mintUrl: targetMint });
-      } else {
-        await invoke('pay_invoice', { invoice });
-      }
+      const payload: { invoice: string; mintUrl?: string; recipient?: string } = { invoice };
+      if (targetMint) payload.mintUrl = targetMint;
+      if (opts?.recipient) payload.recipient = opts.recipient;
+      await invoke<void>('pay_invoice', payload);
       if (!opts?.silent) toast.success('Invoice paid successfully!');
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return true;
-    } catch (e: any) {
-      const message = String(e?.message ?? e);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : String(e);
       if (!opts?.silent) toast.error(`Payment failed: ${message}`);
       opts?.onError?.(message);
       return false;
@@ -47,22 +56,22 @@ export const useBitcoin = (mintUrl?: string) => {
     }
   };
 
-  const receiveLightning = async (amount: number, overrideMintUrl?: string) => {
+  const receiveLightning = async (amount: number, overrideMintUrl?: string, options?: BitcoinErrorOptions) => {
     if (isRequestingRef.current) return null;
     const targetMint = overrideMintUrl || mintUrl;
     if (!targetMint) {
-      toast.error('No mint specified for receiving');
+      reportBitcoinError('No mint specified for receiving', options);
       return null;
     }
 
     isRequestingRef.current = true;
     setRequesting(true);
     try {
-      const res: any = await invoke('receive_lightning', { mintUrl: targetMint, amount });
-      await refreshWallet();
+      const res = await invoke<{ quote_id: string; invoice: string; amount: number }>('receive_lightning', { mintUrl: targetMint, amount });
+      void refreshWallet().catch(() => {});
       return { quoteId: res.quote_id as string, receiveInvoice: res.invoice as string };
-    } catch (e: any) {
-      toast.error(`Failed to create invoice: ${e}`);
+    } catch (e: unknown) {
+      reportBitcoinError(`Failed to create invoice: ${e}`, options);
       return null;
     } finally {
       setRequesting(false);
@@ -70,11 +79,11 @@ export const useBitcoin = (mintUrl?: string) => {
     }
   };
 
-  const receiveOnChain = async (amountSats?: number, overrideMintUrl?: string) => {
+  const receiveOnChain = async (amountSats?: number, overrideMintUrl?: string, options?: BitcoinErrorOptions) => {
     if (isRequestingRef.current) return null;
     const targetMint = overrideMintUrl || mintUrl;
     if (!targetMint) {
-      toast.error('No mint specified for on-chain deposit');
+      reportBitcoinError('No mint specified for on-chain deposit', options);
       return null;
     }
     const amount = amountSats && amountSats > 0 ? amountSats : 10000;
@@ -83,7 +92,7 @@ export const useBitcoin = (mintUrl?: string) => {
     setRequesting(true);
     try {
       const res = await getDepositAddressSpark(amount, targetMint);
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return {
         boardingAddress: res.address,
         amountSats: res.amount_sats,
@@ -92,8 +101,8 @@ export const useBitcoin = (mintUrl?: string) => {
         quoteId: res.quote_id,
         orderId: res.order_id,
       };
-    } catch (e: any) {
-      toast.error(`Failed to get Bitcoin deposit address: ${e.message || e}`);
+    } catch (e: unknown) {
+      reportBitcoinError(`Failed to get Bitcoin deposit address: ${e instanceof Error ? e.message : String(e)}`, options);
       return null;
     } finally {
       setRequesting(false);
@@ -101,11 +110,11 @@ export const useBitcoin = (mintUrl?: string) => {
     }
   };
 
-  const estimateOnChain = async (address: string, amount: number, overrideMintUrl?: string): Promise<OnchainSendEstimate | null> => {
+  const estimateOnChain = async (address: string, amount: number, overrideMintUrl?: string, options?: BitcoinErrorOptions): Promise<OnchainSendEstimate | null> => {
     if (isRequestingRef.current) return null;
     const targetMint = overrideMintUrl || mintUrl;
     if (!targetMint) {
-      toast.error('No mint specified for on-chain send');
+      reportBitcoinError('No mint specified for on-chain send', options);
       return null;
     }
 
@@ -113,8 +122,8 @@ export const useBitcoin = (mintUrl?: string) => {
     setRequesting(true);
     try {
       return await estimateOnChainSendSpark(address, amount, targetMint);
-    } catch (e: any) {
-      toast.error(`Estimation failed: ${e.message || e}`);
+    } catch (e: unknown) {
+      reportBitcoinError(`Estimation failed: ${e instanceof Error ? e.message : String(e)}`, options);
       return null;
     } finally {
       setRequesting(false);
@@ -122,11 +131,11 @@ export const useBitcoin = (mintUrl?: string) => {
     }
   };
 
-  const executeOnChain = async (estimate: OnchainSendEstimate, address: string, overrideMintUrl?: string) => {
+  const executeOnChain = async (estimate: OnchainSendEstimate, address: string, overrideMintUrl?: string, options?: BitcoinErrorOptions) => {
     if (isPayingRef.current) return null;
     const targetMint = overrideMintUrl || mintUrl;
     if (!targetMint) {
-      toast.error('No mint specified for on-chain send');
+      reportBitcoinError('No mint specified for on-chain send', options);
       return null;
     }
 
@@ -140,11 +149,11 @@ export const useBitcoin = (mintUrl?: string) => {
         targetMint,
         estimate.ark_fee
       );
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       return { txid };
-    } catch (e: any) {
-      toast.error(`On-Chain send failed: ${e.message || e}`);
-      await refreshWallet();
+    } catch (e: unknown) {
+      reportBitcoinError(`On-Chain send failed: ${e instanceof Error ? e.message : String(e)}`, options);
+      void refreshWallet().catch(() => {});
       return null;
     } finally {
       setPaying(false);

@@ -20,7 +20,7 @@ use ecash_encoder::generate_note_svg;
 use ecash_verifier::{OfflineVerifier, VerificationResult};
 use ecash_wallet::{
     generate_mnemonic, mnemonic_to_seed_hex, validate_invoice,
-    issue_multimint_note, pay_invoice, redeem_note, WalletState, DEFAULT_MINT_URL,
+    pay_invoice, redeem_note, WalletState, DEFAULT_MINT_URL,
 };
 
 use inquire::{Select, Text};
@@ -206,6 +206,15 @@ enum Cmd {
         out: PathBuf,
         #[arg(long)]
         direct: bool,
+        /// Optional NUT-11 P2PK recipient public key (npub1... or hex)
+        #[arg(long)]
+        p2pk: Option<String>,
+        /// Optional Unix timestamp after which --refund-pubkey may reclaim the note
+        #[arg(long)]
+        locktime: Option<u64>,
+        /// Optional refund public key (npub1... or hex) valid after --locktime
+        #[arg(long)]
+        refund_pubkey: Option<String>,
     },
     Verify { payload: String },
     Redeem {
@@ -238,7 +247,29 @@ async fn main() -> Result<()> {
             Cmd::Recover         => cmd_recover(&wallet_path),
             Cmd::Migrate         => cmd_migrate(&wallet_path),
             Cmd::Info            => cmd_info(&wallet_path),
-            Cmd::Issue { sats, out, direct } => cmd_issue(&wallet_path, &cli.mint, sats, &out, direct).await,
+            Cmd::Issue {
+                sats,
+                out,
+                direct,
+                p2pk,
+                locktime,
+                refund_pubkey,
+            } => {
+                let p2pk_lock = match p2pk {
+                    Some(pk) => Some(
+                        ecash_core::p2pk::P2pkLock {
+                            pubkey: pk,
+                            extra_pubkeys: Vec::new(),
+                            n_sigs: 1,
+                            locktime,
+                            refund_pubkeys: refund_pubkey.into_iter().collect(),
+                        }
+                        .validated()?,
+                    ),
+                    None => None,
+                };
+                cmd_issue(&wallet_path, &cli.mint, sats, &out, direct, p2pk_lock).await
+            }
             Cmd::Verify { payload }  => cmd_verify(&cli.mint, &payload).await,
             Cmd::Redeem { payload, direct }  => cmd_redeem(&wallet_path, &payload, direct).await,
             Cmd::Pay { invoice }     => cmd_pay(&wallet_path, &invoice).await,
@@ -328,6 +359,7 @@ fn cmd_init(wallet_path: &PathBuf, force: bool) -> Result<()> {
     println!("Deriving encryption key…");
 
     let mut state = WalletState::new(seed_hex, Some(phrase));
+    state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, &passphrase)?;
 
     println!("Wallet created and encrypted.");
@@ -356,6 +388,7 @@ fn cmd_recover(wallet_path: &PathBuf) -> Result<()> {
     println!("Deriving encryption key…");
 
     let mut state = WalletState::new(seed_hex, Some(phrase));
+    state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, &passphrase)?;
 
     println!("Wallet recovered and encrypted.");
@@ -372,6 +405,7 @@ fn cmd_migrate(wallet_path: &PathBuf) -> Result<()> {
 
     let passphrase = prompt_new_passphrase()?;
     println!("Deriving encryption key…");
+    state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, &passphrase)?;
 
     println!("Wallet encrypted successfully.");
@@ -419,6 +453,7 @@ async fn cmd_issue(
     sats: u64,
     out_dir: &PathBuf,
     direct: bool,
+    p2pk_lock: Option<ecash_core::p2pk::P2pkLock>,
 ) -> Result<()> {
     let (mut state, passphrase) = load_wallet(wallet_path)?;
 
@@ -437,22 +472,24 @@ async fn cmd_issue(
         println!("Using direct wallet balance...");
         let pb = ui::progress_spinner("Issuing note directly…");
         let allocs_refs: Vec<(&str, u64)> = allocations.iter().map(|(u, a)| (*u, *a)).collect();
-        let n = ecash_wallet::direct::issue_direct_note(
+        let n = ecash_wallet::direct::issue_direct_note_with_lock(
             &mut state,
             wallet_path,
             &passphrase,
             &allocs_refs,
+            p2pk_lock,
         ).await?;
         pb.finish_and_clear();
         n
     } else {
         let pb = ui::progress_spinner("Preparing note…");
-        issue_multimint_note(
+        ecash_wallet::issue_multimint_note_with_lock(
             &mut state,
             wallet_path,
             &passphrase,
             &allocations,
             ecash_wallet::ReserveStrategy::Static,
+            p2pk_lock,
             |hub_mint, inv, total_sats| async move {
                 pb.finish_and_clear();
                 // Show invoice in a box
@@ -490,13 +527,19 @@ async fn cmd_issue(
     std::fs::write(&bin_path, &public_bin)?;
 
     // Output summary
-    let summary_lines = vec![
+    let mut summary_lines = vec![
         format!("Serial  : {}", note.serial),
         format!("Amount  : {} sats", note.amount_sats),
-        format!("JSON    : {}", json_path.display()),
-        format!("BIN     : {}", bin_path.display()),
-        format!("PDF     : {}", pdf_path.display()),
     ];
+    if let Some(lock) = &note.public_data.p2pk_lock {
+        summary_lines.push(format!("P2PK    : {}", lock.pubkey));
+        if let Some(lt) = lock.locktime {
+            summary_lines.push(format!("Locktime: {}", lt));
+        }
+    }
+    summary_lines.push(format!("JSON    : {}", json_path.display()));
+    summary_lines.push(format!("BIN     : {}", bin_path.display()));
+    summary_lines.push(format!("PDF     : {}", pdf_path.display()));
     ui::print_box(&summary_lines, Some(("✓", "Note issued successfully.")));
     Ok(())
 }
@@ -643,7 +686,7 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
     }
     
     match r {
-        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             lines.push(format!("Serial Number     : {}", serial));
             lines.push(format!("Block height      : {}", decoded.block_height));
             lines.push(format!("Validation hash   : {} (MATCHES)", hash));
@@ -655,10 +698,16 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
             if proof_total_sats > face_value_sats {
                 lines.push(format!("Fee reserve       : {} sats", proof_total_sats - face_value_sats));
             }
+            if let Some(lock) = p2pk_lock {
+                lines.push(format!("P2PK Locked To    : {}", lock.pubkey));
+                if let Some(lt) = lock.locktime {
+                    lines.push(format!("Refund Locktime   : {}", lt));
+                }
+            }
             lines.push(format!("Mints             : {}", mint_urls.join(", ")));
             ui::print_box(&lines, Some(("STATUS", "VALID  (all cryptographic checks passed)")));
         }
-        VerificationResult::ValidUntrusted { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::ValidUntrusted { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             lines.push(format!("Serial Number     : {}", serial));
             lines.push(format!("Block height      : {}", decoded.block_height));
             lines.push(format!("Validation hash   : {} (MATCHES)", hash));
@@ -669,6 +718,12 @@ fn fmt_verbose_result(r: &VerificationResult, decoded: &ecash_core::compact::Dec
             lines.push(format!("Proof total       : {} sats", proof_total_sats));
             if proof_total_sats > face_value_sats {
                 lines.push(format!("Fee reserve       : {} sats", proof_total_sats - face_value_sats));
+            }
+            if let Some(lock) = p2pk_lock {
+                lines.push(format!("P2PK Locked To    : {}", lock.pubkey));
+                if let Some(lt) = lock.locktime {
+                    lines.push(format!("Refund Locktime   : {}", lt));
+                }
             }
             lines.push(format!("Mints             : {}", mint_urls.join(", ")));
             ui::print_box(&lines, Some(("STATUS", "VALID (UNTRUSTED MINT)")));
@@ -854,8 +909,83 @@ async fn cmd_resume(wallet_path: &PathBuf, tx_id: &str) -> Result<()> {
 
 // ─── Interactive mode ─────────────────────────────────────────────────────────
 
+fn build_p2pk_lock_from_inputs(
+    pubkey: &str,
+    locktime_input: &str,
+    refund_pubkey_input: &str,
+) -> Result<ecash_core::p2pk::P2pkLock> {
+    let trimmed_pubkey = pubkey.trim();
+    if trimmed_pubkey.is_empty() {
+        anyhow::bail!("Recipient public key cannot be empty.");
+    }
+    let trimmed_locktime = locktime_input.trim();
+    let locktime = if trimmed_locktime.is_empty() {
+        None
+    } else {
+        Some(
+            trimmed_locktime
+                .parse::<u64>()
+                .context("Locktime must be a valid Unix timestamp in seconds")?,
+        )
+    };
+    let trimmed_refund = refund_pubkey_input.trim();
+    let refund_pubkeys = if trimmed_refund.is_empty() {
+        Vec::new()
+    } else {
+        vec![trimmed_refund.to_string()]
+    };
+    Ok(ecash_core::p2pk::P2pkLock {
+        pubkey: trimmed_pubkey.to_string(),
+        extra_pubkeys: Vec::new(),
+        n_sigs: 1,
+        locktime,
+        refund_pubkeys,
+    }
+    .validated()?)
+}
+
+fn prompt_optional_p2pk_lock(state: &WalletState) -> Result<Option<ecash_core::p2pk::P2pkLock>> {
+    let lock_choice = Select::new(
+        "Lock note to a recipient public key (NUT-11 P2PK)?",
+        vec![
+            "No (Bearer note — anyone can redeem)",
+            "Yes (Lock to recipient npub/hex)",
+        ],
+    )
+    .prompt()?;
+
+    if lock_choice.starts_with("No") {
+        return Ok(None);
+    }
+
+    let pubkey = Text::new("Recipient public key (npub1... or 32/33-byte hex):").prompt()?;
+    let locktime_str = Text::new(
+        "Optional refund locktime (Unix timestamp in seconds, leave blank for none):",
+    )
+    .with_default("")
+    .prompt()?;
+
+    let refund_str = if !locktime_str.trim().is_empty() {
+        let default_refund = state
+            .get_nostr_privkey()
+            .and_then(|privkey| ecash_wallet::p2pk::derive_xonly_pubkey(privkey).ok())
+            .unwrap_or_default();
+        Text::new("Refund public key valid after locktime (npub1... or hex, optional):")
+            .with_default(&default_refund)
+            .prompt()?
+    } else {
+        String::new()
+    };
+
+    Ok(Some(build_p2pk_lock_from_inputs(
+        &pubkey,
+        &locktime_str,
+        &refund_str,
+    )?))
+}
+
 async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()> {
-    ui::print_header("Physical eCash Wallet");
+    ui::print_header("Physical Ecash Wallet");
 
     loop {
         let options = vec![
@@ -935,15 +1065,21 @@ async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()
                     ecash_wallet::ReserveStrategy::Dynamic
                 };
 
+                let p2pk_lock = match prompt_optional_p2pk_lock(&state) {
+                    Ok(lock) => lock,
+                    Err(e) => { println!("Invalid P2PK configuration: {}", e); continue; }
+                };
+
                 let pb = ui::progress_spinner("Issuing note…");
                 let pb_invoice = pb.clone();
 
-                match issue_multimint_note(
+                match ecash_wallet::issue_multimint_note_with_lock(
                     &mut state,
                     wallet_path,
                     &passphrase,
                     &allocations,
                     strategy,
+                    p2pk_lock,
                     move |hub_mint, inv, total_sats| {
                         let pb_invoice = pb_invoice.clone();
 
@@ -989,12 +1125,16 @@ async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()
                             std::fs::write(&pdf_path, generate_note_pdf(&svg).unwrap()).ok();
                         }
                         std::fs::write(&bin_path, &public_bin).ok();
-                        let summary = vec![
-                            format!("Serial : {}", note.serial),
-                            format!("JSON   : {}", json_path.display()),
-                            format!("BIN    : {}", bin_path.display()),
-                            format!("PDF    : {}", pdf_path.display()),
-                        ];
+                        let mut summary = vec![format!("Serial : {}", note.serial)];
+                        if let Some(lock) = &note.public_data.p2pk_lock {
+                            summary.push(format!("P2PK   : {}", lock.pubkey));
+                            if let Some(lt) = lock.locktime {
+                                summary.push(format!("Unlock : {}", lt));
+                            }
+                        }
+                        summary.push(format!("JSON   : {}", json_path.display()));
+                        summary.push(format!("BIN    : {}", bin_path.display()));
+                        summary.push(format!("PDF    : {}", pdf_path.display()));
                         ui::print_box(&summary, Some(("✓", "Note ready for printing.")));
                     }
                     Err(e) => {
@@ -1040,13 +1180,19 @@ async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()
                     allocations.push((*url, amt));
                 }
 
+                let p2pk_lock = match prompt_optional_p2pk_lock(&state) {
+                    Ok(lock) => lock,
+                    Err(e) => { println!("Invalid P2PK configuration: {}", e); continue; }
+                };
+
                 let pb = ui::progress_spinner("Issuing note directly…");
                 let allocs_refs: Vec<(&str, u64)> = allocations.iter().map(|(u, a)| (*u, *a)).collect();
-                match ecash_wallet::direct::issue_direct_note(
+                match ecash_wallet::direct::issue_direct_note_with_lock(
                     &mut state,
                     wallet_path,
                     &passphrase,
                     &allocs_refs,
+                    p2pk_lock,
                 ).await {
                     Ok(note) => {
                         pb.finish_with_message("Note issued directly!");
@@ -1065,12 +1211,16 @@ async fn cmd_interactive(wallet_path: &PathBuf, default_mint: &str) -> Result<()
                             std::fs::write(&pdf_path, generate_note_pdf(&svg).unwrap()).ok();
                         }
                         std::fs::write(&bin_path, &public_bin).ok();
-                        let summary = vec![
-                            format!("Serial : {}", note.serial),
-                            format!("JSON   : {}", json_path.display()),
-                            format!("BIN    : {}", bin_path.display()),
-                            format!("PDF    : {}", pdf_path.display()),
-                        ];
+                        let mut summary = vec![format!("Serial : {}", note.serial)];
+                        if let Some(lock) = &note.public_data.p2pk_lock {
+                            summary.push(format!("P2PK   : {}", lock.pubkey));
+                            if let Some(lt) = lock.locktime {
+                                summary.push(format!("Unlock : {}", lt));
+                            }
+                        }
+                        summary.push(format!("JSON   : {}", json_path.display()));
+                        summary.push(format!("BIN    : {}", bin_path.display()));
+                        summary.push(format!("PDF    : {}", pdf_path.display()));
                         ui::print_box(&summary, Some(("✓", "Note ready for printing.")));
                     }
                     Err(e) => {
@@ -1248,4 +1398,37 @@ pub fn generate_note_pdf(svg_string: &str) -> anyhow::Result<Vec<u8>> {
     ).map_err(|e| anyhow::anyhow!("PDF generation failed: {:?}", e))?;
 
     Ok(pdf_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_p2pk_lock_from_inputs;
+
+    const VALID_XONLY_HEX: &str =
+        "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    const VALID_REFUND_HEX: &str =
+        "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+
+    #[test]
+    fn builds_single_recipient_p2pk_lock_from_cli_inputs() {
+        let lock = build_p2pk_lock_from_inputs(VALID_XONLY_HEX, "", "").unwrap();
+        assert_eq!(lock.pubkey, format!("02{}", VALID_XONLY_HEX));
+        assert_eq!(lock.locktime, None);
+        assert!(lock.refund_pubkeys.is_empty());
+    }
+
+    #[test]
+    fn builds_p2pk_lock_with_locktime_and_refund_key() {
+        let lock =
+            build_p2pk_lock_from_inputs(VALID_XONLY_HEX, "1893456000", VALID_REFUND_HEX).unwrap();
+        assert_eq!(lock.pubkey, format!("02{}", VALID_XONLY_HEX));
+        assert_eq!(lock.locktime, Some(1893456000));
+        assert_eq!(lock.refund_pubkeys, vec![format!("02{}", VALID_REFUND_HEX)]);
+    }
+
+    #[test]
+    fn rejects_invalid_locktime_or_empty_pubkey() {
+        assert!(build_p2pk_lock_from_inputs("", "", "").is_err());
+        assert!(build_p2pk_lock_from_inputs(VALID_XONLY_HEX, "not-a-timestamp", "").is_err());
+    }
 }

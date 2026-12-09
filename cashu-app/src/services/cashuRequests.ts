@@ -58,6 +58,10 @@ export function extractCashuToken(value: string): string {
   return token;
 }
 
+type DecodedTransports = ReturnType<typeof decodePaymentRequest>['transport'];
+const cachedRawTransports = new WeakMap<CashuPaymentRequest, { encoded: string; transports: DecodedTransports }>();
+const cachedQrTransports = new WeakMap<CashuPaymentRequest, { encoded: string; pubkey: string; relays: string[] }>();
+
 export function parseCashuRequest(value: string): CashuPaymentRequest {
   let encoded = value.trim().replace(/^cashu:(\/\/)?/i, '');
   if (encoded.length > MAX_PAYLOAD) throw new Error('Cashu payload is too large.');
@@ -100,7 +104,9 @@ export function parseCashuRequest(value: string): CashuPaymentRequest {
   if (request.mints && (!request.mints.length || request.mints.some(m => {
     try { return new URL(m).protocol !== 'https:'; } catch { return true; }
   }))) throw new Error('The merchant supplied an invalid mint list.');
-  return { encoded, id: request.id, amount, description: request.description, mints: request.mints, pubkey };
+  const parsed: CashuPaymentRequest = { encoded, id: request.id, amount, description: request.description, mints: request.mints, pubkey };
+  cachedRawTransports.set(parsed, { encoded, transports: request.transport });
+  return parsed;
 }
 
 export function isCashuRequest(value: string): boolean {
@@ -118,7 +124,14 @@ export function paymentRequestKey(request: CashuPaymentRequest): string {
 }
 
 export function qrRequestTransport(request: CashuPaymentRequest): { pubkey: string; relays: string[] } {
-  const transports = decodePaymentRequest(request.encoded).transport || [];
+  const cached = cachedQrTransports.get(request);
+  if (cached && cached.encoded === request.encoded) {
+    return { pubkey: cached.pubkey, relays: [...cached.relays] };
+  }
+  const cachedRaw = cachedRawTransports.get(request);
+  const transports = (cachedRaw && cachedRaw.encoded === request.encoded
+    ? cachedRaw.transports
+    : decodePaymentRequest(request.encoded).transport) || [];
   for (const transport of transports) {
     if (transport.type !== 'nostr' || !transport.tags?.some(tag => tag[0] === 'n' && tag.slice(1).includes('17'))) continue;
     const decoded = nip19.decode(transport.target);
@@ -133,6 +146,7 @@ export function qrRequestTransport(request: CashuPaymentRequest): { pubkey: stri
           /^(localhost|0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[)/i.test(url.hostname) || url.hostname.endsWith('.local');
       } catch { return true; }
     })) throw new Error('The invoice supplied an unsupported delivery relay.');
+    cachedQrTransports.set(request, { encoded: request.encoded, pubkey: decoded.data.pubkey, relays: [...relays] });
     return { pubkey: decoded.data.pubkey, relays };
   }
   throw new Error('This QR invoice has no supported encrypted delivery transport. Ask for a Nostr payment request.');

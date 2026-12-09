@@ -2,6 +2,44 @@
 
 All notable changes to the Bitnotes / Physical Ecash project will be documented in this file.
 
+## [Unreleased]
+
+## [0.2.0] - 2026-12-09
+
+### Added
+- **Optional NUT-11 P2PK Multi-Mint Physical Notes (`v0x04`):** Issue single- or multi-mint paper notes optionally locked to a recipient secp256k1/Nostr (`npub`) public key, with optional locktime expiry and issuer refund key across both Lightning-funded (Hub-and-Spoke) and direct wallet-balance issuance, plus CLI flags (`--p2pk`, `--locktime`, `--refund-pubkey`) and interactive CLI prompts.
+- **Offline Verification & Schnorr Witness Redemption for P2PK Notes:** Public QR offline verification validates NUT-12 DLEQ proofs and lock-bound validation hashes without requiring a private key; redemption enforces recipient/refund authorization and attaches BIP-340 Schnorr witnesses automatically across direct sweeps, NUT-15 MPP melts, and legacy consolidation melts.
+- **Circular-Economy Physical Notes & Batch Printing:** Added issuer attestation (`npub` formatting on printed notes, own-issuer recognition, and issuer Lightning Address resolution), printable batch cut-sheet PDFs with embedded artwork, polished verification checklists, and mobile-responsive batch summary/success screens.
+- **Offline Ecash Pocket Change & Suggestions:** Online receives and swaps proactively maintain a `2×` buffer of `1`–`64` sat denominations (`split_for_pocket_change`), and offline sends suggest verified nearest lower/higher sendable amounts (`nearest_offline_amounts`) when exact proofs are unavailable.
+- **Lightning Address Domain Migration & Branded QR Export:** Added Lightning Address migration to `bit-notes.com` with offline handle preservation, styled Lightning Address QR cards, icon actions, and branded PNG export.
+- **Transaction History Filtering & Richer Details:** Replaced the manual refresh button on History with a filter sheet (direction, type, status, timeframe) and active filter chips, and added MoMo recipient phone numbers, Lightning invoices/addresses, and Address Book contact matching to transaction details.
+- **Conversion Review Fee Breakdown:** Protected conversion reviews display `Estimated spend`, `Fees`, and `Movement buffer` separately.
+- **Website Updates:** Replaced How It Works with an interactive multi-mint issuance and redemption animation, and added Umami download tracking and GitHub Releases download helpers.
+
+### Changed
+- **Send/Receive Performance Overhaul (Tiers 0–3):**
+  - Cached Argon2id wallet encryption keys, switched wallet backups to O(1) hard links, eliminated redundant wallet saves and mint metadata RTTs, and added an exact-proof melt fast-path.
+  - Parallelized multi-mint operations, eliminated O(N) scaling bottlenecks in proof/DLEQ/P2PK paths, added lock-free `Arc<WalletReadSnapshot>` reads, and reused NWC clients.
+  - Added per-relay Nostr delivery racing, fixed NIP-59 push notifications, coalesced wallet refreshes, deduplicated history fetches, and sped up Ecash/scan/QR flows.
+  - Optimized Spark (warm SDK, parallel setup, event-driven settlement waits), Stable conversions (cached Spark address, parallel setup), MoMo (Blink prefetch, parallel entry, journal coalescing), zero-ms paste/scan LNURL validation, active Lightning QR polling, and progressive mint settlement backoff.
+- **Virtualized History & Compact Summary/Detail IPC:** Added compact `TransactionSummary` IPC with on-demand `get_transaction_detail` loading and a zero-dependency virtualized transaction list capable of scrolling smoothly through thousands of transactions.
+- **Send/Receive Action Menu, Navigation & Visual Polish:** Clarified Send/Receive action menus and Mobile Money titles, redesigned the Home BTC/USD swipeable balance carousel with sub-cent fiat display, scoped floating bottom navigation to bottom-nav routes, standardized safe-area-aware bottom-sheet max heights (`90dvh` mobile / `85dvh` desktop), and standardized `Ecash` spelling across the app and docs.
+- **Mint Discovery Registry:** Switched public mint discovery in `DiscoverMints` to `audit.imf.gg`.
+- **Codebase Cleanup, Bundle Splitting & Guardrails:** Removed dead code, unused assets, and obsolete dependencies; finalized clean-code separation for wallet operations/storage (`WalletStorage`, explicit `normalize_proofs_for_persistence()`), split initial entry JS below Vite's 500 kB threshold (`1,623 kB` → `310.85 kB` largest JS chunk, 0 warnings), and added CI guardrails (`check:format`, `check:boundaries`, `check:no-any`, `check:release`).
+
+### Fixed
+- **Fund-Safety Hardening:** Hardened state persistence, recovery paths, and guards across the wallet engine, Mobile Money, physical notes, conversions, Bitcoin, NWC, and Ecash flows, plus NUT-09 wallet recovery, quoted Spark sweep preservation, and explicit save-failure diagnostics.
+- **History Navigation Glitch & Scroll Preservation:** Fixed the transition glitch when navigating to `/history` and preserved list scroll position when opening and closing transaction details.
+- **Pending Lightning Reconciliation & Backoff:** Fixed stuck pending Lightning transactions by adding `Mint` polling, limiting Cashu polling suppression strictly to active in-flight foreground MoMo transfers, and adding age-based intervals with exponential error backoff (capped at 60s).
+- **Conversion Quote Fitting:** Stopped double-counting swap fees in quote fitting, tightened funding quotes, and preserved valid quotes when an upward adjustment overshoots.
+- **Scanner, Bottom Sheets & Build Stability:** Added camera cleanup guards, prevented batch sweep tray overlap, surfaced invoice QR errors cleanly with re-scan support and QR-only camera filtering, fixed UR progress pill sizing on Scan, preserved immediate taps after Android bottom-sheet pull-down, and ensured the `Buffer` polyfill initializes before `vendor-ur` and `cbor-sync`.
+
+## [0.1.20] - Source metadata alignment
+
+### Fixed
+
+- Aligned app, Tauri, workspace, lockfile and website release metadata at 0.1.20. This records source preparation; it does not establish publication or availability of the corresponding app artifacts.
+
 ## [0.1.19] - 2026-11-13
 
 ## Changed
@@ -170,9 +208,9 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
   - `Download SVG / PDF` for exported notes.
   - `Retry Mint` for pending Lightning deposits.
   - `Check Status & Resume` for pending note issuances.
-  - `Check Status & Claim / Recover / Refund` for eCash claims, note redemptions, and Lightning payments.
+  - `Check Status & Claim / Recover / Refund` for Ecash claims, note redemptions, and Lightning payments.
   - `Check Note Spend Status / Check if Claimed` for tracking offline and online proof states.
-  - `Retry Claim` for failed eCash claims.
+  - `Retry Claim` for failed Ecash claims.
 - **Mint Settlement Error Guidance**: For transactions flagged with `FailedMintError` (where proofs were spent by the mint but Lightning invoice routing failed), an explanation alert is rendered in the modal alongside copyable Quote IDs and invoices for mint operator support.
 
 ### 🎨 Unified Icon Alignment
@@ -181,7 +219,7 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
   - Send Action Sheet ("Printable Note").
   - Transaction History Cards & Recent Activity ("Exported Note").
   - Transaction Details Modal hero badge.
-- **Bitcoin (`<Bitcoin />`)**: Replaced lightning bolts (`Zap`) in action menus and the Bitcoin Modal header with the official **₿** symbol, establishing a unified financial triad (`Banknote` for physical cash, `Coins` for eCash tokens, and `Bitcoin` for the base network).
+- **Bitcoin (`<Bitcoin />`)**: Replaced lightning bolts (`Zap`) in action menus and the Bitcoin Modal header with the official **₿** symbol, establishing a unified financial triad (`Banknote` for physical cash, `Coins` for Ecash tokens, and `Bitcoin` for the base network).
 - **Consistent Sizing**: Standardized icon sizes across all bottom action sheets (`size={20}`).
 
 ### ⚡ Note Redemption & Settlement Fixes
@@ -191,7 +229,7 @@ checkStatus now propagates a permanent flag on non-retryable ProxyRequestErrors 
 - **Derivation Synchronization**: Preserved correct derivation indices across external invoice redemptions and cross-mint hops.
 
 ### 🔍 Universal Scanner & Vocabulary Standardization
-- **Scan Subtitle**: Updated Scan page header from `"Redeem ecash voucher"` to **`"Scan notes, eCash tokens, or Lightning invoices"`**, clarifying that the scanner universally handles physical notes, Cashu eCash tokens, and Lightning / LNURL invoices.
+- **Scan Subtitle**: Updated Scan page header from `"Redeem ecash voucher"` to **`"Scan notes, Ecash tokens, or Lightning invoices"`**, clarifying that the scanner universally handles physical notes, Cashu Ecash tokens, and Lightning / LNURL invoices.
 - **Vocabulary Consistency**: Completely eradicated the inconsistent term `"voucher"` across all UI strings, loaders, and alerts in favor of `"note"` (for physical ecash) and `"token"` (for digital Cashu tokens).
 - **Issuance Wizard Title**: Renamed Step 1 of the note issuance flow from `"Issue Note"` to **`"Enter Amount"`**, creating a consistent 3-step hierarchy (*Step 1: Enter Amount*, *Step 2: Select Mints*, *Step 3: Confirm & Create*).
 - **Activity Label Clarity**: Standardized activity naming to `"Exported Note"` for physical notes generated, and `"Printable Note"` in the Send menu.

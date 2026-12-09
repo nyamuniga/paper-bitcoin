@@ -10,14 +10,14 @@ export interface UpdateInfo {
   websiteUrl: string;
 }
 
-export const BITNOTES_WEBSITE_URL = 'https://bit-notes.com';
-export const UPDATE_DISMISSED_SESSION_KEY = 'bitnotes_update_dismissed_session';
+const BITNOTES_WEBSITE_URL = 'https://bit-notes.com';
+const UPDATE_DISMISSED_SESSION_KEY = 'bitnotes_update_dismissed_session';
 
 /**
  * Compare two semver strings (e.g. "0.1.8" vs "0.1.7", handles optional leading "v").
  * Returns true if latest > current.
  */
-export function isNewerVersion(latest: string, current: string): boolean {
+function isNewerVersion(latest: string, current: string): boolean {
   if (!latest || !current) return false;
   const clean = (v: string) => v.replace(/^v/i, '').trim();
   const latestParts = clean(latest).split('.').map((n) => parseInt(n, 10) || 0);
@@ -36,7 +36,7 @@ export function isNewerVersion(latest: string, current: string): boolean {
 /**
  * Get current running version of the app from Tauri runtime with fallback.
  */
-export async function getCurrentAppVersion(): Promise<string> {
+async function getCurrentAppVersion(): Promise<string> {
   try {
     const version = await getVersion();
     if (version) return version;
@@ -47,7 +47,7 @@ export async function getCurrentAppVersion(): Promise<string> {
 /**
  * Fetch the latest release info from GitHub releases or repository package.json.
  */
-export async function fetchLatestRelease(): Promise<{ version: string; name?: string; body?: string } | null> {
+async function fetchLatestRelease(): Promise<{ version: string; name?: string; body?: string } | null> {
   // Method 1: Check GitHub Releases API
   try {
     const response = await fetch('https://api.github.com/repos/nyamuniga/paper-bitcoin/releases/latest', {

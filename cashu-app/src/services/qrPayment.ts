@@ -15,11 +15,58 @@ export async function deliverQrPayment(rawV3Token: string, requestId: string | u
   const pool = new SimplePool();
   const signAuth = async (template: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(template, secret);
   const event = wrapEvent(secret, { publicKey: target.pubkey }, payload);
-  try {
-    const connections = await Promise.allSettled(target.relays.map(url => pool.ensureRelay(url, { connectionTimeout: 6000 })));
-    const relays = connections.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-    if (!relays.length) throw new Error('Cannot connect to the receiver’s delivery relays. Retry the same payment token.');
-    const results = await Promise.allSettled(relays.map(relay => publishInvoiceEvent(relay, event, signAuth)));
-    if (!results.some(result => result.status === 'fulfilled')) throw new Error('The relays did not accept the payment. Retry the same token; it remains in History.');
-  } finally { pool.destroy(); secret.fill(0); }
+  let connectedCount = 0;
+  let settledCount = 0;
+  let resolved = false;
+
+  const publishResults = new Promise<void>((resolve, reject) => {
+    const total = target.relays.length;
+    if (!total) {
+      pool.destroy();
+      secret.fill(0);
+      reject(new Error('Cannot connect to the receiver’s delivery relays. Retry the same payment token.'));
+      return;
+    }
+
+    const attempts = target.relays.map(async url => {
+      let relay;
+      try {
+        relay = await pool.ensureRelay(url, { connectionTimeout: 6000 });
+      } catch {
+        return;
+      }
+      connectedCount += 1;
+      try {
+        await publishInvoiceEvent(relay, event, signAuth);
+        if (!resolved) {
+          resolved = true;
+          resolve();
+        }
+      } catch {
+        // Other relays may still accept the event.
+      }
+    });
+
+    for (const attempt of attempts) {
+      void attempt.finally(() => {
+        settledCount += 1;
+        if (settledCount === total && !resolved) {
+          if (connectedCount === 0) {
+            reject(new Error('Cannot connect to the receiver’s delivery relays. Retry the same payment token.'));
+          } else {
+            reject(new Error('The relays did not accept the payment. Retry the same token; it remains in History.'));
+          }
+        }
+      });
+    }
+
+    // Clean up sockets and zeroize ephemeral secret once all relay attempts settle
+    // (including background fan-out to slower relays after the first relay succeeds).
+    void Promise.allSettled(attempts).finally(() => {
+      pool.destroy();
+      secret.fill(0);
+    });
+  });
+
+  await publishResults;
 }

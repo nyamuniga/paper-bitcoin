@@ -799,7 +799,7 @@ const OverlayBody: React.FC<BodyProps> = ({
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: d(T.failFlip + 0.1), duration: 0.4, ease: EASE_OUT_EXPO }}
-                className="mt-5 w-full rounded-2xl px-4 py-3 text-body-sm font-body-sm text-on-surface select-text"
+                className="mt-5 w-full max-w-full max-h-40 overflow-y-auto overflow-x-hidden rounded-2xl px-4 py-3 text-body-sm font-body-sm text-on-surface select-text break-words [overflow-wrap:anywhere]"
                 style={{ backgroundColor: 'rgba(214, 93, 78, 0.08)', border: '1px solid rgba(214, 93, 78, 0.28)' }}
               >
                 {errorMessage || 'The payment could not be completed. No route was found or the mint is unavailable.'}

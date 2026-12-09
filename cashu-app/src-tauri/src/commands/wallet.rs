@@ -14,6 +14,38 @@ pub struct WalletInfo {
 
 #[tauri::command]
 pub async fn wallet_info(state: State<'_, AppState>) -> CommandResult<WalletInfo> {
+    // Fast non-blocking path when unlocked: try reading live in-memory state first (avoiding
+    // a sync `path.exists()` syscall), and if a slow mint operation currently holds the wallet
+    // mutex, serve the latest committed read snapshot instead of stalling UI refreshes.
+    if state.get_passphrase().is_ok() {
+        match state.wallet.try_lock() {
+            Ok(guard) => {
+                if let Some(ref w_state) = *guard {
+                    let mut balances = w_state.balance_by_mint();
+                    for mint in &w_state.mints {
+                        balances.entry(mint.clone()).or_insert(0);
+                    }
+                    return Ok(WalletInfo {
+                        is_initialized: true,
+                        balance_sats: w_state.total_balance(),
+                        mnemonic: None,
+                        mint_balances: balances,
+                    });
+                }
+            }
+            Err(_) => {
+                if let Some(snap) = state.read_wallet_snapshot() {
+                    return Ok(WalletInfo {
+                        is_initialized: true,
+                        balance_sats: snap.balance_sats,
+                        mnemonic: None,
+                        mint_balances: snap.mint_balances.clone(),
+                    });
+                }
+            }
+        }
+    }
+
     let path = state.wallet_path.clone();
     if !path.exists() {
         return Ok(WalletInfo {
@@ -59,6 +91,7 @@ pub async fn set_custom_nostr_key(key: Option<String>, state: State<'_, AppState
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
     w_state.custom_nostr_key = key;
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(true)
@@ -70,22 +103,11 @@ pub async fn set_default_nostr_key(key: String, state: State<'_, AppState>) -> C
     let w_state = wallet_guard.as_mut().unwrap();
     if w_state.default_nostr_key.as_deref() != Some(&key) {
         w_state.default_nostr_key = Some(key);
+        w_state.normalize_proofs_for_persistence();
         w_state.save_encrypted(&path, &passphrase)?;
     }
 
     Ok(true)
-}
-
-#[tauri::command]
-pub async fn get_balance(state: State<'_, AppState>) -> CommandResult<u64> {
-    let path = state.wallet_path.clone();
-    if !path.exists() {
-        return Ok(0);
-    }
-
-    let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
-    let w_state = wallet_guard.as_ref().unwrap();
-    Ok(w_state.total_balance())
 }
 
 #[tauri::command]
@@ -104,6 +126,7 @@ pub async fn remove_mint(mint_url: String, state: State<'_, AppState>) -> Comman
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
     w_state.remove_mint(&mint_url)?;
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(())
@@ -143,6 +166,7 @@ pub async fn add_mint(mint_url: String, state: State<'_, AppState>) -> CommandRe
         &mint_url,
         std::collections::HashMap::from([(keyset.id, keyset.keys)]),
     );
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(())
@@ -174,4 +198,86 @@ pub async fn clean_wallet(
         ecash_wallet::restore::clean_wallet_proofs(w_state, &path, &passphrase, Some(tx)).await?;
 
     Ok(res)
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::WalletInfo;
+    use ecash_core::types::{
+        MintTransactionData, Transaction, TransactionStatus, TransactionType,
+    };
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/native-wallet-responses.json"
+        ))
+        .expect("native wallet response fixture must be valid JSON")
+    }
+
+    #[test]
+    fn wallet_info_serialization_matches_frontend_fixture() {
+        let responses = [
+            WalletInfo {
+                is_initialized: false,
+                balance_sats: 0,
+                mnemonic: None,
+                mint_balances: HashMap::new(),
+            },
+            WalletInfo {
+                is_initialized: true,
+                balance_sats: 42_000,
+                mnemonic: None,
+                mint_balances: HashMap::from([
+                    ("https://mint.example".to_string(), 42_000),
+                    ("https://empty-mint.example".to_string(), 0),
+                ]),
+            },
+        ];
+
+        assert_eq!(
+            serde_json::to_value(responses).expect("wallet info must serialize"),
+            fixture()["wallet_info"]
+        );
+    }
+
+    #[test]
+    fn transaction_serialization_matches_frontend_fixture() {
+        let transactions: Vec<_> = [
+            TransactionStatus::Pending,
+            TransactionStatus::Success,
+            TransactionStatus::Failed,
+            TransactionStatus::FailedMintError,
+        ]
+        .into_iter()
+        .map(|status| {
+            // New native statuses must also be represented in the shared fixture.
+            let index = match &status {
+                TransactionStatus::Pending => 0,
+                TransactionStatus::Success => 1,
+                TransactionStatus::Failed => 2,
+                TransactionStatus::FailedMintError => 3,
+            };
+            Transaction {
+                id: format!("tx-{index}"),
+                tx_type: TransactionType::Mint(MintTransactionData {
+                    quote_id: "fixture-quote".to_string(),
+                    outputs: Vec::new(),
+                    blinding_sessions_hex: Vec::new(),
+                }),
+                amount: 100,
+                fee: 1,
+                status,
+                timestamp: 1_700_000_000 + index,
+                mint_url: "https://mint.example".to_string(),
+            }
+        })
+        .collect();
+
+        assert_eq!(
+            serde_json::to_value(transactions).expect("transactions must serialize"),
+            fixture()["transactions"]
+        );
+    }
 }

@@ -13,13 +13,22 @@ export function openInvoiceInbox(invoice: EcashInvoice, secret: Uint8Array, rela
   const active = new Map<string, Awaited<ReturnType<typeof pool.ensureRelay>>>();
   const failures: string[] = [];
   let resolveReady: (relays: string[]) => void = () => {};
+  let announceTimer: ReturnType<typeof setTimeout> | null = null;
+  const publishRouteAnnouncement = () => {
+    announceTimer = null;
+    if (closed || !established || !active.size) return;
+    const routes = [...active.keys()];
+    const announcement = finalizeEvent({kind:10050, created_at:Math.floor(Date.now()/1000), tags:routes.map(url => ['relay', url]), content:''}, secret);
+    void Promise.allSettled([...active.values()].map(relay => publishInvoiceEvent(relay, announcement, signAuth)));
+  };
   const refreshRoutes = () => {
     if (closed || !established) return;
     const routes = [...active.keys()];
     onRelaysChanged?.(routes);
     if (!routes.length) { onDisconnected(); return; }
-    const announcement = finalizeEvent({kind:10050, created_at:Math.floor(Date.now()/1000), tags:routes.map(url => ['relay', url]), content:''}, secret);
-    void Promise.allSettled([...active.values()].map(relay => publishInvoiceEvent(relay, announcement, signAuth)));
+    // Coalesce bursty relay connections into one kind:10050 publish instead of N*(N+1)/2 publishes.
+    if (announceTimer) clearTimeout(announceTimer);
+    announceTimer = setTimeout(publishRouteAnnouncement, 150);
   };
   const ready = new Promise<string[]>((resolve, reject) => {
     resolveReady = resolve;
@@ -34,7 +43,7 @@ export function openInvoiceInbox(invoice: EcashInvoice, secret: Uint8Array, rela
         const sub = subscribeInvoiceRelay(relay, {kinds:[1059], '#p':[pubkey], limit:200}, signAuth, event => {
           if (closed) return;
           let token: string;
-          try {token = decryptInvoicePayment(event, secret, invoice);}
+          try {token = decryptInvoicePayment(event, secret, invoice, pubkey);}
           catch (error) {
             onRejected?.(error instanceof InvoiceMessageError ? error.message : 'An encrypted message arrived but could not be decoded as an invoice payment.');
             return;
@@ -61,6 +70,7 @@ export function openInvoiceInbox(invoice: EcashInvoice, secret: Uint8Array, rela
   return {ready, close: () => {
     if (closed) return;
     closed = true;
+    if (announceTimer) { clearTimeout(announceTimer); announceTimer = null; }
     resolveReady([]);
     subscriptions.forEach(sub => sub.close());
     pool.destroy(); secret.fill(0);

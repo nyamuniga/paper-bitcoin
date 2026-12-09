@@ -9,6 +9,161 @@ use crate::{
 };
 use std::path::PathBuf;
 
+async fn collect_sat_keyset_ids(client: &MintClient, active_keyset_id: &str) -> Vec<String> {
+    let mut ids = vec![active_keyset_id.to_string()];
+    if let Ok(summaries) = client.fetch_keysets().await {
+        for ks in summaries {
+            if ks.unit.eq_ignore_ascii_case("sat") && !ids.contains(&ks.id) {
+                ids.push(ks.id);
+            }
+        }
+    }
+    ids
+}
+
+/// Restore unspent proofs for an arbitrary `seed_hex` strictly in memory without
+/// ever writing to or overwriting the user's encrypted wallet file on disk.
+pub async fn restore_proofs_for_seed_in_memory(
+    seed_hex: &str,
+    mint_urls: Vec<String>,
+    start_idx: u64,
+    end_idx: u64,
+) -> Result<std::collections::HashMap<String, Vec<ecash_core::types::Proof>>> {
+    restore_proofs_for_seed_in_memory_with_lock(seed_hex, mint_urls, start_idx, end_idx, None).await
+}
+
+/// Restore unspent proofs (including optional NUT-11 P2PK-locked note outputs) for `seed_hex`
+/// strictly in memory without writing to the user's encrypted wallet file on disk.
+pub async fn restore_proofs_for_seed_in_memory_with_lock(
+    seed_hex: &str,
+    mint_urls: Vec<String>,
+    start_idx: u64,
+    end_idx: u64,
+    p2pk_lock: Option<&ecash_core::p2pk::P2pkLock>,
+) -> Result<std::collections::HashMap<String, Vec<ecash_core::types::Proof>>> {
+    let mut restored_by_mint: std::collections::HashMap<String, Vec<ecash_core::types::Proof>> =
+        std::collections::HashMap::new();
+    let deriv = TokenDerivation::from_hex(seed_hex)?;
+
+    for raw_url in mint_urls {
+        let mint_url = crate::state::normalize_mint_url(&raw_url);
+        if mint_url.is_empty() {
+            continue;
+        }
+        let client = MintClient::new(&mint_url);
+        let keyset = match client.fetch_keyset().await {
+            Ok(ks) => ks,
+            Err(_) => continue,
+        };
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
+
+        let mut output_json = Vec::new();
+        let mut session_map = std::collections::HashMap::new();
+        for idx in start_idx..=end_idx {
+            let mut candidates = vec![deriv.session_at(idx), deriv.session_at_legacy(idx)];
+            if let Some(lock) = p2pk_lock {
+                candidates.push(deriv.p2pk_session_at(idx, lock));
+            }
+            for sess in candidates {
+                let b_hex = sess.b_prime_hex();
+                let sess_hex = sess.to_session_hex();
+                if session_map.contains_key(&b_hex) {
+                    continue;
+                }
+                for ks_id in &sat_keyset_ids {
+                    output_json.push(serde_json::json!({
+                        "amount": 1,
+                        "id": ks_id,
+                        "B_": b_hex.clone()
+                    }));
+                }
+                session_map.insert(b_hex, (sess_hex, idx));
+            }
+        }
+
+        let mut out_arr = Vec::new();
+        let mut sig_arr = Vec::new();
+        for chunk in output_json.chunks(200) {
+            if let Ok((o, s)) = client.restore_tokens(chunk.to_vec()).await {
+                out_arr.extend(o);
+                sig_arr.extend(s);
+            }
+        }
+        if sig_arr.is_empty() {
+            continue;
+        }
+
+        let mut keyset_cache: std::collections::HashMap<String, KeysetInfo> =
+            std::collections::HashMap::new();
+        keyset_cache.insert(keyset.id.clone(), keyset.clone());
+        let mut candidates = Vec::new();
+        let mut ys = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for (out_val, sig_val) in out_arr.iter().zip(sig_arr.iter()) {
+            if let (Some(amt), Some(sig_id), Some(b_hex), Some(c_hex)) = (
+                sig_val.get("amount").and_then(|a| a.as_u64()),
+                sig_val.get("id").and_then(|i| i.as_str()),
+                out_val.get("B_").and_then(|b| b.as_str()),
+                sig_val.get("C_").and_then(|c| c.as_str()),
+            ) {
+                let sig_ks = match keyset_cache.get(sig_id) {
+                    Some(ks) => ks.clone(),
+                    None => match client.fetch_keyset_by_id(sig_id).await {
+                        Ok(ks) => {
+                            keyset_cache.insert(sig_id.to_string(), ks.clone());
+                            ks
+                        }
+                        Err(_) => keyset.clone(),
+                    },
+                };
+                if let Some(pk_str) = sig_ks.keys.get(&amt) {
+                    if let (Ok(mint_pk), Ok(c_prime), Some((sess_hex, idx))) = (
+                        point_from_hex(pk_str),
+                        point_from_hex(c_hex),
+                        session_map.get(b_hex),
+                    ) {
+                        let dleq = crate::melt::parse_dleq(sig_val);
+                        let sess = BlindingSession::new(sess_hex);
+                        let mut proof = sess.unblind(&c_prime, &mint_pk, amt, sig_id, dleq);
+                        proof.derivation_index = *idx;
+                        if seen.insert(proof.secret.clone()) {
+                            ys.push(ecash_core::dhke::point_to_hex(
+                                &ecash_core::dhke::hash_to_curve(proof.secret.as_bytes()),
+                            ));
+                            candidates.push(proof);
+                        }
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut states = std::collections::HashMap::new();
+        for chunk in ys.chunks(100) {
+            if let Ok(st) = client.check_state(chunk).await {
+                states.extend(st);
+            }
+        }
+        let unspent: Vec<_> = candidates
+            .into_iter()
+            .filter(|p| {
+                let y = ecash_core::dhke::point_to_hex(
+                    &ecash_core::dhke::hash_to_curve(p.secret.as_bytes()),
+                );
+                states.get(&y).map(String::as_str) == Some("UNSPENT")
+            })
+            .collect();
+        if !unspent.is_empty() {
+            restored_by_mint.entry(mint_url).or_default().extend(unspent);
+        }
+    }
+
+    Ok(restored_by_mint)
+}
+
 pub async fn restore_from_mints(
     state: &mut WalletState,
     wallet_path: &PathBuf,
@@ -57,13 +212,15 @@ pub async fn restore_from_mints_range(
             );
         }
 
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
+
         let mut output_json = Vec::new();
         // Keep track of session info to unblind later.
         let mut session_map = std::collections::HashMap::new();
         let deriv = TokenDerivation::from_hex(&state.seed_hex)?;
 
         // Generate secrets for indices start_idx..=end_idx (both seed-derived r and legacy fallback).
-        // Send exactly ONE BlindedMessage per unique B_ so outputs and signatures stay 1-to-1.
+        // Query across all sat keysets (active + inactive rotated keysets).
         for idx in start_idx..=end_idx {
             for sess in [deriv.session_at(idx), deriv.session_at_legacy(idx)] {
                 let b_hex = sess.b_prime_hex();
@@ -72,11 +229,13 @@ pub async fn restore_from_mints_range(
                 if session_map.contains_key(&b_hex) {
                     continue;
                 }
-                output_json.push(serde_json::json!({
-                    "amount": 1,
-                    "id": keyset.id,
-                    "B_": b_hex.clone()
-                }));
+                for ks_id in &sat_keyset_ids {
+                    output_json.push(serde_json::json!({
+                        "amount": 1,
+                        "id": ks_id,
+                        "B_": b_hex.clone()
+                    }));
+                }
                 session_map.insert(b_hex, (sess_hex, idx));
             }
         }
@@ -262,15 +421,60 @@ pub async fn restore_from_mints_range(
 
     if max_used_index >= 0 {
         state.derivation_index = std::cmp::max(state.derivation_index, (max_used_index as u64) + 1);
+        state.normalize_proofs_for_persistence();
         state.save_encrypted(wallet_path, passphrase)?;
     }
 
     Ok(total_restored)
 }
 
-/// Adaptively restores proofs from mints starting from index 0 across all denominations.
-/// Uses a gap limit and batching (25 indices per batch) to scan however many outputs exist
-/// without hitting mint rate limits. Replaces any broken proofs and adds missing unspent proofs.
+/// Plan non-overlapping `(start, end)` inclusive index batches covering `0..=scan_limit`,
+/// prioritizing the recent window around `recent_anchor` first so recently dropped proofs
+/// are recovered in the very first request(s) before a mint's rate limit can trigger.
+fn plan_initial_restore_batches(
+    recent_anchor: u64,
+    scan_limit: u64,
+    batch_size: u64,
+) -> Vec<(u64, u64)> {
+    let step = batch_size.max(1);
+    let mut batches = Vec::new();
+
+    let push_range = |out: &mut Vec<(u64, u64)>, from: u64, to: u64| {
+        if from > to {
+            return;
+        }
+        let mut cursor = from;
+        while cursor <= to {
+            let end = std::cmp::min(cursor.saturating_add(step - 1), to);
+            out.push((cursor, end));
+            if end == u64::MAX {
+                break;
+            }
+            cursor = end + 1;
+        }
+    };
+
+    let recent_start = recent_anchor.saturating_sub(step);
+    let recent_end = std::cmp::min(scan_limit, recent_anchor.saturating_add(step - 1));
+
+    // 1. Scan around the current derivation index first (1-2 requests).
+    push_range(&mut batches, recent_start, recent_end);
+    // 2. Scan older history below the recent window.
+    if recent_start > 0 {
+        push_range(&mut batches, 0, recent_start - 1);
+    }
+    // 3. Scan any remaining range above the recent window up to scan_limit.
+    if recent_end < scan_limit {
+        push_range(&mut batches, recent_end + 1, scan_limit);
+    }
+
+    batches
+}
+
+/// Adaptively restores proofs from mints across all denominations.
+/// Scans the recent window around `derivation_index` first using 100-index batches (200 outputs
+/// per `/v1/restore` call) to minimize HTTP requests and avoid mint rate limits, persists
+/// recovered proofs incrementally, and extends the scan window whenever signatures are found.
 pub async fn restore_from_mints_adaptive(
     state: &mut WalletState,
     wallet_path: &PathBuf,
@@ -278,6 +482,10 @@ pub async fn restore_from_mints_adaptive(
     mint_urls: Vec<String>,
     progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<u64> {
+    const BATCH_SIZE: u64 = 100;
+    const GAP_EXTENSION: u64 = 100;
+    const MAX_SCAN_INDEX: u64 = 100_000;
+
     let mut total_restored = 0;
     let mut max_used_index = -1_i64;
 
@@ -309,22 +517,30 @@ pub async fn restore_from_mints_adaptive(
             }
         };
 
+        let sat_keyset_ids = collect_sat_keyset_ids(&client, &keyset.id).await;
+
         let max_known_proof_idx = state.proofs.get(&mint_url)
             .map(|ps| ps.iter().map(|p| p.derivation_index).max().unwrap_or(0))
             .unwrap_or(0);
-        let mut scan_limit = std::cmp::max(
-            std::cmp::max(state.derivation_index, max_known_proof_idx) + 30,
-            75,
+        let recent_anchor = std::cmp::max(state.derivation_index, max_known_proof_idx);
+        let initial_scan_limit = std::cmp::min(
+            std::cmp::max(recent_anchor + GAP_EXTENSION, BATCH_SIZE - 1),
+            MAX_SCAN_INDEX,
         );
+        let mut highest_queued = initial_scan_limit;
+        let mut pending_batches: std::collections::VecDeque<(u64, u64)> =
+            plan_initial_restore_batches(recent_anchor, initial_scan_limit, BATCH_SIZE).into();
 
-        let mut batch_start = 0_u64;
-        const BATCH_SIZE: u64 = 25;
         let mut mint_restored_sats = 0_u64;
         let mut mint_restored_count = 0_usize;
         let mut mint_healed_count = 0_usize;
+        let mut batch_number = 0_usize;
 
-        while batch_start <= scan_limit {
-            let batch_end = batch_start + BATCH_SIZE - 1;
+        while let Some((batch_start, batch_end)) = pending_batches.pop_front() {
+            if batch_number > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            }
+            batch_number += 1;
 
             let mut output_json = Vec::new();
             let mut session_map = std::collections::HashMap::new();
@@ -338,11 +554,13 @@ pub async fn restore_from_mints_adaptive(
                     if session_map.contains_key(&b_hex) {
                         continue;
                     }
-                    output_json.push(serde_json::json!({
-                        "amount": 1,
-                        "id": keyset.id,
-                        "B_": b_hex.clone()
-                    }));
+                    for ks_id in &sat_keyset_ids {
+                        output_json.push(serde_json::json!({
+                            "amount": 1,
+                            "id": ks_id,
+                            "B_": b_hex.clone()
+                        }));
+                    }
                     session_map.insert(b_hex, (sess_hex, idx));
                 }
             }
@@ -451,7 +669,16 @@ pub async fn restore_from_mints_adaptive(
                                     max_used_index = std::cmp::max(max_used_index, idx as i64);
 
                                     // Extend scan limit past discovered index (gap limit)
-                                    scan_limit = std::cmp::max(scan_limit, idx + 35);
+                                    let desired_limit = std::cmp::min(idx + GAP_EXTENSION, MAX_SCAN_INDEX);
+                                    if desired_limit > highest_queued {
+                                        let mut cursor = highest_queued + 1;
+                                        while cursor <= desired_limit {
+                                            let end = std::cmp::min(cursor + BATCH_SIZE - 1, desired_limit);
+                                            pending_batches.push_back((cursor, end));
+                                            cursor = end + 1;
+                                        }
+                                        highest_queued = desired_limit;
+                                    }
 
                                     if seen_batch_secrets.insert(proof.secret.clone()) {
                                         let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(proof.secret.as_bytes()));
@@ -479,6 +706,7 @@ pub async fn restore_from_mints_adaptive(
                     let mut batch_unspent = Vec::new();
                     let existing_proofs = state.proofs.entry(mint_url.clone()).or_default();
 
+                    let mut batch_healed = 0_usize;
                     for proof in batch_restored_proofs {
                         let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(proof.secret.as_bytes()));
                         if states.get(&y).map(|s| s.as_str()) == Some("UNSPENT") {
@@ -486,6 +714,7 @@ pub async fn restore_from_mints_adaptive(
                                 if existing_p.c != proof.c || existing_p.dleq.is_none() {
                                     *existing_p = proof;
                                     mint_healed_count += 1;
+                                    batch_healed += 1;
                                 }
                             } else {
                                 mint_restored_sats += proof.amount;
@@ -495,9 +724,13 @@ pub async fn restore_from_mints_adaptive(
                         }
                     }
 
-                    if !batch_unspent.is_empty() {
+                    let batch_found_unspent = !batch_unspent.is_empty();
+                    if batch_found_unspent {
                         let batch_sats: u64 = batch_unspent.iter().map(|p| p.amount).sum();
                         existing_proofs.extend(batch_unspent);
+                        if !state.mints.contains(&mint_url) {
+                            state.mints.push(mint_url.clone());
+                        }
                         if let Some(tx) = &progress_tx {
                             tx.send(format!(
                                 "Restored {} unspent proofs ({} sats) on {} (indices {}..{})",
@@ -505,15 +738,17 @@ pub async fn restore_from_mints_adaptive(
                             )).ok();
                         }
                     }
+
+                    // Persist incrementally so recovered proofs survive later rate limits or disconnects.
+                    if batch_found_unspent || batch_healed > 0 {
+                        if max_used_index >= 0 {
+                            state.derivation_index =
+                                std::cmp::max(state.derivation_index, (max_used_index as u64) + 1);
+                        }
+                        state.normalize_proofs_for_persistence();
+                        state.save_encrypted(wallet_path, passphrase)?;
+                    }
                 }
-            }
-
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-            batch_start += BATCH_SIZE;
-
-            // Safety limit to prevent unbounded execution
-            if batch_start > 2000 {
-                break;
             }
         }
 
@@ -547,6 +782,7 @@ pub async fn restore_from_mints_adaptive(
 
     if max_used_index >= 0 {
         state.derivation_index = std::cmp::max(state.derivation_index, (max_used_index as u64) + 1);
+        state.normalize_proofs_for_persistence();
         state.save_encrypted(wallet_path, passphrase)?;
     }
 
@@ -645,10 +881,10 @@ pub async fn clean_wallet_proofs(
             }
         }
 
-        // Find spent or stuck pending secrets
+        // Find confirmed SPENT secrets (never purge transiently PENDING proofs)
         let mut spent_secrets = std::collections::HashSet::new();
         for (y, s) in states {
-            if s == "SPENT" || s == "PENDING" {
+            if s == "SPENT" {
                 if let Some(secret) = y_to_secret.get(&y) {
                     spent_secrets.insert(secret.clone());
                 }
@@ -779,7 +1015,7 @@ pub async fn clean_wallet_proofs(
         }
         let mut newly_found_spent = std::collections::HashSet::new();
         for (y, s) in states {
-            if s == "SPENT" || s == "PENDING" {
+            if s == "SPENT" {
                 if let Some(secret) = y_to_secret.get(&y) {
                     newly_found_spent.insert(secret.clone());
                 }
@@ -799,7 +1035,9 @@ pub async fn clean_wallet_proofs(
         }
     }
 
-    // 8. Find maximum derivation index across all proofs and advance safely past it
+    // 8. Find maximum derivation index across all proofs and ensure derivation_index never regresses.
+    // Never shrink derivation_index downward: lowering it risks output collisions and truncating
+    // future NUT-09 restore scans if an earlier scan was rate-limited.
     let max_proof_idx = state
         .proofs
         .values()
@@ -808,14 +1046,15 @@ pub async fn clean_wallet_proofs(
         .unwrap_or(0);
 
     let min_safe_idx = max_proof_idx + 1;
-    if state.derivation_index < min_safe_idx || state.derivation_index > min_safe_idx + 35 {
-        state.derivation_index = min_safe_idx + 15;
+    if state.derivation_index < min_safe_idx {
+        state.derivation_index = min_safe_idx;
         if let Some(tx) = &progress_tx {
-            tx.send(format!("Derivation index safely normalized to {}", state.derivation_index)).ok();
+            tx.send(format!("Derivation index advanced to {}", state.derivation_index)).ok();
         }
     }
 
     // 9. Save encrypted wallet to disk
+    state.normalize_proofs_for_persistence();
     state.save_encrypted(wallet_path, passphrase)?;
 
     if let Some(tx) = &progress_tx {
@@ -828,4 +1067,34 @@ pub async fn clean_wallet_proofs(
         derivation_index: state.derivation_index,
         cleaned_txs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_initial_restore_batches;
+
+    #[test]
+    fn recent_window_is_scanned_first_without_overlap_or_gaps() {
+        let batches = plan_initial_restore_batches(350, 450, 100);
+        // First batches cover [250..=449] around anchor 350.
+        assert_eq!(batches[0], (250, 349));
+        assert_eq!(batches[1], (350, 449));
+
+        // Verify every index in 0..=450 is covered exactly once.
+        let mut covered = vec![0u32; 451];
+        for (start, end) in &batches {
+            assert!(start <= end);
+            assert!(end - start < 100);
+            for idx in *start..=*end {
+                covered[idx as usize] += 1;
+            }
+        }
+        assert!(covered.iter().all(|&count| count == 1));
+    }
+
+    #[test]
+    fn small_anchor_covers_zero_to_limit_in_single_batch() {
+        let batches = plan_initial_restore_batches(20, 99, 100);
+        assert_eq!(batches, vec![(0, 99)]);
+    }
 }

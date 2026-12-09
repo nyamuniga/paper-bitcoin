@@ -129,10 +129,18 @@ document.addEventListener("DOMContentLoaded", () => {
         if (apkLink) {
             const versionMatch = apkLink.match(/(v\d+\.\d+\.\d+)/);
             if (versionMatch && versionMatch[1]) {
+                const version = versionMatch[1];
                 const versionEl = document.getElementById('version-text');
-                if (versionEl) versionEl.innerText = versionMatch[1];
+                if (versionEl) versionEl.innerText = version;
                 const mobileVersionEl = document.getElementById('mobile-version-text');
-                if (mobileVersionEl) mobileVersionEl.innerText = versionMatch[1];
+                if (mobileVersionEl) mobileVersionEl.innerText = version;
+
+                const allDownloadLinks = document.querySelectorAll(
+                    '#download-link, #cta-download-link, #mac-download-link, #cta-mac-download-link'
+                );
+                allDownloadLinks.forEach(el => {
+                    el.dataset.umamiEventVersion = version;
+                });
             }
         }
     }
@@ -323,4 +331,227 @@ document.addEventListener("DOMContentLoaded", () => {
 
         setActiveNav(activeSectionHref);
     }, { passive: true });
+
+    // ── How It Works: Multi-Mint & Redemption Interactive Animation ──
+    const howSection = document.getElementById('how-it-works');
+    if (howSection) {
+        const PHASE_DURATION_MS = 4200;
+        const STAGE_CAPTIONS = {
+            issuing: [
+                'Step 1 of 3 · Single Lightning payment',
+                'Step 2 of 3 · Hub-and-Spoke split across 3 mints',
+                'Step 3 of 3 · Dual-QR note sealed for offline use'
+            ],
+            redeeming: [
+                'Step 1 of 3 · Offline DLEQ authenticity check',
+                'Step 2 of 3 · Peel seal & check all 3 mints',
+                'Step 3 of 3 · Parallel payout & change returned'
+            ]
+        };
+
+        const modeTabs = Array.from(howSection.querySelectorAll('[data-how-tab]'));
+        const panels = new Map(
+            Array.from(howSection.querySelectorAll('[data-how-panel]')).map(panel => [
+                panel.dataset.howPanel,
+                panel
+            ])
+        );
+        const switchCtas = Array.from(howSection.querySelectorAll('[data-how-switch]'));
+        const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+        let activeMode = 'issuing';
+        let activePhase = 1;
+        let userPaused = reduceMotionQuery.matches;
+        let isInViewport = true;
+        let phaseTimer = null;
+
+        function shouldRun() {
+            return !userPaused && isInViewport && !document.hidden && !reduceMotionQuery.matches;
+        }
+
+        function syncPlayControls() {
+            const running = shouldRun();
+            panels.forEach(panel => {
+                panel.classList.toggle('is-paused', !running);
+                const btn = panel.querySelector('[data-how-toggle]');
+                if (!btn) return;
+                const label = btn.querySelector('.how-play-label');
+                const pausedState = userPaused || reduceMotionQuery.matches;
+                btn.setAttribute('aria-pressed', String(pausedState));
+                btn.setAttribute('aria-label', pausedState ? 'Play animation' : 'Pause animation');
+                if (label) {
+                    label.textContent = pausedState ? 'Play' : 'Pause';
+                }
+            });
+        }
+
+        function clearPhaseTimer() {
+            if (phaseTimer !== null) {
+                clearTimeout(phaseTimer);
+                phaseTimer = null;
+            }
+        }
+
+        function restartStepBar(panel, phase) {
+            const activeStep = panel.querySelector(`[data-how-step="${phase}"]`);
+            const bar = activeStep?.querySelector('.how-step-progress span');
+            if (!bar) return;
+            bar.style.animation = 'none';
+            void bar.offsetWidth;
+            bar.style.animation = '';
+        }
+
+        function setPhase(mode, phase, { resetTimer = true } = {}) {
+            const panel = panels.get(mode);
+            if (!panel) return;
+            activePhase = phase;
+            panel.dataset.phase = String(phase);
+
+            const caption = panel.querySelector('[data-stage-caption]');
+            const modeCaptions = STAGE_CAPTIONS[mode];
+            if (caption && modeCaptions && modeCaptions[phase - 1]) {
+                caption.textContent = modeCaptions[phase - 1];
+            }
+
+            const steps = panel.querySelectorAll('[data-how-step]');
+            steps.forEach(stepBtn => {
+                const isCurrent = Number(stepBtn.dataset.howStep) === phase;
+                stepBtn.classList.toggle('is-active', isCurrent);
+                if (isCurrent) {
+                    stepBtn.setAttribute('aria-current', 'step');
+                } else {
+                    stepBtn.removeAttribute('aria-current');
+                }
+            });
+
+            restartStepBar(panel, phase);
+            if (resetTimer) {
+                scheduleNextPhase();
+            }
+        }
+
+        function scheduleNextPhase() {
+            clearPhaseTimer();
+            syncPlayControls();
+            if (!shouldRun()) return;
+            phaseTimer = setTimeout(() => {
+                const nextPhase = activePhase >= 3 ? 1 : activePhase + 1;
+                setPhase(activeMode, nextPhase, { resetTimer: true });
+            }, PHASE_DURATION_MS);
+        }
+
+        function setMode(nextMode, { focusTab = false } = {}) {
+            if (!panels.has(nextMode)) return;
+            activeMode = nextMode;
+
+            modeTabs.forEach(tab => {
+                const isSelected = tab.dataset.howTab === nextMode;
+                tab.classList.toggle('is-active', isSelected);
+                tab.setAttribute('aria-selected', String(isSelected));
+                tab.tabIndex = isSelected ? 0 : -1;
+                if (isSelected && focusTab) {
+                    tab.focus();
+                }
+            });
+
+            panels.forEach((panel, key) => {
+                const isSelected = key === nextMode;
+                panel.classList.toggle('is-active', isSelected);
+                panel.hidden = !isSelected;
+            });
+
+            setPhase(nextMode, 1, { resetTimer: true });
+        }
+
+        modeTabs.forEach((tab, index) => {
+            tab.addEventListener('click', () => {
+                setMode(tab.dataset.howTab);
+            });
+
+            tab.addEventListener('keydown', (e) => {
+                if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') {
+                    return;
+                }
+                e.preventDefault();
+                let targetIndex = index;
+                if (e.key === 'ArrowRight') targetIndex = (index + 1) % modeTabs.length;
+                if (e.key === 'ArrowLeft') targetIndex = (index - 1 + modeTabs.length) % modeTabs.length;
+                if (e.key === 'Home') targetIndex = 0;
+                if (e.key === 'End') targetIndex = modeTabs.length - 1;
+                setMode(modeTabs[targetIndex].dataset.howTab, { focusTab: true });
+            });
+        });
+
+        panels.forEach((panel, mode) => {
+            panel.querySelectorAll('[data-how-step]').forEach(stepBtn => {
+                stepBtn.addEventListener('click', () => {
+                    const stepNum = Number(stepBtn.dataset.howStep);
+                    if (stepNum >= 1 && stepNum <= 3) {
+                        setPhase(mode, stepNum, { resetTimer: true });
+                    }
+                });
+            });
+
+            const toggleBtn = panel.querySelector('[data-how-toggle]');
+            if (toggleBtn) {
+                toggleBtn.addEventListener('click', () => {
+                    if (reduceMotionQuery.matches) {
+                        const nextPhase = activePhase >= 3 ? 1 : activePhase + 1;
+                        setPhase(activeMode, nextPhase, { resetTimer: false });
+                        return;
+                    }
+                    userPaused = !userPaused;
+                    if (!userPaused) {
+                        restartStepBar(panel, activePhase);
+                    }
+                    scheduleNextPhase();
+                });
+            }
+        });
+
+        switchCtas.forEach(cta => {
+            cta.addEventListener('click', () => {
+                setMode(cta.dataset.howSwitch);
+            });
+        });
+
+        if ('IntersectionObserver' in window) {
+            const visibilityObserver = new IntersectionObserver(
+                (entries) => {
+                    const entry = entries[0];
+                    const nowVisible = Boolean(entry && entry.isIntersecting);
+                    if (nowVisible === isInViewport) return;
+                    isInViewport = nowVisible;
+                    if (isInViewport) {
+                        const panel = panels.get(activeMode);
+                        if (panel && !userPaused && !reduceMotionQuery.matches) {
+                            restartStepBar(panel, activePhase);
+                        }
+                        scheduleNextPhase();
+                    } else {
+                        clearPhaseTimer();
+                        syncPlayControls();
+                    }
+                },
+                { threshold: 0.15 }
+            );
+            visibilityObserver.observe(howSection);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                clearPhaseTimer();
+                syncPlayControls();
+            } else {
+                scheduleNextPhase();
+            }
+        });
+
+        reduceMotionQuery.addEventListener('change', (e) => {
+            userPaused = e.matches;
+            scheduleNextPhase();
+        });
+
+        setMode('issuing');
+    }
 });

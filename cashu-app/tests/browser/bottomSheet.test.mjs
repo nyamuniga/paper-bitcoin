@@ -54,7 +54,7 @@ test('bottom-sheet dismissal preserves the first following interaction', {timeou
       await tap('opener'); await wait(360);
       assert.equal(await evaluate('document.querySelector("#presses").textContent'),'1');
     };
-    const swipe=async (kind='touch',id='sheet') => {
+    const swipe=async (kind='touch',id='sheet',settleMs=25) => {
       const p=await point(`${id}-handle`);
       if(kind==='touch') {
         await touch('touchStart',[p]);await touch('touchMove',[{x:p.x,y:p.y+50}]);await touch('touchMove',[{x:p.x,y:p.y+110}]);await touch('touchEnd');
@@ -63,7 +63,7 @@ test('bottom-sheet dismissal preserves the first following interaction', {timeou
         await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:p.x,y:p.y+110,button:'left',buttons:1});
         await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:p.x,y:p.y+110,button:'left',buttons:0,clickCount:1});
       }
-      await wait(25);
+      if(settleMs>0) await wait(settleMs);
     };
     await call('Page.enable');
     await call('Emulation.setDeviceMetricsOverride',{width:390,height:568,deviceScaleFactor:1,mobile:true});
@@ -77,6 +77,13 @@ test('bottom-sheet dismissal preserves the first following interaction', {timeou
       assert.equal(await evaluate('document.querySelector("#presses").textContent'),'2');
       await wait(320);
       assert.equal(await evaluate('document.querySelector("#sheet")?.dataset.closing'),'false');
+      assert.equal(await evaluate('document.querySelector("#closes").textContent'),'1');
+    });
+    await t.test('immediate 0ms touch tap after swipe clicks another element',async()=>{
+      await open();await swipe('touch','sheet',0);
+      assert.equal(await evaluate('document.body.classList.contains("has-bottom-sheet-open")'),false);
+      await tap('other');await wait(50);
+      assert.equal(await evaluate('document.querySelector("#others").textContent'),'1');
       assert.equal(await evaluate('document.querySelector("#closes").textContent'),'1');
     });
     await t.test('first touch focuses an input after a swipe',async()=>{

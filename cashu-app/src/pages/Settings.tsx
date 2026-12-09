@@ -38,6 +38,7 @@ export const Settings = () => {
       <PageHeader
         title="Settings"
         subtitle="Keys, connections & preferences"
+        hideBack
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6 items-start mt-0.5">

@@ -12,7 +12,6 @@
 // export const MOMO_API_BASE_URL: string = ;
 // export const LIGHTNING_API_ENDPOINT: string = ;
 // export const ENCRYPTION_KEY: string = ;
-// export const TX_FEE_PERCENTAGE: number = ;
 // export const NPUB_CASH_API_URL: string = ;
 // export const NPUB_DOMAIN: string = ;
 // export const NPUB_CASH_BACKEND_URL: string = ;

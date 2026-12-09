@@ -58,7 +58,7 @@ export const LearnSection: React.FC<LearnSectionProps> = ({
         <div className={`accordion-inner-content ${isExpanded ? 'accordion-inner-content-open' : 'accordion-inner-content-closed'}`}>
           <div className="px-4 md:px-6 pb-4 md:pb-6 pt-2 border-t border-outline-variant space-y-3 relative z-10">
             <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-              Explore short video explainers to understand how Bitcoin and Cashu eCash work.
+              Explore short video explainers to understand how Bitcoin and Cashu Ecash work.
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -87,7 +87,7 @@ export const LearnSection: React.FC<LearnSectionProps> = ({
                 </div>
               </button>
 
-              {/* What is eCash */}
+              {/* What is Ecash */}
               <button
                 type="button"
                 onClick={() => handleOpenUrl(ECASH_VIDEO_URL)}
@@ -99,7 +99,7 @@ export const LearnSection: React.FC<LearnSectionProps> = ({
                   </div>
                   <div className="min-w-0 flex-1">
                     <span className="block font-bold text-on-surface text-sm truncate group-hover/btn:text-primary transition-colors">
-                      What is eCash
+                      What is Ecash
                     </span>
                     <span className="text-[11px] text-on-surface-variant flex items-center gap-1 mt-0.5">
                       <Play size={10} className="text-emerald-400 fill-emerald-400/40" />

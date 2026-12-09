@@ -3,77 +3,124 @@ import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from '../store/wallet';
 import { getGlobalNostrPrivateKey } from './useNostr';
 import { toast } from 'react-hot-toast';
+import { describeSendEcashFailure } from '../services/sendEcashError';
+import type { SendEcashFailure } from '../services/sendEcashError';
+import type { SendEcashErrorCode, SendEcashResult } from '../types/sendEcash';
 
 export const useEcash = (mintUrl?: string) => {
   const [sending, setSending] = useState(false);
   const [receiving, setReceiving] = useState(false);
   const [isClaimed, setIsClaimed] = useState(false);
   const [currentTxId, setCurrentTxId] = useState<string | null>(null);
-  
+
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const isSendingRef = useRef(false);
   const isReceivingRef = useRef(false);
+  const unresolvedSendRef = useRef<SendEcashFailure | null>(null);
 
   React.useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
+    if (!currentTxId || isClaimed) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    const delaysMs = [1500, 2500, 5000];
+
+    const scheduleNext = (delayMs?: number) => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      const wait = delayMs ?? delaysMs[Math.min(attempt, delaysMs.length - 1)];
+      timer = setTimeout(() => {
+        void checkClaimedStatus();
+      }, wait);
+    };
 
     const checkClaimedStatus = async () => {
-      if (currentTxId && !isClaimed) {
-        try {
-          const status = await invoke<string>('check_token_spend_status', { txId: currentTxId });
-          if (status === 'Spent') {
-            setIsClaimed(true);
-            await refreshWallet();
-          }
-        } catch (e) {
-          // ignore
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      attempt += 1;
+      try {
+        const status = await invoke<string>('check_token_spend_status', { txId: currentTxId });
+        if (cancelled) return;
+        if (status === 'Spent') {
+          setIsClaimed(true);
+          void refreshWallet().catch(() => {});
+          return;
         }
+      } catch {
+        // ignore transient network errors and retry on next cadence tick
+      }
+      scheduleNext();
+    };
+
+    const onVisibilityChange = () => {
+      if (!cancelled && typeof document !== 'undefined' && !document.hidden) {
+        scheduleNext(300);
       }
     };
 
-    if (currentTxId && !isClaimed) {
-      checkClaimedStatus();
-      interval = setInterval(checkClaimedStatus, 5000);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
+    scheduleNext();
 
     return () => {
-      if (interval) clearInterval(interval);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
-  }, [currentTxId, isClaimed]);
+  }, [currentTxId, isClaimed, refreshWallet]);
 
   const sendEcash = async (
-    amount: number, 
-    overrideMintUrl?: string, 
+    amount: number,
+    overrideMintUrl?: string,
     pubkey?: string,
-    opts?: { silent?: boolean; onError?: (msg: string) => void }
+    opts?: { silent?: boolean; onError?: (msg: string, code?: SendEcashErrorCode) => void }
   ) => {
     if (isSendingRef.current) return null;
-    
+
+    const reportError = (message: string, code?: SendEcashErrorCode) => {
+      if (!opts?.silent) toast.error(message);
+      opts?.onError?.(message, code);
+      return null;
+    };
+    if (unresolvedSendRef.current) {
+      return reportError(unresolvedSendRef.current.message, unresolvedSendRef.current.code);
+    }
+
     const targetMint = overrideMintUrl || mintUrl;
     if (!targetMint) {
-      const err = 'No mint specified for sending';
-      if (!opts?.silent) toast.error(err);
-      opts?.onError?.(err);
-      return null;
+      return reportError('No mint specified for sending');
     }
 
     isSendingRef.current = true;
     setSending(true);
     setIsClaimed(false);
+    setCurrentTxId(null);
     try {
-      const result: { token: string; token_v3?: string; token_v4?: string; tx_id: string } = await invoke('send_ecash', { 
-        mintUrl: targetMint, 
-        amount,
-        pubkey 
-      });
+      let result: SendEcashResult;
+      try {
+        result = await invoke<SendEcashResult>('send_ecash_v2', {
+          mintUrl: targetMint,
+          amount,
+          pubkey,
+        });
+      } catch (error: unknown) {
+        const failure = describeSendEcashFailure(error);
+        if (failure.requiresReconciliation) unresolvedSendRef.current = failure;
+        return reportError(failure.message, failure.code);
+      }
+
       setCurrentTxId(result.tx_id);
-      await refreshWallet();
+      void refreshWallet().catch(() => {
+        // The token is already confirmed; balance refresh cannot change its outcome.
+        if (!opts?.silent) toast.error('Token created, but the balance could not be refreshed. Check History.');
+      });
       return result;
-    } catch (e: any) {
-      const err = String(e?.message ?? e);
-      if (!opts?.silent) toast.error(`Send failed: ${err}`);
-      opts?.onError?.(err);
-      return null;
     } finally {
       setSending(false);
       isSendingRef.current = false;
@@ -107,15 +154,15 @@ export const useEcash = (mintUrl?: string) => {
         }
       }
 
-      const amount = await invoke<number>('receive_ecash', { 
+      const amount = await invoke<number>('receive_ecash', {
         tokenString: cleanToken,
         nostrKey: nostrKey || undefined,
       });
-      await refreshWallet();
+      void refreshWallet().catch(() => {});
       if (!opts?.silent) toast.success(`Received ₿${amount.toLocaleString()} sats!`);
       return amount;
-    } catch (e: any) {
-      const err = String(e?.message ?? e);
+    } catch (e: unknown) {
+      const err = e instanceof Error ? e.message : String(e);
       if (!opts?.silent) toast.error(`Receive failed: ${err}`);
       opts?.onError?.(err);
       return null;

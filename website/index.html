@@ -25,6 +25,13 @@
         rel="stylesheet">
 
     <link href="landing.css" rel="stylesheet">
+    <noscript>
+        <style>
+            #how-panel-redeeming[hidden] { display: grid !important; margin-top: 2rem; }
+            .how-mode-tabs, .how-stage-controls, .how-rail-footer { display: none !important; }
+        </style>
+    </noscript>
+    <script defer src="https://cloud.umami.is/script.js" data-website-id="05bd30f3-0a78-42b5-b698-7e83a9265d6b"></script>
 </head>
 
 <body>
@@ -53,7 +60,7 @@
 
             <!-- Right Actions -->
             <div class="header-actions">
-                <span class="nav-link-version" id="version-text">v0.1.19</span>
+                <span class="nav-link-version" id="version-text">v0.2.0</span>
                 <a href="#download" class="btn-header-cta">
                     <span>Get Wallet</span>
                 </a>
@@ -108,7 +115,7 @@
                 <span>Get Wallet</span>
             </a>
             <div class="mobile-menu-version">
-                <span>Release Version </span><span class="version-tag" id="mobile-version-text">v0.1.18</span>
+                <span>Release Version </span><span class="version-tag" id="mobile-version-text">v0.2.0</span>
             </div>
         </div>
     </div>
@@ -134,7 +141,7 @@
                 </p>
 
                 <div class="hero-buttons">
-                    <a href="#" id="download-link" class="btn-pill-primary">
+                    <a href="#" id="download-link" class="btn-pill-primary" data-umami-event="download-apk" data-umami-event-placement="hero">
                         <span>Download APK</span>
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -143,7 +150,7 @@
                         </svg>
                     </a>
 
-                    <a href="#" id="mac-download-link" class="btn-pill-secondary">
+                    <a href="#" id="mac-download-link" class="btn-pill-secondary" data-umami-event="download-macos" data-umami-event-placement="hero">
                         <span>macOS Desktop</span>
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -326,51 +333,564 @@
         </section>
 
         <!-- How It Works Section -->
-        <section id="how-it-works" class="how-section">
+        <section id="how-it-works" class="how-section" aria-labelledby="how-it-works-heading">
             <div class="container">
-                <div class="section-header">
-                    <span class="section-tag">Lifecycle</span>
-                    <h2>How Physical Ecash Works</h2>
+                <div class="how-top-bar">
+                    <div class="section-header how-header">
+                        <h2 id="how-it-works-heading">How Multi-Mint Notes Work</h2>
+                        <p class="how-lead">
+                            Spread custody across independent Cashu mints on a single bearer note, verify offline, and redeem in one step.
+                        </p>
+                    </div>
+
+                    <div class="how-mode-tabs" role="tablist" aria-label="Note lifecycle flows">
+                        <button
+                            type="button"
+                            class="how-mode-tab is-active"
+                            id="how-tab-issuing"
+                            role="tab"
+                            aria-selected="true"
+                            aria-controls="how-panel-issuing"
+                            data-how-tab="issuing"
+                        >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                                <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
+                                <rect x="6" y="14" width="12" height="8" rx="1" />
+                            </svg>
+                            <span>Multi-Mint Notes</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="how-mode-tab"
+                            id="how-tab-redeeming"
+                            role="tab"
+                            aria-selected="false"
+                            aria-controls="how-panel-redeeming"
+                            tabindex="-1"
+                            data-how-tab="redeeming"
+                        >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                                <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                                <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                                <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                                <path d="M7 12h10" />
+                            </svg>
+                            <span>Redeeming</span>
+                        </button>
+                    </div>
                 </div>
 
-                <div class="steps-grid">
-                    <article class="bento-card ui-card">
-                      <!-- Replace this with your blue/purple artwork image -->
-                      <img
-                        class="ui-mints-card__image" src="./assets/balance.png" alt="" >
-    
-                      <div class="ui-card__content">
-                          <div class="step-num">01</div>
-                          <h3>Fund the wallet</h3>
-                          <p>Deposit satoshis into any trusted Cashu mint via ecash, Lightning, on-chain or Mobile Money.</p>
-                      </div>
-                      
-                    </article>
-                    <article class="bento-card ui-card">
-                      <!-- Replace this with your blue/purple artwork image -->
-                      <img
-                        class="ui-mints-card__image" src="./assets/print.png" alt="" >
-    
-                      <div class="ui-card__content">
-                          <div class="step-num">02</div>
-                          <h3>Print Bearer Note</h3>
-                          <p>Generate and print out the physical note and conceal the private QR under a tamper-evident scratch seal.</p>
-                      </div>
-                      
-                    </article>
-                    <article class="bento-card ui-card">
-                      <!-- Replace this with your blue/purple artwork image -->
-                      <img
-                        class="ui-mints-card__image" src="./assets/verification.png" alt="" >
-    
-                      <div class="ui-card__content">
-                          <div class="step-num">03</div>
-                          <h3>Verify Offline &amp; Sweep</h3>
-                          <p>Scan the public QR to verify a note offline, or peel the seal to redeem funds.</p>
-                      </div>
-                      
-                    </article>
+                <!-- Panel 1: Issuing Multi-Mint Notes -->
+                <div
+                    class="how-panel is-active"
+                    id="how-panel-issuing"
+                    role="tabpanel"
+                    aria-labelledby="how-tab-issuing"
+                    data-how-panel="issuing"
+                    data-phase="1"
+                >
+                    <div class="how-stage">
+                        <div class="how-stage-toolbar">
+                            <span class="how-stage-caption" data-stage-caption aria-live="polite">Step 1 of 3 &middot; Single Lightning payment</span>
+                            <div class="how-stage-controls">
+                                <button type="button" class="how-play-toggle" data-how-toggle aria-label="Pause animation" aria-pressed="false">
+                                    <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                                        <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                                    </svg>
+                                    <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                                    </svg>
+                                    <span class="how-play-label">Pause</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <svg class="how-svg" viewBox="0 0 640 420" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+                            <defs>
+                                <pattern id="how-grid-issuing" width="24" height="24" patternUnits="userSpaceOnUse">
+                                    <circle cx="1.5" cy="1.5" r="1" fill="rgba(247, 244, 235, 0.08)" />
+                                </pattern>
+                                <linearGradient id="how-seal-grad-1" x1="0%" y1="0%" x2="100%" y2="100%">
+                                    <stop offset="0%" stop-color="#f2a93b" />
+                                    <stop offset="50%" stop-color="#d9922e" />
+                                    <stop offset="100%" stop-color="#b4701a" />
+                                </linearGradient>
+                            </defs>
+
+                            <rect width="640" height="420" fill="url(#how-grid-issuing)" />
+
+                            <!-- Conduits: Layer 1 (Wallet -> Hub Mint) -->
+                            <g class="flow-conduit flow-l1">
+                                <path class="conduit-base" d="M 204 58 L 242 58" pathLength="100" />
+                                <path class="conduit-active conduit-ochre" d="M 204 58 L 242 58" pathLength="100" />
+                                <polygon class="conduit-arrow" points="242,58 234,53.5 234,62.5" />
+                            </g>
+
+                            <!-- Conduits: Layer 2 (Hub Mint -> 3 Independent Mints) -->
+                            <g class="flow-conduit flow-l2">
+                                <path class="conduit-base" d="M 320 90 C 320 120, 126 112, 126 146" pathLength="100" />
+                                <path class="conduit-base" d="M 320 90 L 320 146" pathLength="100" />
+                                <path class="conduit-base" d="M 320 90 C 320 120, 514 112, 514 146" pathLength="100" />
+
+                                <path class="conduit-active conduit-ochre" d="M 320 90 C 320 120, 126 112, 126 146" pathLength="100" />
+                                <path class="conduit-active conduit-ochre conduit-delay-1" d="M 320 90 L 320 146" pathLength="100" />
+                                <path class="conduit-active conduit-ochre conduit-delay-2" d="M 320 90 C 320 120, 514 112, 514 146" pathLength="100" />
+                            </g>
+
+                            <!-- Conduits: Layer 3 (3 Independent Mints -> Sealed Physical Note) -->
+                            <g class="flow-conduit flow-l3">
+                                <path class="conduit-base" d="M 126 216 C 126 244, 240 238, 240 264" pathLength="100" />
+                                <path class="conduit-base" d="M 320 216 L 320 264" pathLength="100" />
+                                <path class="conduit-base" d="M 514 216 C 514 244, 400 238, 400 264" pathLength="100" />
+
+                                <path class="conduit-active conduit-emerald" d="M 126 216 C 126 244, 240 238, 240 264" pathLength="100" />
+                                <path class="conduit-active conduit-emerald conduit-delay-1" d="M 320 216 L 320 264" pathLength="100" />
+                                <path class="conduit-active conduit-emerald conduit-delay-2" d="M 514 216 C 514 244, 400 238, 400 264" pathLength="100" />
+                            </g>
+
+                            <!-- Node: Your Wallet -->
+                            <g class="svg-node node-wallet">
+                                <rect x="24" y="26" width="180" height="64" rx="14" class="node-box" />
+                                <circle cx="52" cy="58" r="14" class="node-icon-bg" />
+                                <path d="M 53 50 L 47 59 H 52 L 51 66 L 57 57 H 52 L 53 50 Z" class="node-icon-stroke" />
+                                <text x="76" y="53" class="svg-title">Your Wallet</text>
+                                <text x="76" y="71" class="svg-mono-accent">1,000 sats + buffer</text>
+                            </g>
+
+                            <!-- Node: Hub Mint -->
+                            <g class="svg-node node-hub">
+                                <rect x="244" y="26" width="152" height="64" rx="14" class="node-box" />
+                                <circle cx="272" cy="58" r="14" class="node-icon-bg" />
+                                <path d="M 265 64 H 279 M 267 64 V 57 M 272 64 V 57 M 277 64 V 57 M 265 57 L 272 51 L 279 57 Z" class="node-icon-stroke" />
+                                <text x="296" y="53" class="svg-title">Hub Mint</text>
+                                <text x="296" y="71" class="svg-sub">Routes via LN</text>
+                            </g>
+
+                            <!-- Callout Pill: Over-Funded Fee Buffer -->
+                            <g class="svg-node node-buffer">
+                                <rect x="424" y="34" width="182" height="48" rx="24" class="pill-box" />
+                                <circle cx="446" cy="58" r="5" class="dot-ochre" />
+                                <text x="460" y="54" class="svg-pill-title">Fee reserve built in</text>
+                                <text x="460" y="69" class="svg-pill-sub">Full face value guaranteed</text>
+                            </g>
+
+                            <!-- Row 2: Three Independent Mints -->
+                            <g class="svg-node node-mint node-mint-a">
+                                <rect x="44" y="148" width="164" height="68" rx="14" class="node-box" />
+                                <text x="60" y="174" class="svg-title">Mint A</text>
+                                <text x="192" y="174" text-anchor="end" class="svg-mono-accent">400 sats</text>
+                                <rect x="60" y="186" width="132" height="6" rx="3" class="meter-track" />
+                                <rect x="60" y="186" width="106" height="6" rx="3" class="meter-fill meter-fill-a" />
+                                <text x="60" y="206" class="svg-micro">Blind signature + DLEQ</text>
+                            </g>
+
+                            <g class="svg-node node-mint node-mint-b">
+                                <rect x="238" y="148" width="164" height="68" rx="14" class="node-box" />
+                                <text x="254" y="174" class="svg-title">Mint B</text>
+                                <text x="386" y="174" text-anchor="end" class="svg-mono-accent">300 sats</text>
+                                <rect x="254" y="186" width="132" height="6" rx="3" class="meter-track" />
+                                <rect x="254" y="186" width="84" height="6" rx="3" class="meter-fill meter-fill-b" />
+                                <text x="254" y="206" class="svg-micro">Blind signature + DLEQ</text>
+                            </g>
+
+                            <g class="svg-node node-mint node-mint-c">
+                                <rect x="432" y="148" width="164" height="68" rx="14" class="node-box" />
+                                <text x="448" y="174" class="svg-title">Mint C</text>
+                                <text x="580" y="174" text-anchor="end" class="svg-mono-accent">300 sats</text>
+                                <rect x="448" y="186" width="132" height="6" rx="3" class="meter-track" />
+                                <rect x="448" y="186" width="84" height="6" rx="3" class="meter-fill meter-fill-c" />
+                                <text x="448" y="206" class="svg-micro">Blind signature + DLEQ</text>
+                            </g>
+
+                            <!-- Row 3: Physical Bearer Note -->
+                            <g class="svg-node node-note">
+                                <rect x="52" y="266" width="536" height="128" rx="16" class="note-paper" />
+                                <rect x="59" y="273" width="522" height="114" rx="11" class="note-inner-border" />
+
+                                <!-- Left: Public QR -->
+                                <g transform="translate(76, 286)">
+                                    <rect x="0" y="0" width="76" height="76" rx="6" fill="#ffffff" stroke="#153e32" stroke-width="1.2" />
+                                    <g fill="#0c1b14">
+                                        <rect x="8" y="8" width="18" height="18" rx="2" />
+                                        <rect x="12" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="15" width="4" height="4" />
+                                        <rect x="50" y="8" width="18" height="18" rx="2" />
+                                        <rect x="54" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="57" y="15" width="4" height="4" />
+                                        <rect x="8" y="50" width="18" height="18" rx="2" />
+                                        <rect x="12" y="54" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="57" width="4" height="4" />
+                                        <rect x="32" y="10" width="5" height="5" />
+                                        <rect x="40" y="16" width="5" height="5" />
+                                        <rect x="32" y="24" width="10" height="5" />
+                                        <rect x="10" y="34" width="12" height="5" />
+                                        <rect x="28" y="34" width="8" height="8" />
+                                        <rect x="42" y="32" width="12" height="5" />
+                                        <rect x="58" y="34" width="8" height="10" />
+                                        <rect x="34" y="48" width="8" height="8" />
+                                        <rect x="48" y="48" width="6" height="6" />
+                                        <rect x="58" y="52" width="10" height="5" />
+                                        <rect x="34" y="61" width="14" height="5" />
+                                        <rect x="54" y="61" width="12" height="5" />
+                                    </g>
+                                    <text x="38" y="92" text-anchor="middle" class="note-qr-label">PUBLIC QR</text>
+                                </g>
+
+                                <!-- Center: Banknote Denomination & Multi-Mint Bar -->
+                                <g transform="translate(174, 286)">
+                                    <text x="0" y="14" class="note-kicker">BITNOTES BEARER SPECIMEN</text>
+                                    <text x="0" y="44" class="note-denom">1,000 SATS</text>
+                                    <text x="0" y="62" class="note-meta">3 INDEPENDENT MINTS &middot; DUAL-QR</text>
+
+                                    <!-- 3-Mint Backing Bar -->
+                                    <rect x="0" y="74" width="270" height="10" rx="5" fill="rgba(21, 62, 50, 0.12)" />
+                                    <g class="note-backing-segments">
+                                        <rect x="0" y="74" width="108" height="10" rx="5" fill="#153e32" />
+                                        <rect x="112" y="74" width="77" height="10" rx="4" fill="#2c6e4f" />
+                                        <rect x="193" y="74" width="77" height="10" rx="5" fill="#d9922e" />
+                                    </g>
+                                    <text x="0" y="96" class="note-seg-label">400 A</text>
+                                    <text x="112" y="96" class="note-seg-label">300 B</text>
+                                    <text x="193" y="96" class="note-seg-label">300 C</text>
+                                </g>
+
+                                <!-- Perforation Divider -->
+                                <line x1="468" y1="274" x2="468" y2="386" stroke="#153e32" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="4 4" />
+
+                                <!-- Right: Private QR + Tamper-Evident Seal -->
+                                <g transform="translate(488, 286)">
+                                    <rect x="0" y="0" width="76" height="76" rx="6" fill="#ffffff" stroke="#153e32" stroke-width="1.2" />
+                                    <g fill="#0c1b14">
+                                        <rect x="8" y="8" width="18" height="18" rx="2" />
+                                        <rect x="12" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="15" width="4" height="4" />
+                                        <rect x="50" y="8" width="18" height="18" rx="2" />
+                                        <rect x="54" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="57" y="15" width="4" height="4" />
+                                        <rect x="8" y="50" width="18" height="18" rx="2" />
+                                        <rect x="12" y="54" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="57" width="4" height="4" />
+                                        <rect x="33" y="11" width="10" height="5" />
+                                        <rect x="32" y="22" width="6" height="10" />
+                                        <rect x="44" y="24" width="8" height="8" />
+                                        <rect x="12" y="33" width="14" height="6" />
+                                        <rect x="34" y="38" width="14" height="5" />
+                                        <rect x="54" y="34" width="12" height="7" />
+                                        <rect x="32" y="50" width="12" height="5" />
+                                        <rect x="48" y="48" width="16" height="6" />
+                                        <rect x="36" y="60" width="10" height="6" />
+                                        <rect x="52" y="60" width="14" height="6" />
+                                    </g>
+                                    <!-- Animated Tamper-Evident Seal -->
+                                    <g class="issue-seal">
+                                        <rect x="-2" y="-2" width="80" height="80" rx="7" fill="url(#how-seal-grad-1)" />
+                                        <rect x="4" y="4" width="68" height="68" rx="4" fill="none" stroke="rgba(12, 27, 20, 0.25)" stroke-dasharray="3 3" />
+                                        <path d="M 38 22 C 33 22, 31 25, 31 29 V 33 H 45 V 29 C 45 25, 43 22, 38 22 Z" stroke="#0c1b14" stroke-width="2" fill="none" />
+                                        <rect x="28" y="33" width="20" height="15" rx="3" fill="#0c1b14" />
+                                        <text x="38" y="62" text-anchor="middle" class="seal-text">SEALED</text>
+                                    </g>
+                                    <text x="38" y="92" text-anchor="middle" class="note-qr-label">PRIVATE QR</text>
+                                </g>
+                            </g>
+                        </svg>
+                    </div>
+
+                    <div class="how-rail">
+                        <div class="how-steps" role="group" aria-label="Flow steps">
+                            <button type="button" class="how-step is-active" data-how-step="1" aria-current="step">
+                                <span class="how-step-index">01</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Pay one master invoice</span>
+                                    <span class="how-step-desc">
+                                        Fund the note once from your wallet or Lightning. BitNotes adds a small hidden fee reserve so the recipient always gets the full face value.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+
+                            <button type="button" class="how-step" data-how-step="2">
+                                <span class="how-step-index">02</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Hub-and-Spoke mint split</span>
+                                    <span class="how-step-desc">
+                                        The Hub Mint automatically routes Lightning payments to independent Child Mints, eliminating single-mint risk without extra steps.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+
+                            <button type="button" class="how-step" data-how-step="3">
+                                <span class="how-step-index">03</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Bundle &amp; seal onto paper</span>
+                                    <span class="how-step-desc">
+                                        Blind-signed proofs from every mint pack into one dual-QR note: a Public QR for offline checks and a Private QR covered by a scratch seal.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+                        </div>
+
+                        <div class="how-rail-footer">
+                            <button type="button" class="how-switch-cta" data-how-switch="redeeming">
+                                <span>Next: See how redeeming works</span>
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                                    <polyline points="12 5 19 12 12 19"></polyline>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
                 </div>
+
+                <!-- Panel 2: Verifying & Redeeming -->
+                <div
+                    class="how-panel"
+                    id="how-panel-redeeming"
+                    role="tabpanel"
+                    aria-labelledby="how-tab-redeeming"
+                    data-how-panel="redeeming"
+                    data-phase="1"
+                    hidden
+                >
+                    <div class="how-stage">
+                        <div class="how-stage-toolbar">
+                            <span class="how-stage-caption" data-stage-caption aria-live="polite">Step 1 of 3 &middot; Offline DLEQ authenticity check</span>
+                            <div class="how-stage-controls">
+                                <button type="button" class="how-play-toggle" data-how-toggle aria-label="Pause animation" aria-pressed="false">
+                                    <svg class="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <rect x="6" y="4" width="4" height="16" rx="1"></rect>
+                                        <rect x="14" y="4" width="4" height="16" rx="1"></rect>
+                                    </svg>
+                                    <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+                                    </svg>
+                                    <span class="how-play-label">Pause</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <svg class="how-svg" viewBox="0 0 640 420" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+                            <defs>
+                                <pattern id="how-grid-redeeming" width="24" height="24" patternUnits="userSpaceOnUse">
+                                    <circle cx="1.5" cy="1.5" r="1" fill="rgba(247, 244, 235, 0.08)" />
+                                </pattern>
+                                <linearGradient id="how-seal-grad-2" x1="0%" y1="0%" x2="100%" y2="100%">
+                                    <stop offset="0%" stop-color="#f2a93b" />
+                                    <stop offset="50%" stop-color="#d9922e" />
+                                    <stop offset="100%" stop-color="#b4701a" />
+                                </linearGradient>
+                            </defs>
+
+                            <rect width="640" height="420" fill="url(#how-grid-redeeming)" />
+
+                            <!-- Conduits: Private QR -> 3 Independent Mints -->
+                            <g class="flow-conduit redeem-l2">
+                                <path class="conduit-base" d="M 526 152 C 526 178, 126 164, 126 196" pathLength="100" />
+                                <path class="conduit-base" d="M 526 152 C 526 178, 320 168, 320 196" pathLength="100" />
+                                <path class="conduit-base" d="M 526 152 C 526 174, 514 176, 514 196" pathLength="100" />
+
+                                <path class="conduit-active conduit-ochre" d="M 526 152 C 526 178, 126 164, 126 196" pathLength="100" />
+                                <path class="conduit-active conduit-ochre conduit-delay-1" d="M 526 152 C 526 178, 320 168, 320 196" pathLength="100" />
+                                <path class="conduit-active conduit-ochre conduit-delay-2" d="M 526 152 C 526 174, 514 176, 514 196" pathLength="100" />
+                            </g>
+
+                            <!-- Conduits: 3 Mints in Parallel -> Recipient Wallet / LN Payout -->
+                            <g class="flow-conduit redeem-l3">
+                                <path class="conduit-base" d="M 126 266 C 126 294, 240 288, 240 316" pathLength="100" />
+                                <path class="conduit-base" d="M 320 266 L 320 316" pathLength="100" />
+                                <path class="conduit-base" d="M 514 266 C 514 294, 400 288, 400 316" pathLength="100" />
+
+                                <path class="conduit-active conduit-emerald" d="M 126 266 C 126 294, 240 288, 240 316" pathLength="100" />
+                                <path class="conduit-active conduit-emerald conduit-delay-1" d="M 320 266 L 320 316" pathLength="100" />
+                                <path class="conduit-active conduit-emerald conduit-delay-2" d="M 514 266 C 514 294, 400 288, 400 316" pathLength="100" />
+                            </g>
+
+                            <!-- Row 1: Physical Bearer Note (Top) -->
+                            <g class="svg-node redeem-note">
+                                <rect x="52" y="24" width="536" height="128" rx="16" class="note-paper" />
+                                <rect x="59" y="31" width="522" height="114" rx="11" class="note-inner-border" />
+
+                                <!-- Left: Public QR with Offline Scan Laser -->
+                                <g transform="translate(76, 44)">
+                                    <rect x="0" y="0" width="76" height="76" rx="6" fill="#ffffff" stroke="#153e32" stroke-width="1.2" />
+                                    <g fill="#0c1b14">
+                                        <rect x="8" y="8" width="18" height="18" rx="2" />
+                                        <rect x="12" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="15" width="4" height="4" />
+                                        <rect x="50" y="8" width="18" height="18" rx="2" />
+                                        <rect x="54" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="57" y="15" width="4" height="4" />
+                                        <rect x="8" y="50" width="18" height="18" rx="2" />
+                                        <rect x="12" y="54" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="57" width="4" height="4" />
+                                        <rect x="32" y="10" width="5" height="5" />
+                                        <rect x="40" y="16" width="5" height="5" />
+                                        <rect x="32" y="24" width="10" height="5" />
+                                        <rect x="10" y="34" width="12" height="5" />
+                                        <rect x="28" y="34" width="8" height="8" />
+                                        <rect x="42" y="32" width="12" height="5" />
+                                        <rect x="58" y="34" width="8" height="10" />
+                                        <rect x="34" y="48" width="8" height="8" />
+                                        <rect x="48" y="48" width="6" height="6" />
+                                        <rect x="58" y="52" width="10" height="5" />
+                                        <rect x="34" y="61" width="14" height="5" />
+                                        <rect x="54" y="61" width="12" height="5" />
+                                    </g>
+                                    <!-- Animated Offline Verification Scanner -->
+                                    <rect x="-3" y="-3" width="82" height="82" rx="8" class="qr-scan-frame qr-scan-public" />
+                                    <line x1="2" y1="8" x2="74" y2="8" class="qr-scan-beam qr-beam-public" />
+                                    <text x="38" y="92" text-anchor="middle" class="note-qr-label">PUBLIC QR</text>
+                                </g>
+
+                                <!-- Center: Note Details + Offline Verification Badge -->
+                                <g transform="translate(174, 44)">
+                                    <text x="0" y="14" class="note-kicker">BITNOTES BEARER SPECIMEN</text>
+                                    <text x="0" y="44" class="note-denom">1,000 SATS</text>
+                                    <text x="0" y="62" class="note-meta">SERIAL 170C-4EEB &middot; 3 MINTS</text>
+
+                                    <g class="verify-pill">
+                                        <rect x="0" y="72" width="214" height="24" rx="12" fill="#153e32" />
+                                        <circle cx="14" cy="84" r="5" fill="#34d399" />
+                                        <path d="M 11.8 84 L 13.4 85.7 L 16.5 82.4" stroke="#0c1b14" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                                        <text x="26" y="88" class="verify-pill-text">DLEQ AUTHENTIC &middot; OFFLINE</text>
+                                    </g>
+                                </g>
+
+                                <!-- Perforation Divider -->
+                                <line x1="468" y1="32" x2="468" y2="144" stroke="#153e32" stroke-opacity="0.3" stroke-width="1.2" stroke-dasharray="4 4" />
+
+                                <!-- Right: Private QR + Peel-Off Seal -->
+                                <g transform="translate(488, 44)">
+                                    <rect x="0" y="0" width="76" height="76" rx="6" fill="#ffffff" stroke="#153e32" stroke-width="1.2" />
+                                    <g fill="#0c1b14">
+                                        <rect x="8" y="8" width="18" height="18" rx="2" />
+                                        <rect x="12" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="15" width="4" height="4" />
+                                        <rect x="50" y="8" width="18" height="18" rx="2" />
+                                        <rect x="54" y="12" width="10" height="10" fill="#ffffff" />
+                                        <rect x="57" y="15" width="4" height="4" />
+                                        <rect x="8" y="50" width="18" height="18" rx="2" />
+                                        <rect x="12" y="54" width="10" height="10" fill="#ffffff" />
+                                        <rect x="15" y="57" width="4" height="4" />
+                                        <rect x="33" y="11" width="10" height="5" />
+                                        <rect x="32" y="22" width="6" height="10" />
+                                        <rect x="44" y="24" width="8" height="8" />
+                                        <rect x="12" y="33" width="14" height="6" />
+                                        <rect x="34" y="38" width="14" height="5" />
+                                        <rect x="54" y="34" width="12" height="7" />
+                                        <rect x="32" y="50" width="12" height="5" />
+                                        <rect x="48" y="48" width="16" height="6" />
+                                        <rect x="36" y="60" width="10" height="6" />
+                                        <rect x="52" y="60" width="14" height="6" />
+                                    </g>
+                                    <!-- Private QR Scan Lock -->
+                                    <rect x="-3" y="-3" width="82" height="82" rx="8" class="qr-scan-frame qr-scan-private" />
+                                    <!-- Tamper-Evident Seal that peels off in phase 2 & 3 -->
+                                    <g class="redeem-seal">
+                                        <rect x="-2" y="-2" width="80" height="80" rx="7" fill="url(#how-seal-grad-2)" />
+                                        <rect x="4" y="4" width="68" height="68" rx="4" fill="none" stroke="rgba(12, 27, 20, 0.25)" stroke-dasharray="3 3" />
+                                        <path d="M 38 22 C 33 22, 31 25, 31 29 V 33 H 45 V 29 C 45 25, 43 22, 38 22 Z" stroke="#0c1b14" stroke-width="2" fill="none" />
+                                        <rect x="28" y="33" width="20" height="15" rx="3" fill="#0c1b14" />
+                                        <text x="38" y="62" text-anchor="middle" class="seal-text">SCRATCH</text>
+                                    </g>
+                                    <text x="38" y="92" text-anchor="middle" class="note-qr-label">PRIVATE QR</text>
+                                </g>
+                            </g>
+
+                            <!-- Row 2: Three Independent Mints (All-or-Nothing Parallel Check) -->
+                            <g class="svg-node redeem-mint redeem-mint-a">
+                                <rect x="44" y="198" width="164" height="68" rx="14" class="node-box" />
+                                <text x="60" y="224" class="svg-title">Mint A</text>
+                                <text x="192" y="224" text-anchor="end" class="svg-mono-emerald">400 sats</text>
+                                <circle cx="66" cy="246" r="5" class="status-dot" />
+                                <text x="78" y="250" class="svg-micro">Online &middot; Swapping share</text>
+                            </g>
+
+                            <g class="svg-node redeem-mint redeem-mint-b">
+                                <rect x="238" y="198" width="164" height="68" rx="14" class="node-box" />
+                                <text x="254" y="224" class="svg-title">Mint B</text>
+                                <text x="386" y="224" text-anchor="end" class="svg-mono-emerald">300 sats</text>
+                                <circle cx="260" cy="246" r="5" class="status-dot" />
+                                <text x="272" y="250" class="svg-micro">Online &middot; Swapping share</text>
+                            </g>
+
+                            <g class="svg-node redeem-mint redeem-mint-c">
+                                <rect x="432" y="198" width="164" height="68" rx="14" class="node-box" />
+                                <text x="448" y="224" class="svg-title">Mint C</text>
+                                <text x="580" y="224" text-anchor="end" class="svg-mono-emerald">300 sats</text>
+                                <circle cx="454" cy="246" r="5" class="status-dot" />
+                                <text x="466" y="250" class="svg-micro">Online &middot; Swapping share</text>
+                            </g>
+
+                            <!-- Row 3: Unified Payout (Direct Sweep or NUT-15 Parallel Lightning) -->
+                            <g class="svg-node redeem-payout">
+                                <rect x="112" y="318" width="416" height="76" rx="16" class="payout-box" />
+                                <circle cx="152" cy="356" r="18" class="payout-check-bg" />
+                                <path d="M 144 356 L 149.5 361.5 L 160 350.5" class="payout-check-mark" />
+                                <text x="184" y="349" class="svg-title-lg">1,000 sats redeemed</text>
+                                <text x="184" y="370" class="svg-sub">Direct wallet sweep or NUT-15 parallel Lightning payout</text>
+
+                                <rect x="406" y="330" width="106" height="22" rx="11" class="payout-badge" />
+                                <text x="459" y="344" text-anchor="middle" class="payout-badge-text">+ CHANGE BACK</text>
+                            </g>
+                        </svg>
+                    </div>
+
+                    <div class="how-rail">
+                        <div class="how-steps" role="group" aria-label="Flow steps">
+                            <button type="button" class="how-step is-active" data-how-step="1" aria-current="step">
+                                <span class="how-step-index">01</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Verify offline via Public QR</span>
+                                    <span class="how-step-desc">
+                                        Scan the Public QR with no internet to verify NUT-12 DLEQ proofs and denomination against cached keysets while keeping the seal intact.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+
+                            <button type="button" class="how-step" data-how-step="2">
+                                <span class="how-step-index">02</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Peel the seal &amp; scan Private QR</span>
+                                    <span class="how-step-desc">
+                                        Scratch off the tamper-evident seal to reveal the Private QR. BitNotes checks all mints upfront so an offline mint never causes a partial payout.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+
+                            <button type="button" class="how-step" data-how-step="3">
+                                <span class="how-step-index">03</span>
+                                <span class="how-step-body">
+                                    <span class="how-step-title">Sweep in parallel for full value</span>
+                                    <span class="how-step-desc">
+                                        All mints settle simultaneously into your local ecash balance or pay one Lightning invoice via NUT-15, returning any leftover fee reserve as change.
+                                    </span>
+                                </span>
+                                <span class="how-step-progress" aria-hidden="true"><span></span></span>
+                            </button>
+                        </div>
+
+                        <div class="how-rail-footer">
+                            <button type="button" class="how-switch-cta" data-how-switch="issuing">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <line x1="19" y1="12" x2="5" y2="12"></line>
+                                    <polyline points="12 19 5 12 12 5"></polyline>
+                                </svg>
+                                <span>Back: How multi-mint notes work</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <p class="how-footnote">
+                    Offline Public QR checks verify cryptographic authenticity and denomination; online redemption confirms unspent status with each issuing mint.
+                </p>
             </div>
         </section>
 
@@ -394,7 +914,7 @@
                     payments, or fund your wallet with Mobile Money.</p>
 
                 <div class="cta-buttons">
-                    <a href="#" id="cta-download-link" class="btn-banner-primary">
+                    <a href="#" id="cta-download-link" class="btn-banner-primary" data-umami-event="download-apk" data-umami-event-placement="cta-banner">
                         <span>Download Apk</span>
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -403,7 +923,7 @@
                         </svg>
                     </a>
 
-                    <a href="#" id="cta-mac-download-link" class="btn-banner-secondary">
+                    <a href="#" id="cta-mac-download-link" class="btn-banner-secondary" data-umami-event="download-macos" data-umami-event-placement="cta-banner">
                         <span>macOS Desktop</span>
                         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
                             stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -489,7 +1009,7 @@
     </footer>
 
     <!-- Config + Dynamic Version Resolution (cache-busted with version tag) -->
-    <script src="config.js?v=0.1.18"></script>
+    <script src="config.js?v=0.2.0"></script>
     <script src="site.js"></script>
 </body>
 

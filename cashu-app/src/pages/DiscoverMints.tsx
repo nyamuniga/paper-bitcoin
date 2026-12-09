@@ -36,7 +36,7 @@ export default function DiscoverMints() {
   useEffect(() => {
     const fetchMints = async () => {
       try {
-        const res = await fetch('https://api.audit.8333.space/mints/?skip=0&limit=1000');
+        const res = await fetch('https://audit.imf.gg/api/mints/?skip=0&limit=1000');
         if (!res.ok) throw new Error('Failed to fetch mints');
         const data: MintApiResult[] = await res.json();
 
@@ -64,8 +64,8 @@ export default function DiscoverMints() {
         });
 
         setMints(parsedData);
-      } catch (e: any) {
-        toast.error('Could not load mint registry: ' + e.message);
+      } catch (e: unknown) {
+        toast.error('Could not load mint registry: ' + (e instanceof Error ? e.message : String(e)));
       } finally {
         setLoading(false);
       }

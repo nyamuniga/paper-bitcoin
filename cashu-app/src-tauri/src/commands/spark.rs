@@ -11,9 +11,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SPARK_TX_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_spark_unique_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SPARK_TX_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{nanos}_{seq}")
+}
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_store::StoreExt;
 
@@ -105,53 +116,59 @@ pub fn load_breez_api_key(app: &AppHandle, state: &SparkState) -> Option<String>
         }
     }
 
-    if let Ok(store) = app.store("settings.bin") {
-        let ctx = spark_store_context_key(app);
-        if let Some(enc) = store.get("breez_api_key_enc") {
-            let nonce = enc.get("nonce").and_then(|v| v.as_str());
-            let ciphertext = enc.get("ciphertext").and_then(|v| v.as_str());
-            if let (Some(n), Some(c)) = (nonce, ciphertext) {
-                if let Ok(k) = ecash_wallet::state::decrypt_local_secret(n, c, &ctx) {
-                    if !k.trim().is_empty() {
-                        return Some(k);
+    let resolved = (|| -> Option<String> {
+        if let Ok(store) = app.store("settings.bin") {
+            let ctx = spark_store_context_key(app);
+            if let Some(enc) = store.get("breez_api_key_enc") {
+                let nonce = enc.get("nonce").and_then(|v| v.as_str());
+                let ciphertext = enc.get("ciphertext").and_then(|v| v.as_str());
+                if let (Some(n), Some(c)) = (nonce, ciphertext) {
+                    if let Ok(k) = ecash_wallet::state::decrypt_local_secret(n, c, &ctx) {
+                        if !k.trim().is_empty() {
+                            return Some(k);
+                        }
                     }
                 }
             }
         }
-    }
 
-    for env_name in [
-        "BREEZE_API_KEY",
-        "VITE_BREEZE_API_KEY",
-        "BREEZ_API_KEY",
-        "VITE_BREEZ_API_KEY",
-        "BREEZE_KEY",
-        "VITE_BREEZE_KEY",
-    ] {
-        if let Ok(val) = std::env::var(env_name) {
-            if !val.trim().is_empty() {
-                return Some(val);
+        for env_name in [
+            "BREEZE_API_KEY",
+            "VITE_BREEZE_API_KEY",
+            "BREEZ_API_KEY",
+            "VITE_BREEZ_API_KEY",
+            "BREEZE_KEY",
+            "VITE_BREEZE_KEY",
+        ] {
+            if let Ok(val) = std::env::var(env_name) {
+                if !val.trim().is_empty() {
+                    return Some(val);
+                }
             }
         }
-    }
 
-    if let Some(val) = option_env!("BREEZE_API_KEY")
-        .or(option_env!("VITE_BREEZE_API_KEY"))
-        .or(option_env!("BREEZ_API_KEY"))
-        .or(option_env!("VITE_BREEZ_API_KEY"))
-        .or(option_env!("BREEZE_KEY"))
-        .or(option_env!("VITE_BREEZE_KEY"))
-    {
-        if !val.trim().is_empty() {
-            return Some(val.to_string());
+        if let Some(val) = option_env!("BREEZE_API_KEY")
+            .or(option_env!("VITE_BREEZE_API_KEY"))
+            .or(option_env!("BREEZ_API_KEY"))
+            .or(option_env!("VITE_BREEZ_API_KEY"))
+            .or(option_env!("BREEZE_KEY"))
+            .or(option_env!("VITE_BREEZE_KEY"))
+        {
+            if !val.trim().is_empty() {
+                return Some(val.to_string());
+            }
+        }
+
+        read_dotenv_keys(app)
+    })();
+
+    if let Some(ref key) = resolved {
+        if let Ok(mut guard) = state.api_key.lock() {
+            *guard = Some(key.clone());
         }
     }
 
-    if let Some(dotenv_key) = read_dotenv_keys(app) {
-        return Some(dotenv_key);
-    }
-
-    None
+    resolved
 }
 
 fn derive_spark_mnemonic(w_state: &ecash_wallet::WalletState) -> Result<String, CommandError> {
@@ -256,45 +273,6 @@ pub async fn spark_get_config(
 }
 
 #[tauri::command]
-pub async fn spark_set_credentials(
-    app: AppHandle,
-    api_key: String,
-    spark_state: State<'_, SparkState>,
-) -> CommandResult<bool> {
-    let clean_key = api_key.trim().to_string();
-    if let Ok(mut k) = spark_state.api_key.lock() {
-        *k = if clean_key.is_empty() {
-            None
-        } else {
-            Some(clean_key.clone())
-        };
-    }
-
-    if let Ok(store) = app.store("settings.bin") {
-        store.delete("breez_api_key");
-        if clean_key.is_empty() {
-            store.delete("breez_api_key_enc");
-        } else {
-            let ctx = spark_store_context_key(&app);
-            if let Ok((nonce, ciphertext)) =
-                ecash_wallet::state::encrypt_local_secret(&clean_key, &ctx)
-            {
-                store.set(
-                    "breez_api_key_enc",
-                    serde_json::json!({
-                        "nonce": nonce,
-                        "ciphertext": ciphertext,
-                    }),
-                );
-            }
-        }
-        let _ = store.save();
-    }
-
-    Ok(true)
-}
-
-#[tauri::command]
 pub async fn spark_get_limits() -> CommandResult<OnchainLimits> {
     Ok(OnchainLimits {
         min_sats: 2_500,
@@ -354,6 +332,21 @@ pub async fn spark_quote_cashu_melt(
     })
 }
 
+fn remove_bridge_melt_by_id(transactions: &mut Vec<Transaction>, bridge_id: &str) -> u64 {
+    if let Some(pos) = transactions.iter().position(|t| t.id == bridge_id) {
+        let fee = transactions[pos].fee;
+        transactions.remove(pos);
+        fee
+    } else {
+        0
+    }
+}
+
+#[tauri::command]
+pub fn spark_clear_sending(spark_state: State<'_, SparkState>) {
+    spark_state.is_sending.store(false, Ordering::SeqCst);
+}
+
 #[tauri::command]
 pub async fn spark_melt_to_spark(
     bridging_invoice: String,
@@ -382,12 +375,17 @@ pub async fn spark_melt_to_spark(
         return Err(CommandError("Finish the stable balance conversion first.".into()));
     }
 
-    let (sats_paid, _preimage) = match ecash_wallet::pay_invoice(
+    let tx_id = next_spark_unique_id("tx_onchain");
+    let bridge_id = format!("spark-bridge-{}", tx_id);
+
+    let (sats_paid, _preimage) = match ecash_wallet::pay_invoice_capped(
         w_state,
         &path,
         &passphrase,
         &bridging_invoice,
         Some(normalized_mint.clone()),
+        None,
+        Some(bridge_id.clone()),
     )
     .await
     {
@@ -406,23 +404,7 @@ pub async fn spark_melt_to_spark(
         .unwrap_or_default()
         .as_secs();
 
-    let mut cashu_fee = 0;
-    if let Some(pos) = w_state
-        .transactions
-        .iter()
-        .position(|t| matches!(t.tx_type, TransactionType::Melt(_)))
-    {
-        cashu_fee = w_state.transactions[pos].fee;
-        w_state.transactions.remove(pos);
-    }
-
-    let tx_id = format!(
-        "tx_onchain_{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-    );
+    let cashu_fee = remove_bridge_melt_by_id(&mut w_state.transactions, &bridge_id);
 
     let pending_onchain_tx = Transaction {
         id: tx_id.clone(),
@@ -443,6 +425,7 @@ pub async fn spark_melt_to_spark(
 
     w_state.transactions.insert(0, pending_onchain_tx);
 
+    w_state.normalize_proofs_for_persistence();
     if let Err(e) = w_state.save_encrypted(&path, &passphrase) {
         spark_state.is_sending.store(false, Ordering::SeqCst);
         return Err(CommandError(e.to_string()));
@@ -459,32 +442,31 @@ pub async fn spark_melt_to_spark(
 pub async fn spark_topup_for_send(
     topup_invoice: String,
     mint_url: String,
+    max_topup_sats: Option<u64>,
     state: State<'_, AppState>,
 ) -> CommandResult<MeltToSparkResponse> {
     let normalized_mint = ecash_wallet::state::normalize_mint_url(&mint_url);
     let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_mut().unwrap();
 
-    let (sats_paid, _preimage) = ecash_wallet::pay_invoice(
+    let topup_cap = max_topup_sats.unwrap_or(5_000).max(200);
+    let topup_id = next_spark_unique_id("spark-topup");
+
+    let (sats_paid, _preimage) = ecash_wallet::pay_invoice_capped(
         w_state,
         &path,
         &passphrase,
         &topup_invoice,
         Some(normalized_mint),
+        Some(topup_cap),
+        Some(topup_id.clone()),
     )
     .await
     .map_err(|e| CommandError(format!("Failed to top up Spark fee buffer from Cashu: {}", e)))?;
 
-    let mut cashu_fee = 0;
-    if let Some(pos) = w_state
-        .transactions
-        .iter()
-        .position(|t| matches!(t.tx_type, TransactionType::Melt(_)))
-    {
-        cashu_fee = w_state.transactions[pos].fee;
-        w_state.transactions.remove(pos);
-    }
+    let cashu_fee = remove_bridge_melt_by_id(&mut w_state.transactions, &topup_id);
 
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(MeltToSparkResponse {
@@ -525,6 +507,7 @@ pub async fn spark_finalize_onchain_send(
                 }
             }
         }
+        w_state.normalize_proofs_for_persistence();
         w_state.save_encrypted(&path, &passphrase)?;
     }
 
@@ -562,12 +545,17 @@ pub async fn spark_prepare_onchain_receive(
             d.address = address.clone();
         }
         let existing_id = existing.id.clone();
-        // Clean up any other duplicate pending ReceiveOnchain entries without a txid
+        // Clean up any other duplicate unquoted pending ReceiveOnchain entries without a txid.
+        // Never remove a pending ReceiveOnchain that already holds a Cashu mint quote_id.
         w_state.transactions.retain(|tx| {
             tx.id == existing_id
                 || tx.status != TransactionStatus::Pending
-                || !matches!(&tx.tx_type, TransactionType::ReceiveOnchain(d) if d.txid.is_none())
+                || !matches!(
+                    &tx.tx_type,
+                    TransactionType::ReceiveOnchain(d) if d.txid.is_none() && d.quote_id.is_none()
+                )
         });
+        w_state.normalize_proofs_for_persistence();
         w_state.save_encrypted(&path, &passphrase)?;
         return Ok(PrepareOnchainReceiveResponse {
             tx_id: existing_id,
@@ -596,6 +584,7 @@ pub async fn spark_prepare_onchain_receive(
         },
     );
 
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(PrepareOnchainReceiveResponse {
@@ -673,15 +662,20 @@ pub async fn spark_prepare_mint_from_spark(
     };
 
     let mint_client = MintClient::new(&resolved_mint_url);
-    let (quote_id, invoice) = mint_client
-        .request_mint_quote(amount_sats)
-        .await
-        .map_err(|e| CommandError(format!("Failed to request Cashu mint quote: {}", e)))?;
-
-    let keyset = mint_client
-        .fetch_keyset()
-        .await
-        .map_err(|e| CommandError(format!("Failed to fetch Cashu mint keyset: {}", e)))?;
+    let ((quote_id, invoice), keyset) = tokio::try_join!(
+        async {
+            mint_client
+                .request_mint_quote(amount_sats)
+                .await
+                .map_err(|e| CommandError(format!("Failed to request Cashu mint quote: {}", e)))
+        },
+        async {
+            mint_client
+                .fetch_keyset()
+                .await
+                .map_err(|e| CommandError(format!("Failed to fetch Cashu mint keyset: {}", e)))
+        },
+    )?;
 
     let desired_amounts = split_into_powers_of_2(amount_sats);
 
@@ -734,80 +728,23 @@ pub async fn spark_prepare_mint_from_spark(
         .unwrap_or_default()
         .as_secs();
 
-    let target_pos = if let Some(ref id) = tx_id {
-        w_state.transactions.iter().position(|t| &t.id == id)
-    } else {
-        // First prefer an unquoted pending ReceiveOnchain, otherwise reuse ANY pending ReceiveOnchain
-        // so retried sweeps never insert duplicate pending ReceiveOnchain transactions.
-        w_state
-            .transactions
-            .iter()
-            .position(|t| {
-                t.status == TransactionStatus::Pending
-                    && matches!(
-                        &t.tx_type,
-                        TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
-                    )
-            })
-            .or_else(|| {
-                w_state.transactions.iter().position(|t| {
-                    t.status == TransactionStatus::Pending
-                        && matches!(&t.tx_type, TransactionType::ReceiveOnchain(_))
-                })
-            })
-    };
+    let final_tx_id = attach_prepared_mint_from_spark(
+        &mut w_state.transactions,
+        PreparedMintFromSpark {
+            tx_id,
+            quote_id: quote_id.clone(),
+            amount_sats,
+            mint_url: resolved_mint_url,
+            fee_sats,
+            txid,
+            address,
+            outputs,
+            blinding_sessions_hex,
+            timestamp: now,
+        },
+    );
 
-    let final_tx_id = if let Some(pos) = target_pos {
-        let tx = &mut w_state.transactions[pos];
-        tx.id = quote_id.clone();
-        tx.amount = amount_sats;
-        tx.mint_url = resolved_mint_url.clone();
-        if let Some(f) = fee_sats {
-            tx.fee = f;
-        }
-        if let TransactionType::ReceiveOnchain(ref mut d) = tx.tx_type {
-            d.quote_id = Some(quote_id.clone());
-            d.outputs = outputs;
-            d.blinding_sessions_hex = blinding_sessions_hex;
-            if txid.is_some() {
-                d.txid = txid;
-            }
-            if let Some(addr) = address {
-                if !addr.is_empty() {
-                    d.address = addr;
-                }
-            }
-        }
-        let keep_id = quote_id.clone();
-        // Clean up any stale duplicate Pending ReceiveOnchain entries from earlier failed sweep attempts
-        w_state.transactions.retain(|t| {
-            t.id == keep_id
-                || t.status != TransactionStatus::Pending
-                || !matches!(&t.tx_type, TransactionType::ReceiveOnchain(_))
-        });
-        keep_id
-    } else {
-        w_state.transactions.insert(
-            0,
-            Transaction {
-                id: quote_id.clone(),
-                tx_type: TransactionType::ReceiveOnchain(ReceiveOnchainTransactionData {
-                    address: address.unwrap_or_else(|| "spark-onchain-bridge".to_string()),
-                    txid,
-                    quote_id: Some(quote_id.clone()),
-                    outputs,
-                    blinding_sessions_hex,
-                }),
-                amount: amount_sats,
-                fee: fee_sats.unwrap_or(0),
-                status: TransactionStatus::Pending,
-                timestamp: now,
-                mint_url: resolved_mint_url,
-            },
-        );
-        quote_id.clone()
-    };
-
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(PrepareMintFromSparkResponse {
@@ -816,6 +753,105 @@ pub async fn spark_prepare_mint_from_spark(
         invoice,
         amount_sats,
     })
+}
+
+struct PreparedMintFromSpark {
+    tx_id: Option<String>,
+    quote_id: String,
+    amount_sats: u64,
+    mint_url: String,
+    fee_sats: Option<u64>,
+    txid: Option<String>,
+    address: Option<String>,
+    outputs: Vec<serde_json::Value>,
+    blinding_sessions_hex: Vec<String>,
+    timestamp: u64,
+}
+
+/// Attach a newly requested Cashu mint quote to an *unquoted* Pending ReceiveOnchain
+/// placeholder, or insert a new Pending ReceiveOnchain entry if all existing pending
+/// entries already carry a `quote_id`. Never overwrite or delete a quoted ReceiveOnchain
+/// entry, because its Lightning invoice may already be paid or in flight.
+fn attach_prepared_mint_from_spark(
+    transactions: &mut Vec<Transaction>,
+    prep: PreparedMintFromSpark,
+) -> String {
+    let target_pos = if let Some(ref id) = prep.tx_id {
+        transactions.iter().position(|t| {
+            &t.id == id
+                && t.status == TransactionStatus::Pending
+                && matches!(
+                    &t.tx_type,
+                    TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
+                )
+        })
+    } else {
+        transactions.iter().position(|t| {
+            t.status == TransactionStatus::Pending
+                && matches!(
+                    &t.tx_type,
+                    TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
+                )
+        })
+    };
+
+    if let Some(pos) = target_pos {
+        let tx = &mut transactions[pos];
+        tx.id = prep.quote_id.clone();
+        tx.amount = prep.amount_sats;
+        tx.mint_url = prep.mint_url;
+        if let Some(f) = prep.fee_sats {
+            tx.fee = f;
+        }
+        if let TransactionType::ReceiveOnchain(ref mut d) = tx.tx_type {
+            d.quote_id = Some(prep.quote_id.clone());
+            d.outputs = prep.outputs;
+            d.blinding_sessions_hex = prep.blinding_sessions_hex;
+            if prep.txid.is_some() {
+                d.txid = prep.txid;
+            }
+            if let Some(addr) = prep.address {
+                if !addr.is_empty() {
+                    d.address = addr;
+                }
+            }
+        }
+        let keep_id = prep.quote_id.clone();
+        // Clean up only stale *unquoted* duplicate Pending ReceiveOnchain placeholders.
+        // Never drop another Pending ReceiveOnchain that already has a quote_id.
+        transactions.retain(|t| {
+            t.id == keep_id
+                || t.status != TransactionStatus::Pending
+                || !matches!(
+                    &t.tx_type,
+                    TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
+                )
+        });
+        keep_id
+    } else {
+        transactions.insert(
+            0,
+            Transaction {
+                id: prep.quote_id.clone(),
+                tx_type: TransactionType::ReceiveOnchain(ReceiveOnchainTransactionData {
+                    address: prep
+                        .address
+                        .filter(|a| !a.is_empty())
+                        .unwrap_or_else(|| "spark-onchain-bridge".to_string()),
+                    txid: prep.txid,
+                    quote_id: Some(prep.quote_id.clone()),
+                    outputs: prep.outputs,
+                    blinding_sessions_hex: prep.blinding_sessions_hex,
+                }),
+                amount: prep.amount_sats,
+                fee: prep.fee_sats.unwrap_or(0),
+                status: TransactionStatus::Pending,
+                timestamp: prep.timestamp,
+                mint_url: prep.mint_url,
+            },
+        );
+        prep.quote_id
+    }
 }
 
 #[tauri::command]
@@ -828,15 +864,20 @@ pub async fn spark_complete_mint_from_spark(
         let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
         let w_state = wallet_guard.as_mut().unwrap();
         let mut found = None;
+        let mut mutated = false;
         if let Some(tx) = w_state.transactions.iter_mut().find(|t| t.id == tx_id) {
             if let TransactionType::ReceiveOnchain(ref mut d) = tx.tx_type {
-                if txid.is_some() {
-                    d.txid = txid.clone();
+                if let Some(ref next_txid) = txid {
+                    if d.txid.as_deref() != Some(next_txid.as_str()) {
+                        d.txid = Some(next_txid.clone());
+                        mutated = true;
+                    }
                 }
             }
             found = Some(tx.clone());
         }
-        if found.is_some() {
+        if mutated {
+            w_state.normalize_proofs_for_persistence();
             w_state.save_encrypted(&path, &passphrase)?;
         }
         let keys = found
@@ -881,10 +922,171 @@ pub async fn spark_abort_unpaid_mint_from_spark(
                 d.outputs.clear();
                 d.blinding_sessions_hex.clear();
             }
+            w_state.normalize_proofs_for_persistence();
             w_state.save_encrypted(&path, &passphrase)?;
             return Ok(true);
         }
     }
 
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending_receive_onchain(
+        id: &str,
+        address: &str,
+        amount: u64,
+        quote_id: Option<&str>,
+        timestamp: u64,
+    ) -> Transaction {
+        Transaction {
+            id: id.to_string(),
+            tx_type: TransactionType::ReceiveOnchain(ReceiveOnchainTransactionData {
+                address: address.to_string(),
+                txid: None,
+                quote_id: quote_id.map(str::to_string),
+                outputs: quote_id
+                    .map(|_| vec![serde_json::json!({"amount": amount})])
+                    .unwrap_or_default(),
+                blinding_sessions_hex: quote_id
+                    .map(|q| vec![format!("sess_{q}")])
+                    .unwrap_or_default(),
+            }),
+            amount,
+            fee: 0,
+            status: TransactionStatus::Pending,
+            timestamp,
+            mint_url: "https://mint.example".to_string(),
+        }
+    }
+
+    #[test]
+    fn attach_reuses_unquoted_pending_receive_onchain() {
+        let mut txs = vec![pending_receive_onchain(
+            "tx_receive_onchain_1",
+            "bc1pdepositaddr",
+            220_000,
+            None,
+            100,
+        )];
+
+        let id = attach_prepared_mint_from_spark(
+            &mut txs,
+            PreparedMintFromSpark {
+                tx_id: None,
+                quote_id: "quote_large".to_string(),
+                amount_sats: 216_487,
+                mint_url: "https://mint.example".to_string(),
+                fee_sats: Some(1_435),
+                txid: Some("btc_txid_1".to_string()),
+                address: None,
+                outputs: vec![serde_json::json!({"amount": 216_487})],
+                blinding_sessions_hex: vec!["sess_large".to_string()],
+                timestamp: 101,
+            },
+        );
+
+        assert_eq!(id, "quote_large");
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].id, "quote_large");
+        assert_eq!(txs[0].amount, 216_487);
+        match &txs[0].tx_type {
+            TransactionType::ReceiveOnchain(d) => {
+                assert_eq!(d.address, "bc1pdepositaddr");
+                assert_eq!(d.quote_id.as_deref(), Some("quote_large"));
+                assert_eq!(d.blinding_sessions_hex, vec!["sess_large"]);
+            }
+            _ => panic!("expected ReceiveOnchain"),
+        }
+    }
+
+    #[test]
+    fn attach_never_overwrites_existing_quoted_pending_receive_onchain() {
+        let mut txs = vec![pending_receive_onchain(
+            "quote_large",
+            "bc1pdepositaddr",
+            216_487,
+            Some("quote_large"),
+            100,
+        )];
+
+        let second_id = attach_prepared_mint_from_spark(
+            &mut txs,
+            PreparedMintFromSpark {
+                tx_id: None,
+                quote_id: "quote_buffer".to_string(),
+                amount_sats: 314,
+                mint_url: "https://mint.example".to_string(),
+                fee_sats: Some(362),
+                txid: Some("btc_txid_1".to_string()),
+                address: None,
+                outputs: vec![serde_json::json!({"amount": 314})],
+                blinding_sessions_hex: vec!["sess_buffer".to_string()],
+                timestamp: 102,
+            },
+        );
+
+        assert_eq!(second_id, "quote_buffer");
+        assert_eq!(txs.len(), 2);
+
+        let large = txs.iter().find(|t| t.id == "quote_large").expect("large quote must survive");
+        assert_eq!(large.amount, 216_487);
+        match &large.tx_type {
+            TransactionType::ReceiveOnchain(d) => {
+                assert_eq!(d.quote_id.as_deref(), Some("quote_large"));
+                assert_eq!(d.blinding_sessions_hex, vec!["sess_quote_large"]);
+            }
+            _ => panic!("expected ReceiveOnchain"),
+        }
+
+        let buffer = txs.iter().find(|t| t.id == "quote_buffer").expect("buffer quote inserted");
+        assert_eq!(buffer.amount, 314);
+        assert_eq!(buffer.fee, 362);
+    }
+
+    #[test]
+    fn remove_bridge_melt_preserves_unrelated_older_melts() {
+        let mut txs = vec![
+            Transaction {
+                id: "tx_older_lightning".to_string(),
+                tx_type: TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                    quote_id: "q_old".to_string(),
+                    proofs: vec![],
+                    change_outputs: vec![],
+                    change_blinding_sessions_hex: vec![],
+                    invoice: None,
+                    recipient: None,
+                }),
+                amount: 5_000,
+                fee: 10,
+                status: TransactionStatus::Success,
+                timestamp: 100,
+                mint_url: "https://mint.example".to_string(),
+            },
+            Transaction {
+                id: "spark-bridge-tx_onchain_1".to_string(),
+                tx_type: TransactionType::Melt(ecash_core::types::MeltTransactionData {
+                    quote_id: "q_bridge".to_string(),
+                    proofs: vec![],
+                    change_outputs: vec![],
+                    change_blinding_sessions_hex: vec![],
+                    invoice: None,
+                    recipient: None,
+                }),
+                amount: 20_000,
+                fee: 42,
+                status: TransactionStatus::Success,
+                timestamp: 200,
+                mint_url: "https://mint.example".to_string(),
+            },
+        ];
+
+        let fee = remove_bridge_melt_by_id(&mut txs, "spark-bridge-tx_onchain_1");
+        assert_eq!(fee, 42);
+        assert_eq!(txs.len(), 1);
+        assert_eq!(txs[0].id, "tx_older_lightning");
+    }
 }

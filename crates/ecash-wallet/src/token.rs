@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn test_bip340_schnorr_verification() {
         use k256::schnorr::{SigningKey, VerifyingKey};
-        use k256::schnorr::signature::{Signer, Verifier};
+        use k256::schnorr::signature::{Signer, Verifier, hazmat::{PrehashSigner, PrehashVerifier}};
         use k256::sha2::{Sha256, Digest};
 
         let key_bytes = [7u8; 32];
@@ -348,15 +348,15 @@ mod tests {
         let secret = "[\"P2PK\",{\"data\":\"02...\",\"nonce\":\"...\",\"tags\":[]}]";
         let msg_hash = Sha256::digest(secret.as_bytes());
 
-        // Case 1: Sign the hash
-        let sig_of_hash: k256::schnorr::Signature = signing_key.sign(&msg_hash);
-        assert!(verifying_key.verify(&msg_hash, &sig_of_hash).is_ok());
-        assert!(verifying_key.verify(secret.as_bytes(), &sig_of_hash).is_err());
+        // NUT-11: BIP-340 Schnorr signature over the 32-byte SHA-256(secret) prehash
+        let sig_prehash: k256::schnorr::Signature = signing_key.sign_prehash(&msg_hash).unwrap();
+        assert!(verifying_key.verify_prehash(&msg_hash, &sig_prehash).is_ok());
+        assert!(verifying_key.verify(secret.as_bytes(), &sig_prehash).is_ok());
 
-        // Case 2: Sign the raw secret
-        let sig_of_raw: k256::schnorr::Signature = signing_key.sign(secret.as_bytes());
-        assert!(verifying_key.verify(secret.as_bytes(), &sig_of_raw).is_ok());
-        assert!(verifying_key.verify(&msg_hash, &sig_of_raw).is_err());
+        // Confirm Signer::sign(secret.as_bytes()) hashes once and matches verify_prehash(&SHA256(secret))
+        let sig_single_hash: k256::schnorr::Signature = signing_key.sign(secret.as_bytes());
+        assert!(verifying_key.verify_prehash(&msg_hash, &sig_single_hash).is_ok());
+        assert_eq!(sig_prehash.to_bytes(), sig_single_hash.to_bytes());
     }
 }
 

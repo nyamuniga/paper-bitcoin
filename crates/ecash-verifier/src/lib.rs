@@ -4,19 +4,26 @@
 //! pre-loaded mint public keys, no network required at verification time.
 //!
 //! ## What this verifies (offline)
-//! 1. **Format** — every proof contains a valid secp256k1 point as `C`.
-//! 2. **Integrity** — the SHA-256 validation hash matches the proof set.
-//! 3. **Trust** — the mint URL appears in the pre-loaded trusted list.
+//! 1. **Structure and value** — entries and proof sets are non-empty, and the
+//!    claimed face value does not exceed the sum of proof amounts.
+//! 2. **DLEQ (NUT-12)** — for trusted mints or mints with loaded keys, verify
+//!    each proof's blinded signature against its mint key, keyset and denomination.
+//!    Missing keys or invalid proof data cause verification to fail.
+//! 3. **Integrity** — the SHA-256 validation hash matches the proof set.
+//! 4. **Trust** — return `Valid` only when every mint is trusted. Otherwise return
+//!    `ValidUntrusted`; DLEQ is skipped for untrusted mints without loaded keys.
 //!
-//! ## What requires online (redemption)
-//! Full Chaumian blind-signature verification (`C == k·Y`) happens server-side
-//! at the mint when the token is melted. Offline DLEQ proofs (NUT-12) are a
-//! future upgrade that would enable full offline verification.
+//! ## What requires a network connection
+//! Offline verification does not establish that proofs remain unspent.
+//! `check_spend_state` queries mints for their current spend state; redemption
+//! requires the mint to validate and accept the proofs. Loading an untrusted
+//! mint's keys enables DLEQ verification but does not make that mint trusted.
 
 use std::collections::HashMap;
 
 use ecash_core::{
-    dhke::{compute_validation_hash, point_from_hex},
+    dhke::{compute_note_validation_hash, point_from_hex},
+    p2pk::P2pkLock,
     types::PublicNoteData,
 };
 
@@ -44,8 +51,8 @@ impl OfflineVerifier {
         self.mint_keys.insert(u, keys);
     }
 
-    /// Load public keys for an untrusted mint so its DLEQ signatures can still be verified
-    /// online without marking the mint as trusted.
+    /// Load public keys for offline DLEQ verification without trusting the mint.
+    /// The caller supplies the keys; this method does not fetch them.
     pub fn add_untrusted_mint_keys(&mut self, url: impl Into<String>,keys: HashMap<String, HashMap<u64, String>>) {
         let u = url.into();
         self.mint_keys.insert(u, keys);
@@ -171,8 +178,21 @@ impl OfflineVerifier {
             };
         }
 
+        // ── 4b. Validate optional P2PK lock metadata ──────────────────────
+        let validated_lock = match &data.p2pk_lock {
+            Some(lock) => match lock.clone().validated() {
+                Ok(valid) => Some(valid),
+                Err(e) => {
+                    return VerificationResult::InvalidFormat {
+                        reason: format!("Invalid P2PK lock metadata: {}", e),
+                    };
+                }
+            },
+            None => None,
+        };
+
         // ── 5. Integrity hash ─────────────────────────────────────────────
-        let expected = compute_validation_hash(&data.entries);
+        let expected = compute_note_validation_hash(&data.entries, validated_lock.as_ref());
         if expected != data.validation_hash {
             return VerificationResult::IntegrityMismatch;
         }
@@ -183,12 +203,14 @@ impl OfflineVerifier {
                 face_value_sats: if data.face_value_sats > 0 { data.face_value_sats } else { total_sats },
                 proof_total_sats: total_sats,
                 mint_urls: all_mints,
+                p2pk_lock: validated_lock,
             }
         } else {
             VerificationResult::ValidUntrusted {
                 face_value_sats: if data.face_value_sats > 0 { data.face_value_sats } else { total_sats },
                 proof_total_sats: total_sats,
                 mint_urls: all_mints,
+                p2pk_lock: validated_lock,
             }
         }
     }
@@ -212,12 +234,16 @@ pub enum VerificationResult {
         /// Sum of all proof amounts, which includes fee reserves (always ≥ face value).
         proof_total_sats: u64,
         mint_urls: Vec<String>,
+        /// Optional NUT-11 P2PK lock attached to this note.
+        p2pk_lock: Option<P2pkLock>,
     },
-    /// Note format and hash are valid, but mint is untrusted (DLEQ skipped).
+    /// Structural, value and integrity checks passed, but at least one mint is untrusted.
+    /// DLEQ is checked for mints with loaded keys and skipped for untrusted mints without keys.
     ValidUntrusted {
         face_value_sats: u64,
         proof_total_sats: u64,
         mint_urls: Vec<String>,
+        p2pk_lock: Option<P2pkLock>,
     },
     /// Mint URL not in trusted list.
     UntrustedMint { url: String },
@@ -225,60 +251,141 @@ pub enum VerificationResult {
     IntegrityMismatch,
     /// Unparseable JSON or missing required fields.
     InvalidFormat { reason: String },
-    /// A proof's `C` field is not a valid secp256k1 point (counterfeit).
+    /// A proof's blinded signature (`C_`) is not a valid secp256k1 point.
     InvalidProofPoint { index: usize },
+}
+
+#[cfg(not(test))]
+static VERIFIER_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+fn verifier_http_client() -> reqwest::Client {
+    #[cfg(test)]
+    {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(4))
+            .build()
+            .unwrap_or_default()
+    }
+    #[cfg(not(test))]
+    {
+        VERIFIER_HTTP_CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .connect_timeout(std::time::Duration::from_secs(3))
+                    .timeout(std::time::Duration::from_secs(4))
+                    .pool_idle_timeout(std::time::Duration::from_secs(60))
+                    .build()
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+}
+
+/// Minimal zero-dependency concurrent future joiner for multi-mint spend checks.
+struct JoinAll<F: std::future::Future> {
+    futures: Vec<std::pin::Pin<Box<F>>>,
+    results: Vec<Option<F::Output>>,
+}
+
+impl<F: std::future::Future> JoinAll<F> {
+    fn new(futures: Vec<F>) -> Self {
+        let len = futures.len();
+        Self {
+            futures: futures.into_iter().map(Box::pin).collect(),
+            results: (0..len).map(|_| None).collect(),
+        }
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for JoinAll<F>
+where
+    F::Output: Unpin,
+{
+    type Output = Vec<F::Output>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = &mut *self;
+        let mut all_done = true;
+        for (fut, slot) in this.futures.iter_mut().zip(this.results.iter_mut()) {
+            if slot.is_none() {
+                match fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(val) => *slot = Some(val),
+                    std::task::Poll::Pending => all_done = false,
+                }
+            }
+        }
+        if all_done {
+            std::task::Poll::Ready(this.results.drain(..).map(|r| r.unwrap()).collect())
+        } else {
+            std::task::Poll::Pending
+        }
+    }
 }
 
 impl OfflineVerifier {
     pub async fn check_spend_state(data: &PublicNoteData) -> Result<SpentStatus, String> {
-        let mut any_spent = false;
-        let mut any_unspent = false;
+        let client = verifier_http_client();
+        let mut checks = Vec::new();
 
         for entry in &data.entries {
-            let mut y_values = Vec::new();
-            for p in &entry.proofs {
-                if let Some(y) = &p.y {
-                    y_values.push(y.clone());
-                }
+            let y_values: Vec<String> = entry
+                .proofs
+                .iter()
+                .filter_map(|p| p.y.clone())
+                .collect();
+            if y_values.is_empty() {
+                continue;
             }
-            if y_values.is_empty() { continue; }
-            
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(4))
-                .build()
-                .unwrap_or_default();
-            
-            let clean = entry.mint.trim_end_matches('/');
-            let clean_mint_url = if let Ok(parsed) = reqwest::Url::parse(clean) {
-                parsed.to_string().trim_end_matches('/').to_string()
-            } else {
-                clean.to_lowercase()
-            };
-            
-            let resp = client.post(format!("{}/v1/checkstate", clean_mint_url))
-                .json(&serde_json::json!({ "Ys": y_values }))
-                .send()
-                .await;
-                
-            if let Ok(r) = resp {
+
+            let client = client.clone();
+            let mint = entry.mint.clone();
+            checks.push(async move {
+                let clean = mint.trim_end_matches('/');
+                let clean_mint_url = if let Ok(parsed) = reqwest::Url::parse(clean) {
+                    parsed.to_string().trim_end_matches('/').to_string()
+                } else {
+                    clean.to_lowercase()
+                };
+
+                let resp = client
+                    .post(format!("{}/v1/checkstate", clean_mint_url))
+                    .json(&serde_json::json!({ "Ys": y_values }))
+                    .send()
+                    .await;
+
+                let Ok(r) = resp else {
+                    return Err(format!("Could not connect to mint {}", mint));
+                };
                 if r.status().is_success() {
                     if let Ok(json) = r.json::<serde_json::Value>().await {
                         if let Some(states) = json.get("states").and_then(|s| s.as_array()) {
+                            let mut spent = false;
+                            let mut unspent = false;
                             for state in states {
                                 if state.get("state").and_then(|s| s.as_str()) == Some("SPENT") {
-                                    any_spent = true;
+                                    spent = true;
                                 } else {
-                                    any_unspent = true;
+                                    unspent = true;
                                 }
                             }
-                            continue; // Successfully checked this mint
+                            return Ok((spent, unspent));
                         }
                     }
                 }
-                return Err(format!("Mint {} returned an invalid or error response", entry.mint));
-            } else {
-                return Err(format!("Could not connect to mint {}", entry.mint));
-            }
+                Err(format!("Mint {} returned an invalid or error response", mint))
+            });
+        }
+
+        let mut any_spent = false;
+        let mut any_unspent = false;
+        for outcome in JoinAll::new(checks).await {
+            let (spent, unspent) = outcome?;
+            any_spent |= spent;
+            any_unspent |= unspent;
         }
 
         if any_spent && !any_unspent {
@@ -294,23 +401,39 @@ impl OfflineVerifier {
 /// Human-readable one-line summary for terminal output.
 pub fn fmt_result(r: &VerificationResult) -> String {
     match r {
-        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             let mints = mint_urls.join(", ");
+            let lock_suffix = p2pk_lock
+                .as_ref()
+                .map(|l| {
+                    let short_pk = if l.pubkey.len() > 16 {
+                        format!("{}…{}", &l.pubkey[..10], &l.pubkey[l.pubkey.len() - 6..])
+                    } else {
+                        l.pubkey.clone()
+                    };
+                    format!(" [P2PK: {}]", short_pk)
+                })
+                .unwrap_or_default();
             if *proof_total_sats > *face_value_sats {
                 format!(
-                    "✅  VALID — {} sats face value  ({} sats in proofs, {} sats fee reserves) @ {}",
+                    "✅  VALID — {} sats face value  ({} sats in proofs, {} sats fee reserves) @ {}{}",
                     face_value_sats,
                     proof_total_sats,
                     proof_total_sats - face_value_sats,
-                    mints
+                    mints,
+                    lock_suffix
                 )
             } else {
-                format!("✅  VALID — {} sats @ {}", face_value_sats, mints)
+                format!("✅  VALID — {} sats @ {}{}", face_value_sats, mints, lock_suffix)
             }
         }
-        VerificationResult::ValidUntrusted { face_value_sats, mint_urls, .. } => {
+        VerificationResult::ValidUntrusted { face_value_sats, mint_urls, p2pk_lock, .. } => {
             let mints = mint_urls.join(", ");
-            format!("✅  VALID FORMAT — {} sats @ {}\n    ⚠️ MINT NOT TRUSTED/KEYS NOT LOADED", face_value_sats, mints)
+            let lock_suffix = if p2pk_lock.is_some() { " [P2PK LOCKED]" } else { "" };
+            format!(
+                "✅  VALID FORMAT — {} sats @ {}{}\n    ⚠️ MINT NOT TRUSTED/KEYS NOT LOADED",
+                face_value_sats, mints, lock_suffix
+            )
         }
         VerificationResult::UntrustedMint { url } => format!(
             "⚠️   UNTRUSTED MINT — {}\n    Add this mint to your trusted list before accepting.",

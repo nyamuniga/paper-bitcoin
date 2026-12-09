@@ -57,11 +57,12 @@ export function invoicePayloadToken(content: string, invoice: EcashInvoice): str
   return getEncodedToken({ mint: invoice.mint, unit: 'sat', proofs });
 }
 
-export function decryptInvoicePayment(event: Event, secret: Uint8Array, invoice: EcashInvoice): string {
+export function decryptInvoicePayment(event: Event, secret: Uint8Array, invoice: EcashInvoice, recipientPubkey?: string): string {
   if (typeof event.content !== 'string' || event.content.length > 200000) throw new InvoiceMessageError('Payment message is too large.');
+  const expectedPubkey = recipientPubkey ?? getPublicKey(secret);
   // Verify a fresh object: do not trust a cached verification marker from a caller.
   const wrap = JSON.parse(JSON.stringify(event)) as Event;
-  if (wrap.kind !== 1059 || !verifyEvent(wrap) || !wrap.tags.some(tag => tag[0] === 'p' && tag[1] === getPublicKey(secret))) {
+  if (wrap.kind !== 1059 || !verifyEvent(wrap) || !wrap.tags.some(tag => tag[0] === 'p' && tag[1] === expectedPubkey)) {
     throw new InvoiceMessageError('The encrypted payment signature or recipient is invalid.');
   }
   let seal: Event;
@@ -80,7 +81,7 @@ export function decryptInvoicePayment(event: Event, secret: Uint8Array, invoice:
     throw new InvoiceMessageError('The payment message has an invalid sender or format.');
   }
   const recipients = message.tags.filter((tag: string[]) => tag[0] === 'p');
-  if (recipients.length && !recipients.some((tag: string[]) => tag[1] === getPublicKey(secret))) {
+  if (recipients.length && !recipients.some((tag: string[]) => tag[1] === expectedPubkey)) {
     throw new InvoiceMessageError('The payment message is addressed to another recipient.');
   }
   if (typeof message.content !== 'string') throw new InvoiceMessageError('The payment message has no invoice payload.');

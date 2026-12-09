@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
-import { Scanner } from '@yudiel/react-qr-scanner';
+import { LazyQrScanner as Scanner } from '../shared/LazyQrScanner';
 import { QrCode, Loader2, BookUser } from 'lucide-react';
 import { useUrDecoder } from '../../hooks/useUrDecoder';
 import { readClipboardText } from '../../utils/clipboard';
 import { parseBitcoinInput } from '../../utils/bitcoinValidation';
-import { useLnurlValidation } from '../../hooks/useLnurlValidation';
+import { useLnurlValidation, validateLnurlPay } from '../../hooks/useLnurlValidation';
 import { LnurlValidationStatus } from '../shared/LnurlValidationStatus';
+import { IconButton } from '../shared/IconButton';
 import { AddressBookPickerModal } from '../addressBook/AddressBookPickerModal';
 import { AddressBookAutocomplete } from '../addressBook/AddressBookAutocomplete';
 
 interface ScanNoteFormProps {
   showScanner: boolean;
   setShowScanner: (show: boolean) => void;
+  keepScannerOpen?: boolean;
   binB64: string;
   setBinB64: (val: string) => void;
   onDecode: (val: string) => void;
@@ -20,7 +22,7 @@ interface ScanNoteFormProps {
 }
 
 export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
-  showScanner, setShowScanner, binB64, setBinB64, onDecode, loading, error
+  showScanner, setShowScanner, keepScannerOpen = false, binB64, setBinB64, onDecode, loading, error
 }) => {
   const urDecoder = useUrDecoder();
   const [showAddressBook, setShowAddressBook] = useState(false);
@@ -31,11 +33,20 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
   const lnurlValidation = useLnurlValidation(isLnurlInput ? parsed.addressOrInvoice : null);
   const isLnurlBlocked = isLnurlInput && lnurlValidation.status !== 'valid';
 
+  const setWithLnurlPrefetch = (val: string) => {
+    const trimmed = val.trim();
+    const nextParsed = parseBitcoinInput(trimmed);
+    if (nextParsed.type === 'lnurl' || nextParsed.type === 'lnurl-pay') {
+      void validateLnurlPay(nextParsed.addressOrInvoice);
+    }
+    setBinB64(trimmed);
+  };
+
   return (
     <div className="scan-note-form">
-      <div className="scan-form-content">
+      <div className={`scan-form-content${showScanner ? ' scan-form-scanning' : ''}`}>
         {showScanner ? (
-          <div className="scan-camera rounded-xl overflow-hidden border-2 border-primary">
+          <div className="scan-camera relative rounded-xl overflow-hidden border border-outline-variant/30 aspect-square">
             <Scanner
               formats={['qr_code']}
               onScan={(result) => {
@@ -44,33 +55,33 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
                 if (text.toLowerCase().startsWith('ur:')) {
                   const decoded = urDecoder.receivePart(text);
                   if (decoded) {
-                    setShowScanner(false);
+                    if (!keepScannerOpen) setShowScanner(false);
+                    urDecoder.reset();
                     onDecode(decoded);
                   }
                 } else {
                   if (text) {
-                    setShowScanner(false);
+                    if (!keepScannerOpen) setShowScanner(false);
                     onDecode(text);
                   }
                 }
               }}
             />
             {urDecoder.progress > 0 && !urDecoder.isSuccess && (
-              <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-surface-container-highest/80 px-4 py-2 rounded-full text-label-caps font-label-caps text-primary backdrop-blur-md">
+              <div className="scan-progress-pill absolute top-4 left-1/2 -translate-x-1/2 bg-surface-container-highest/80 px-4 py-2 rounded-full text-label-caps font-label-caps text-primary backdrop-blur-md whitespace-nowrap">
                 Scanning: {Math.round(urDecoder.progress * 100)}%
               </div>
             )}
             <button
+              type="button"
               onClick={() => {
                 setShowScanner(false);
                 urDecoder.reset();
               }}
-              className="w-full mt-2 text-on-surface-variant hover:text-on-surface py-2 text-label-caps font-label-caps"
-            >
-              Cancel Scanner
-            </button>
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-surface-container-highest px-4 py-2 rounded-full text-label-caps font-label-caps text-on-surface-variant hover:text-on-surface whitespace-nowrap">Cancel Scanner</button>
           </div>
         ) : (
+          <>
           <button
             type="button"
             aria-label="Scan QR code"
@@ -86,7 +97,6 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
             </div>
             <span className="text-label-caps font-label-caps text-primary relative z-10">Tap to Scan QR Code</span>
           </button>
-        )}
 
         <div className="scan-paste-fields flex flex-col gap-2">
           <label htmlFor="scan-data" className="text-body-md font-body-md text-on-surface-variant">Or paste:</label>
@@ -117,7 +127,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
                     onClick={async () => {
                       try {
                         const text = await readClipboardText();
-                        if (text) setBinB64(text.trim());
+                        if (text) setWithLnurlPrefetch(text);
                       } catch (e) {
                         console.warn('Clipboard read failed', e);
                       }
@@ -130,14 +140,15 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
-                <button
+                <IconButton
                   type="button"
                   onClick={() => setShowAddressBook(true)}
-                  className="p-1.5 rounded-lg bg-surface-container-highest hover:bg-surface-bright text-primary transition-all cursor-pointer border border-outline-variant/20 shadow-sm flex items-center justify-center"
+                  className="p-1.5 rounded-lg bg-surface-container-highest hover:bg-surface-bright text-primary transition-all border border-outline-variant/20 shadow-sm"
+                  aria-label="Open Address Book"
                   title="Open Address Book"
                 >
-                  <BookUser size={15} />
-                </button>
+                  <BookUser size={15} aria-hidden="true" />
+                </IconButton>
               </div>
             </div>
 
@@ -146,7 +157,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
               query={binB64}
               visible={binB64.length >= 2 && !binB64.startsWith('cashuA') && !binB64.startsWith('lnbc')}
               onSelect={(c) => {
-                setBinB64(c.value);
+                setWithLnurlPrefetch(c.value);
               }}
               onClose={() => {}}
             />
@@ -186,6 +197,8 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
             <span className="font-bold tracking-wide">Process</span>
           )}
         </button>
+          </>
+        )}
       </div>
 
       <AddressBookPickerModal
@@ -193,7 +206,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
         onClose={() => setShowAddressBook(false)}
         type="bitcoin"
         onSelect={(contact) => {
-          setBinB64(contact.value);
+          setWithLnurlPrefetch(contact.value);
         }}
       />
     </div>

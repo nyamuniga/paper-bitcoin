@@ -110,7 +110,7 @@ async function loadTickerRates(): Promise<Record<string, number>> {
 
   for (const [code, item] of Object.entries(data)) {
     if (item && typeof item === 'object' && 'last' in item) {
-      const last = Number((item as any).last);
+      const last = Number((item as { last?: unknown }).last);
       if (!isNaN(last) && last > 0) {
         rates[code] = last;
       }
@@ -168,12 +168,28 @@ export function convertSatsToFiat(
 
   let formattedNumber: string;
   if (meta.decimals === 0) {
-    formattedNumber = Math.round(value).toLocaleString();
+    if (value > 0 && Math.round(value) === 0) {
+      formattedNumber = value.toLocaleString(undefined, {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+    } else {
+      formattedNumber = Math.round(value).toLocaleString();
+    }
   } else {
-    formattedNumber = value.toLocaleString(undefined, {
-      minimumFractionDigits: meta.decimals,
-      maximumFractionDigits: meta.decimals,
-    });
+    const minUnit = Math.pow(10, -meta.decimals);
+    if (value > 0 && value < minUnit) {
+      const subDecimals = Math.min(6, Math.max(meta.decimals + 2, Math.ceil(-Math.log10(value))));
+      formattedNumber = value.toLocaleString(undefined, {
+        minimumFractionDigits: subDecimals,
+        maximumFractionDigits: subDecimals,
+      });
+    } else {
+      formattedNumber = value.toLocaleString(undefined, {
+        minimumFractionDigits: meta.decimals,
+        maximumFractionDigits: meta.decimals,
+      });
+    }
   }
 
   const formatted = meta.symbol !== meta.code

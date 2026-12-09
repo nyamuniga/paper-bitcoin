@@ -24,6 +24,10 @@ pub struct WalletState {
     pub ecash_invoices: Vec<crate::ecash_invoice::SavedEcashInvoice>,
     #[serde(default)]
     pub stable_operations: Vec<crate::stable::StableOperation>,
+    #[serde(default)]
+    pub momo_operations: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub note_seed_counter: u64,
     pub seed_hex: String,
     /// BIP39 mnemonic phrase (24 words). Stored so `info` can display it.
     pub mnemonic: Option<String>,
@@ -58,12 +62,73 @@ impl WalletState {
         self.custom_nostr_key.as_deref().or(self.default_nostr_key.as_deref())
     }
 
+    /// Idempotently record the default Nostr private key if it differs from the current value.
+    pub fn set_default_nostr_key(&mut self, key: &str) {
+        if self.default_nostr_key.as_deref() != Some(key) {
+            self.default_nostr_key = Some(key.to_string());
+        }
+    }
+
+    /// Ensure a normalized mint URL is tracked in the wallet's known mints list.
+    pub fn ensure_mint(&mut self, mint_url: &str) -> String {
+        let clean_url = normalize_mint_url(mint_url);
+        if !self.mints.contains(&clean_url) {
+            self.mints.push(clean_url.clone());
+        }
+        clean_url
+    }
+
+    /// Credit newly received proofs to a normalized mint URL and ensure the mint is tracked.
+    pub fn credit_proofs(&mut self, mint_url: &str, new_proofs: Vec<Proof>) {
+        let clean_url = self.ensure_mint(mint_url);
+        self.proofs.entry(clean_url).or_default().extend(new_proofs);
+    }
+
+    /// Prepend a transaction record to the wallet journal.
+    pub fn record_transaction(&mut self, tx: Transaction) {
+        self.transactions.insert(0, tx);
+    }
+
+    /// Locate a mutable transaction record by ID.
+    pub fn find_transaction_mut(&mut self, id: &str) -> Option<&mut Transaction> {
+        self.transactions.iter_mut().find(|tx| tx.id == id)
+    }
+
+    /// Advance `derivation_index` past the highest derivation index present in stored proofs.
+    pub fn advance_derivation_index_past_proofs(&mut self) {
+        let max_proof_idx = self
+            .proofs
+            .values()
+            .flat_map(|ps| ps.iter().map(|p| p.derivation_index))
+            .max()
+            .unwrap_or(0);
+        if max_proof_idx > 0 && self.derivation_index <= max_proof_idx {
+            self.derivation_index = max_proof_idx + 1;
+        }
+    }
+
+    /// Deterministically derive the next printable note master seed from the wallet seed
+    /// and advance `note_seed_counter`.
+    pub fn next_note_seed_hex(&mut self) -> Result<String> {
+        let deriv = ecash_core::derivation::TokenDerivation::from_hex(&self.seed_hex)
+            .map_err(|e| anyhow!("Invalid wallet seed: {}", e))?;
+        let idx = self.note_seed_counter;
+        self.note_seed_counter = self.note_seed_counter.saturating_add(1);
+        Ok(deriv.derive_note_seed_hex(idx))
+    }
+
+    /// Replace the persisted Mobile Money transfer journal (bounded to the 100 most recent entries).
+    pub fn set_momo_operations(&mut self, mut operations: Vec<serde_json::Value>) {
+        operations.truncate(100);
+        self.momo_operations = operations;
+    }
+
     pub fn new(seed_hex: String, mnemonic: Option<String>) -> Self {
-        Self { ecash_invoices: Vec::new(), stable_operations: Vec::new(), seed_hex, mnemonic, derivation_index: 0, proofs: HashMap::new(), mints: Vec::new(), trusted_keys: HashMap::new(), transactions: Vec::new(), custom_nostr_key: None, default_nostr_key: None }
+        Self { ecash_invoices: Vec::new(), stable_operations: Vec::new(), momo_operations: Vec::new(), note_seed_counter: 0, seed_hex, mnemonic, derivation_index: 0, proofs: HashMap::new(), mints: Vec::new(), trusted_keys: HashMap::new(), transactions: Vec::new(), custom_nostr_key: None, default_nostr_key: None }
     }
 
     pub fn default_path() -> PathBuf {
-        dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".ecash").join("wallet.json")
+        crate::storage::default_wallet_path()
     }
 
     /// Overwrite sensitive secret strings in memory before dropping the in-memory wallet state.
@@ -114,49 +179,30 @@ impl WalletState {
 
     /// Save wallet state as AES-256-GCM encrypted JSON (Argon2id key derivation).
     /// Uses an atomic write-to-temp-and-rename so crashes mid-write never corrupt the wallet file.
-    pub fn save_encrypted(&mut self, path: &PathBuf, passphrase: &str) -> Result<()> {
-        self.dedup_proofs();
-        let mut plaintext = serde_json::to_vec(self)?;
-        let encrypted = encrypt_wallet(&plaintext, passphrase);
-        plaintext.fill(0);
-        let encrypted = encrypted?;
-        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-        let serialized = serde_json::to_string_pretty(&encrypted)?;
-        let tmp_path = path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, &serialized)?;
-        std::fs::rename(&tmp_path, path)?;
-        Ok(())
+    /// Does not mutate domain state; callers normalize proofs explicitly beforehand.
+    pub fn save_encrypted(&self, path: &PathBuf, passphrase: &str) -> Result<()> {
+        crate::storage::save_encrypted_wallet(self, path, passphrase)
     }
 
     /// Load and decrypt wallet state.
     pub fn load_encrypted(path: &PathBuf, passphrase: &str) -> Result<Self> {
-        let data = std::fs::read_to_string(path)
-            .context("Wallet not found — run `ecash init` first")?;
-        // Support both encrypted and legacy plaintext wallets for migration
-        if let Ok(enc) = serde_json::from_str::<EncryptedWallet>(&data) {
-            if enc.version == 1 {
-                let plaintext = decrypt_wallet(&enc, passphrase)?;
-                let mut state: WalletState = serde_json::from_slice(&plaintext)?;
-                state.heal_corrupt_proofs();
-                state.normalize_mints();
-                return Ok(state);
-            }
-        }
-        // Fallback: legacy plaintext wallet
-        Err(anyhow!("Wallet appears to be unencrypted. Run `ecash migrate` to encrypt it."))
-    }
-
-    /// Load a legacy plaintext wallet (used only by `ecash migrate`).
-    pub fn load_plaintext(path: &PathBuf) -> Result<Self> {
-        let data = std::fs::read_to_string(path)
-            .context("Wallet not found — run `ecash init` first")?;
-        let mut state: WalletState = serde_json::from_str(&data)?;
+        let mut state = crate::storage::load_encrypted_wallet(path, passphrase)?;
         state.heal_corrupt_proofs();
         state.normalize_mints();
         Ok(state)
     }
 
-    fn dedup_proofs(&mut self) {
+    /// Load a legacy plaintext wallet (used only by `ecash migrate`).
+    pub fn load_plaintext(path: &PathBuf) -> Result<Self> {
+        let mut state = crate::storage::load_plaintext_wallet(path)?;
+        state.heal_corrupt_proofs();
+        state.normalize_mints();
+        Ok(state)
+    }
+
+    /// Explicitly deduplicate stored proofs per mint by secret (preserving first occurrence
+    /// and relative order) before persistence.
+    pub fn normalize_proofs_for_persistence(&mut self) {
         for proofs in self.proofs.values_mut() {
             let mut seen = std::collections::HashSet::new();
             proofs.retain(|p| seen.insert(p.secret.clone()));
@@ -206,8 +252,8 @@ impl WalletState {
             300,
         );
 
-        // Lazily pre-compute candidate sessions only if a corrupt proof is actually encountered
-        let mut all_sessions: Option<Vec<(u64, BlindingSession)>> = None;
+        // Lazily pre-compute candidate sessions + their b_prime hex only if a corrupt proof is encountered.
+        let mut all_sessions: Option<Vec<(u64, BlindingSession, String)>> = None;
 
         let mut healed_count = 0;
 
@@ -231,10 +277,12 @@ impl WalletState {
                 let mut needs_healing = false;
                 if let (Some(c_p_str), Some(dleq)) = (&p.c_prime, &p.dleq) {
                     if let Ok(c_p) = point_from_hex(c_p_str) {
+                        // Fast consistency check: if B' matches this session and unblinding C'
+                        // reproduces stored C, the proof is already consistently unblinded
+                        // (skipping the 4-scalar-mul DLEQ verification on every wallet unlock).
                         let check_sess = |sess: &BlindingSession| -> bool {
                             p.b_prime.as_ref() == Some(&sess.b_prime_hex())
-                                && verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq)
-                                && sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone())).c == p.c
+                                && sess.unblind(&c_p, &mint_pk, p.amount, &p.id, None).c == p.c
                         };
 
                         let seeded_sess = BlindingSession::with_blinding_factor(
@@ -249,7 +297,13 @@ impl WalletState {
                         };
 
                         if !is_valid {
-                            needs_healing = true;
+                            // Confirm DLEQ failure vs wrong blinding factor before healing.
+                            let seeded_dleq_ok = p.b_prime.as_ref() == Some(&seeded_sess.b_prime_hex())
+                                && verify_dleq(&mint_pk, &c_p, &seeded_sess.b_prime, dleq)
+                                && seeded_sess.unblind(&c_p, &mint_pk, p.amount, &p.id, None).c == p.c;
+                            if !seeded_dleq_ok {
+                                needs_healing = true;
+                            }
                         }
                     } else {
                         needs_healing = true;
@@ -262,25 +316,37 @@ impl WalletState {
                             let sessions = all_sessions.get_or_insert_with(|| {
                                 let mut list = Vec::with_capacity((max_index as usize) * 2);
                                 for idx in 0..max_index {
-                                    list.push((idx, deriv.session_at(idx)));
-                                    list.push((idx, deriv.session_at_legacy(idx)));
+                                    let s1 = deriv.session_at(idx);
+                                    let b1 = s1.b_prime_hex();
+                                    list.push((idx, s1, b1));
+                                    let s2 = deriv.session_at_legacy(idx);
+                                    let b2 = s2.b_prime_hex();
+                                    list.push((idx, s2, b2));
                                 }
                                 list
                             });
-                            for (idx, sess) in sessions.iter() {
-                                if verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq) {
-                                    tracing::info!(
-                                        "Auto-healed proof for amount {}! Restored from secret idx {}",
-                                        p.amount,
-                                        idx
-                                    );
-                                    let mut new_proof =
-                                        sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone()));
-                                    new_proof.derivation_index = *idx;
-                                    *p = new_proof;
-                                    healed_count += 1;
-                                    break;
-                                }
+                            // First pass: O(1) string match on b_prime before scanning via verify_dleq.
+                            let matched_by_bprime = p.b_prime.as_deref().and_then(|bp| {
+                                sessions.iter().find(|(_, sess, b_hex)| {
+                                    b_hex == bp && verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq)
+                                })
+                            });
+                            let matched = matched_by_bprime.or_else(|| {
+                                sessions
+                                    .iter()
+                                    .find(|(_, sess, _)| verify_dleq(&mint_pk, &c_p, &sess.b_prime, dleq))
+                            });
+                            if let Some((idx, sess, _)) = matched {
+                                tracing::info!(
+                                    "Auto-healed proof for amount {}! Restored from secret idx {}",
+                                    p.amount,
+                                    idx
+                                );
+                                let mut new_proof =
+                                    sess.unblind(&c_p, &mint_pk, p.amount, &p.id, Some(dleq.clone()));
+                                new_proof.derivation_index = *idx;
+                                *p = new_proof;
+                                healed_count += 1;
                             }
                         }
                     }
@@ -517,71 +583,7 @@ pub fn mnemonic_to_seed_hex(phrase: &str) -> Result<String> {
 
 // ─── Wallet Encryption ────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct EncryptedWallet {
-    pub version: u8,
-    /// Argon2id salt, hex-encoded (32 bytes).
-    pub salt: String,
-    /// AES-GCM nonce, hex-encoded (12 bytes).
-    pub nonce: String,
-    /// Ciphertext (AES-256-GCM encrypted JSON), hex-encoded.
-    pub ciphertext: String,
-}
-
-fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32]> {
-    use argon2::{Argon2, Algorithm, Version, Params};
-    let params = Params::new(65536, 3, 4, Some(32))
-        .map_err(|e| anyhow!("Argon2 params error: {}", e))?;
-    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key = [0u8; 32];
-    argon2.hash_password_into(passphrase.as_bytes(), salt, &mut key)
-        .map_err(|e| anyhow!("Key derivation failed: {}", e))?;
-    Ok(key)
-}
-
-pub fn encrypt_wallet(plaintext: &[u8], passphrase: &str) -> Result<EncryptedWallet> {
-    use aes_gcm::{Aes256Gcm, KeyInit};
-    use aes_gcm::aead::Aead;
-    use rand::RngCore;
-
-    let mut salt = [0u8; 32];
-    let mut nonce_bytes = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-
-    let key_bytes = derive_key(passphrase, &salt)?;
-    let key = Aes256Gcm::new_from_slice(&key_bytes)
-        .map_err(|e| anyhow!("Key init failed: {}", e))?;
-    let nonce = aes_gcm::Nonce::from(nonce_bytes);
-
-    let ciphertext = key.encrypt(&nonce, plaintext)
-        .map_err(|e| anyhow!("Encryption failed: {}", e))?;
-
-    Ok(EncryptedWallet {
-        version: 1,
-        salt: hex::encode(salt),
-        nonce: hex::encode(nonce_bytes),
-        ciphertext: hex::encode(ciphertext),
-    })
-}
-
-pub fn decrypt_wallet(enc: &EncryptedWallet, passphrase: &str) -> Result<Vec<u8>> {
-    use aes_gcm::{Aes256Gcm, KeyInit};
-    use aes_gcm::aead::Aead;
-
-    let salt = hex::decode(&enc.salt).context("Invalid salt")?;
-    let nonce_bytes = hex::decode(&enc.nonce).context("Invalid nonce")?;
-    let ciphertext = hex::decode(&enc.ciphertext).context("Invalid ciphertext")?;
-
-    let key_bytes = derive_key(passphrase, &salt)?;
-    let nonce_arr: [u8; 12] = nonce_bytes.try_into().map_err(|_| anyhow!("Nonce must be 12 bytes"))?;
-    let nonce = aes_gcm::Nonce::from(nonce_arr);
-    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-        .map_err(|e| anyhow!("Key init failed: {}", e))?;
-
-    cipher.decrypt(&nonce, ciphertext.as_ref())
-        .map_err(|_| anyhow!("Decryption failed — wrong passphrase?"))
-}
+pub use crate::storage::{decrypt_wallet, encrypt_wallet, EncryptedWallet};
 
 pub fn encrypt_local_secret(secret: &str, context_key: &str) -> Result<(String, String)> {
     use aes_gcm::{Aes256Gcm, KeyInit};

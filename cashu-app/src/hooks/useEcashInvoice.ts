@@ -53,7 +53,7 @@ export function useEcashInvoice(mint: string, onPaid: (amount: number) => void, 
             const amount = await invoke<number>('receive_ecash', {
                 tokenString: token, expectedMint: selected.mint, expectedAmount: selected.amount, expectedInvoiceId: selected.id,
             });
-            await useWalletStore.getState().refreshWallet().catch(() => { });
+            void useWalletStore.getState().refreshWallet().catch(() => { });
             if (current(id)) {
                 setRetryToken(null);
                 setPaid(true);

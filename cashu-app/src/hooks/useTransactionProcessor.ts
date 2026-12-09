@@ -1,178 +1,171 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTransactionStore } from '../store/transactionStore';
 import { useWalletStore } from '../store/wallet';
-import { AppPhase } from '../types/momo';
-import { 
-  startPaymentVerification, 
-  executeSendPayment, 
-  initiateAndVerifyPayout,
-  checkMomoRecovery,
-} from '../services/flowServices';
-import { subscribeToSparkEvents, syncAndSweepSpark } from '../services/sparkService';
+import { startActiveMomoProcessing } from '../services/momoProcessingAdapter';
+import { startSavedMomoProcessing } from '../services/savedMomoRecoveryAdapter';
+import { startWalletReconciliation } from '../services/walletReconciliationAdapter';
+import { recoverInterruptedMomo } from '../services/momoRecovery';
+import { checkStableConversion } from '../services/stableBalanceService';
+import type { TransactionDetails } from '../types/momo';
 
-const POLLING_INTERVAL = 2000;
-const SPARK_SWEEP_INTERVAL = 15000;
+const isMomoDirection = (tx: TransactionDetails) =>
+  tx.direction === 'RWF_TO_SATS' || tx.direction === 'SATS_TO_RWF';
+
+function collectMomoOperations(
+  activeTransaction: TransactionDetails | null,
+  history: TransactionDetails[],
+): TransactionDetails[] {
+  const seen = new Set<string>();
+  const combined: TransactionDetails[] = [];
+  for (const tx of [activeTransaction, ...history]) {
+    if (!tx || !tx.id || !isMomoDirection(tx) || seen.has(tx.id)) continue;
+    seen.add(tx.id);
+    combined.push(tx);
+  }
+  return combined.slice(0, 100);
+}
+
+function safetySignature(ops: TransactionDetails[]): string {
+  return JSON.stringify(
+    ops.map((tx) => [
+      tx.id,
+      tx.status,
+      tx.currentPhase,
+      tx.momoSubmission ?? null,
+      Boolean(tx.invoicePaid),
+      tx.mintQuoteId ?? null,
+      tx.payoutReferenceId ?? null,
+      tx.invoice ?? null,
+    ]),
+  );
+}
 
 export const TransactionProcessor = () => {
   const { activeTransaction } = useTransactionStore();
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
 
-  const momoPollingRef = useRef<any>(null);
-  const momoTimeoutRef = useRef<any>(null);
-  const backendPollingRef = useRef<any>(null);
-  const isPollingRef = useRef<boolean>(false);
-  const lastSparkSweepRef = useRef<number>(0);
-
-  // 1. Transaction Resumption (Mobile Money)
   useEffect(() => {
-    if (!activeTransaction) {
-      if (momoPollingRef.current) { clearInterval(momoPollingRef.current); momoPollingRef.current = null; }
-      if (momoTimeoutRef.current) { clearTimeout(momoTimeoutRef.current); momoTimeoutRef.current = null; }
-      return;
-    }
-
-    const stopPolling = () => {
-      if (momoPollingRef.current) { clearInterval(momoPollingRef.current); momoPollingRef.current = null; }
-      if (momoTimeoutRef.current) { clearTimeout(momoTimeoutRef.current); momoTimeoutRef.current = null; }
-    };
-
-    const phase = activeTransaction.currentPhase;
     let cancelled = false;
-    const isCurrent = () => !cancelled && useTransactionStore.getState().activeTransaction?.id === activeTransaction.id;
+    let lastSerialized = '';
+    let lastSafetySig = '';
+    let pendingSave: TransactionDetails[] | null = null;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    let saving = false;
 
-    // MoMo specific phases
-    if (phase === AppPhase.PENDING_PAYMENT || phase === AppPhase.VERIFYING_PAYMENT) {
-      startPaymentVerification(stopPolling, momoPollingRef, momoTimeoutRef, isCurrent);
-    } else if (phase === AppPhase.AWAITING_INVOICE_PAYMENT) {
-      executeSendPayment();
-    } else if (phase === AppPhase.INITIATING_PAYOUT || phase === AppPhase.VERIFYING_PAYOUT) {
-      initiateAndVerifyPayout(stopPolling, momoPollingRef, momoTimeoutRef, isCurrent);
-    } else if (phase === AppPhase.AWAITING_ASP_BOARDING) {
-      // With FixedFloat, deposits settle directly to Cashu mint
-      refreshWallet();
-    } else if (phase === AppPhase.READY_TO_CLAIM) {
-      refreshWallet();
-    }
-
-    return () => { cancelled = true; stopPolling(); };
-  }, [activeTransaction?.id, activeTransaction?.currentPhase, refreshWallet]);
-
-  // Saved transfers continue reconciling by ID without taking over a new form.
-  // Never submit/re-fund a cashout here. Confirmed top-ups may finish crediting.
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const checks = new Map<string, {next:number; attempts:number}>();
-    const pollSaved = async () => {
-      const {activeTransaction, history} = useTransactionStore.getState();
-      const now = Date.now();
-      const pending = history.filter(tx => ['RWF_TO_SATS', 'SATS_TO_RWF'].includes(tx.direction) && tx.id !== activeTransaction?.id && tx.status === 'PENDING' &&
-        [AppPhase.RECOVERY_REQUIRED, AppPhase.RETRYABLE_ERROR, AppPhase.PENDING_PAYMENT,
-          AppPhase.VERIFYING_PAYMENT, AppPhase.VERIFYING_PAYOUT].includes(tx.currentPhase!));
-      for (const id of checks.keys()) if (!pending.some(tx => tx.id === id)) checks.delete(id);
-      const tx = pending.find(tx => (checks.get(tx.id)?.next ?? 0) <= now);
-      if (tx) {
-        const attempts = (checks.get(tx.id)?.attempts ?? 0) + 1;
-        checks.set(tx.id, {attempts, next:now + Math.min(300000, 15000 * 2 ** Math.min(attempts, 5))});
-        try { await checkMomoRecovery(tx.id); }
-        catch { console.error('Could not reconcile a saved Mobile Money transfer.'); }
+    const flushSave = async () => {
+      if (coalesceTimer) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
       }
-      if (!stopped) timer = setTimeout(pollSaved, 5000);
-    };
-    timer = setTimeout(pollSaved, 5000);
-    return () => { stopped = true; clearTimeout(timer); };
-  }, []);
-
-  // 2. Backend Transactions Polling (Ecash, Lightning, Onchain)
-  useEffect(() => {
-    let isMounted = true;
-
-    const pollBackend = async () => {
-      if (!isMounted) return;
-      
-      if (isPollingRef.current) {
-        backendPollingRef.current = setTimeout(pollBackend, POLLING_INTERVAL);
-        return;
-      }
-      
-      isPollingRef.current = true;
+      if (saving || cancelled) return;
+      saving = true;
       try {
-        const txs: any[] = await invoke('get_transactions');
-        const { activeTransaction } = useTransactionStore.getState();
-        const activeQuoteId = activeTransaction?.mintQuoteId;
-        const pendingTxs = txs.filter((t: any) => 
-          t.status === 'Pending' && 
-          t.id !== activeQuoteId
-        );
-        const pendingOnchainReceive = pendingTxs.find(
-          (t: any) => 'ReceiveOnchain' in t.tx_type && t.mint_url
-        );
-        const now = Date.now();
-        if (
-          now - lastSparkSweepRef.current >= SPARK_SWEEP_INTERVAL ||
-          pendingOnchainReceive
-        ) {
-          lastSparkSweepRef.current = now;
-          const swept = await syncAndSweepSpark(pendingOnchainReceive?.mint_url);
-          if (swept && isMounted) {
-            await refreshWallet();
-          }
+        while (pendingSave && !cancelled) {
+          const batch = pendingSave;
+          pendingSave = null;
+          await invoke<void>('save_momo_operations', { operations: batch });
         }
-
-        if (pendingTxs.length > 0) {
-          const promises = pendingTxs.map(async (tx) => {
-            if (
-              'ReceiveLightning' in tx.tx_type ||
-              'ReceiveOnchain' in tx.tx_type ||
-              'Melt' in tx.tx_type ||
-              'Send' in tx.tx_type ||
-              'SendOnchain' in tx.tx_type
-            ) {
-              try {
-                const status = await invoke<string>('check_transaction_status', { txId: tx.id });
-                if (status !== 'Pending' && isMounted) {
-                  await refreshWallet();
-                }
-              } catch (e) {
-                console.error(`[TransactionProcessor] Error polling backend tx ${tx.id}`, e);
-              }
-            }
-          });
-          await Promise.allSettled(promises);
-        }
-      } catch (e) {
-        console.error('Failed to fetch transactions for polling', e);
+      } catch (err: unknown) {
+        console.warn('Could not persist MoMo journal to encrypted wallet:', err);
       } finally {
-        isPollingRef.current = false;
-        if (isMounted) {
-          backendPollingRef.current = setTimeout(pollBackend, POLLING_INTERVAL);
-        }
+        saving = false;
       }
     };
 
-    pollBackend(); // Initial check
+    const scheduleSave = (active: TransactionDetails | null, history: TransactionDetails[]) => {
+      const ops = collectMomoOperations(active, history);
+      const serialized = JSON.stringify(ops);
+      if (serialized === lastSerialized) return;
+      lastSerialized = serialized;
+      pendingSave = ops;
 
-    const unsubscribeSpark = subscribeToSparkEvents(async (event) => {
-      if (
-        event.type === 'claimedDeposits' ||
-        event.type === 'unclaimedDeposits' ||
-        event.type === 'newDeposits' ||
-        event.type === 'paymentSucceeded'
-      ) {
-        const swept = await syncAndSweepSpark();
-        if (swept && isMounted) {
-          await refreshWallet();
-        }
+      const sig = safetySignature(ops);
+      const isSafetyBarrier = sig !== lastSafetySig;
+      lastSafetySig = sig;
+
+      if (isSafetyBarrier) {
+        void flushSave();
+      } else if (!coalesceTimer) {
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = null;
+          void flushSave();
+        }, 250);
       }
+    };
+
+    // Hydrate any MoMo operations preserved in the encrypted Rust wallet (e.g. if WebView localStorage was lost).
+    invoke<TransactionDetails[]>('momo_operations')
+      .then((persisted) => {
+        if (cancelled || !Array.isArray(persisted) || persisted.length === 0) return;
+        const store = useTransactionStore.getState();
+        const existingIds = new Set<string>([
+          ...(store.activeTransaction ? [store.activeTransaction.id] : []),
+          ...store.history.map((t) => t.id),
+        ]);
+        const missing = persisted
+          .filter((tx) => tx && typeof tx.id === 'string' && isMomoDirection(tx) && !existingIds.has(tx.id))
+          .map((tx) => recoverInterruptedMomo(tx) ?? tx);
+        if (missing.length > 0) {
+          useTransactionStore.setState((state) => ({
+            history: [...missing, ...state.history],
+          }));
+        }
+        const current = useTransactionStore.getState();
+        scheduleSave(current.activeTransaction, current.history);
+      })
+      .catch(() => {
+        // Wallet may not be unlocked yet or running in a browser-only fixture.
+      });
+
+    const unsubscribe = useTransactionStore.subscribe((state) => {
+      scheduleSave(state.activeTransaction, state.history);
     });
 
     return () => {
-      isMounted = false;
-      unsubscribeSpark();
-      if (backendPollingRef.current) clearTimeout(backendPollingRef.current);
+      if (coalesceTimer) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
+      if (pendingSave && !saving) {
+        const finalBatch = pendingSave;
+        pendingSave = null;
+        void invoke<void>('save_momo_operations', { operations: finalBatch }).catch(() => {});
+      }
+      cancelled = true;
+      unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeTransaction) return;
+    return startActiveMomoProcessing(activeTransaction.id, activeTransaction.currentPhase, refreshWallet);
+  }, [activeTransaction?.id, activeTransaction?.currentPhase, refreshWallet]);
+
+  useEffect(() => startSavedMomoProcessing(), []);
+
+  useEffect(() => startWalletReconciliation(refreshWallet), [refreshWallet]);
+
+  // Background check for any unfinished Sats <-> USD conversion on startup (lazy-loads Spark only if needed).
+  useEffect(() => {
+    let cancelled = false;
+    invoke<Array<{ id: string; stage: string }>>('stable_operations')
+      .then(async (ops) => {
+        if (cancelled || !Array.isArray(ops)) return;
+        const active = ops.find((op) =>
+          ['funding', 'converting', 'settling', 'returning'].includes(op.stage),
+        );
+        if (!active || cancelled) return;
+        await checkStableConversion(active.id).catch(() => undefined);
+        if (!cancelled) await refreshWallet();
+      })
+      .catch(() => {
+        // Wallet may not be unlocked yet or running in a browser-only fixture.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshWallet]);
 
   return null;
 };

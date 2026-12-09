@@ -17,6 +17,7 @@ export default function Mints() {
       <PageHeader
         title="Mints"
         subtitle="Connected endpoints & balances"
+        hideBack
       >
         <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 w-full pt-1">
           {/* Discover Mints Button */}

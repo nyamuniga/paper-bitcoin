@@ -21,13 +21,18 @@ Frontend environment values, including SDK client keys and transit keys, are ext
 ## Verification
 
 ```sh
+npm run check:format
+npm run check:boundaries
+npm run check:no-any
 npm run test:payments
 npm run check:release
 npm run build
 ```
 
-From the repository root, also run `cargo test --workspace --locked` and `cargo audit`. CI generates synthetic values from the blank template for build checks, without deployment credentials.
+Real-Chrome component and layout suites (such as `npm run test:action-menu`, `npm run test:momo-page-layout`, and `npm run test:bitcoin-page-layout`) are defined in `package.json`. From the repository root, also run `sh scripts/check-migrated-rust-format.sh`, `cargo test --workspace --locked`, and `cargo audit`. CI generates synthetic values from the blank template for build checks, without deployment credentials.
 
-- [Dollar conversions and recovery](STABLE_BALANCE.md)
-- [QR ecash invoices and persistence](ECASH_PAYMENTS.md)
+- [Technical documentation](../TECHNICAL_DOCUMENTATION.md)
+- [Dollar conversions and recovery](STABLE_BALANCE.md) & [Conversion quotes](../CONVERSION_QUOTES.md)
+- [QR ecash invoices and offline sending](ECASH_PAYMENTS.md)
+- [Design system and component contracts](DESIGN.md)
 - [Contribution guide](../CONTRIBUTING.md)

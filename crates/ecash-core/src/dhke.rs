@@ -181,20 +181,27 @@ pub fn hash_e(
     a: &ProjectivePoint,
     c_prime: &ProjectivePoint,
 ) -> k256::Scalar {
-    use k256::elliptic_curve::sec1::ToSec1Point;
-    let to_uncompressed_hex = |p: &ProjectivePoint| -> String {
-        let ep = p.to_affine().to_sec1_point(false);
-        hex::encode(ep.as_bytes())
-    };
-
-    let mut e_str = String::new();
-    e_str.push_str(&to_uncompressed_hex(r1));
-    e_str.push_str(&to_uncompressed_hex(r2));
-    e_str.push_str(&to_uncompressed_hex(a));
-    e_str.push_str(&to_uncompressed_hex(c_prime));
-
-    let hash = Sha256::digest(e_str.as_bytes());
     use k256::elliptic_curve::ops::Reduce;
+    use k256::elliptic_curve::point::BatchNormalize;
+    use k256::elliptic_curve::sec1::ToSec1Point;
+
+    // Normalize all 4 projective points with a single field inversion instead of 4.
+    let affines = ProjectivePoint::batch_normalize(&[*r1, *r2, *a, *c_prime]);
+    let mut hasher = Sha256::new();
+    let mut hex_buf = [0u8; 130]; // 65 uncompressed SEC1 bytes -> 130 lowercase hex chars
+    for pt in &affines {
+        let ep = pt.to_sec1_point(false);
+        let raw = ep.as_bytes();
+        let hex_len = raw.len() * 2;
+        if hex_len <= hex_buf.len() {
+            let _ = hex::encode_to_slice(raw, &mut hex_buf[..hex_len]);
+            hasher.update(&hex_buf[..hex_len]);
+        } else {
+            hasher.update(hex::encode(raw).as_bytes());
+        }
+    }
+
+    let hash = hasher.finalize();
     <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&<[u8; 32]>::from(hash).into())
 }
 
@@ -212,14 +219,15 @@ pub fn verify_dleq(
         return false;
     }
 
-    use k256::elliptic_curve::ops::Reduce;
+    use k256::elliptic_curve::ops::{LinearCombination, Reduce};
     let e_arr: [u8; 32] = e_bytes.try_into().unwrap_or([0u8; 32]);
     let s_arr: [u8; 32] = s_bytes.try_into().unwrap_or([0u8; 32]);
     let e = <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&e_arr.into());
     let s = <k256::Scalar as Reduce<k256::FieldBytes>>::reduce(&s_arr.into());
+    let neg_e = -e;
 
-    let r1 = (ProjectivePoint::GENERATOR * s) - (*mint_pubkey * e);
-    let r2 = (*b_prime * s) - (*c_prime * e);
+    let r1 = ProjectivePoint::lincomb(&[(ProjectivePoint::GENERATOR, s), (*mint_pubkey, neg_e)]);
+    let r2 = ProjectivePoint::lincomb(&[(*b_prime, s), (*c_prime, neg_e)]);
 
     let e_check = hash_e(&r1, &r2, mint_pubkey, c_prime);
     e == e_check
@@ -323,6 +331,15 @@ impl BlindingSession {
 /// Compute a SHA-256 integrity hash over a set of token entries.
 /// Used to detect physical tampering of the note (front-side hash display).
 pub fn compute_validation_hash(entries: &[crate::types::PublicTokenEntry]) -> String {
+    compute_note_validation_hash(entries, None)
+}
+
+/// Compute a SHA-256 integrity hash over a set of token entries and optional P2PK lock metadata.
+/// When `p2pk_lock` is `None`, the hash is byte-for-byte identical to `compute_validation_hash`.
+pub fn compute_note_validation_hash(
+    entries: &[crate::types::PublicTokenEntry],
+    p2pk_lock: Option<&crate::p2pk::P2pkLock>,
+) -> String {
     let mut h = Sha256::new();
     for entry in entries {
         h.update(entry.mint.as_bytes());
@@ -330,6 +347,23 @@ pub fn compute_validation_hash(entries: &[crate::types::PublicTokenEntry]) -> St
             h.update(p.c.as_bytes());
             h.update(p.amount.to_le_bytes());
             h.update(p.id.as_bytes());
+        }
+    }
+    if let Some(lock) = p2pk_lock {
+        h.update(b"p2pk-lock-v1:");
+        h.update(lock.pubkey.as_bytes());
+        h.update([lock.n_sigs]);
+        for pk in &lock.extra_pubkeys {
+            h.update(b",");
+            h.update(pk.as_bytes());
+        }
+        if let Some(lt) = lock.locktime {
+            h.update(b"|lt:");
+            h.update(lt.to_le_bytes());
+        }
+        for rpk in &lock.refund_pubkeys {
+            h.update(b"|rf:");
+            h.update(rpk.as_bytes());
         }
     }
     hex::encode(h.finalize())

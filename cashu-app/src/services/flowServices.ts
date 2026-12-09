@@ -1,18 +1,17 @@
 import {
   initiateMomoPaymentRequest,
   checkMomoPaymentStatus,
-  initiateMomoPayout,
   checkMomoPayoutStatus
 } from "./momoService";
 import {
-  payLightningInvoice,
   createLightningInvoice,
+  checkInvoiceStatus,
 } from "./lightningService";
 import {
   AppPhase,
   FulfillmentStep,
 } from "../types/momo";
-import type { AppTab } from '../types/momo';
+import type { AppTab, MomoPaymentStatusResult, MomoTransactionAccess } from '../types/momo';
 import { invoke } from '@tauri-apps/api/core';
 import { fetch } from '@tauri-apps/plugin-http';
 
@@ -24,8 +23,7 @@ import {
   ECASH_LIGHTNING_FEE,
   RWF_USD_PEG,
   POLLING_INTERVAL_MS,
-  POLLING_TIMEOUT_MS,
-  MOMO_API_BASE_URL
+  POLLING_TIMEOUT_MS
 } from "../constants.local";
 import { useTransactionStore } from "../store/transactionStore";
 import { useWalletStore } from "../store/wallet";
@@ -34,9 +32,12 @@ import { withDeadline } from './proxyRequest';
 import { buildMomoReview, assertMomoReviewApproved } from './momoReview';
 import type { MomoReview } from './momoReview';
 import { MOMO_RECOVERY_MESSAGE } from './momoRecovery';
+import type { Scheduler } from './scheduler';
+import { fulfillMomoTransaction } from './momoFulfillment';
+import { momoFulfillmentOperations } from './momoFulfillmentOperations';
+import { momoTransactionAccess } from './momoTransactionAccess';
 
 const recoveryChecks = new Set<string>();
-const fulfillmentChecks = new Set<string>();
 const findTransaction = (id?: string) => {
   const {activeTransaction, history} = useTransactionStore.getState();
   return id ? (activeTransaction?.id === id ? activeTransaction : history.find(tx => tx.id === id)) : activeTransaction;
@@ -62,10 +63,50 @@ export const checkMomoRecovery = async (id?: string) => {
     } else if (result.status === 'FAILED' && tx.direction === 'RWF_TO_SATS') {
       store.updateTransactionById(tx.id, {status:'FAILED', currentPhase:AppPhase.PAYMENT_FAILED, recoveryMessage:result.message});
     } else {
-      store.updateTransactionById(tx.id, {currentPhase:AppPhase.RECOVERY_REQUIRED,
-        recoveryMessage:tx.direction === 'SATS_TO_RWF' && result.status === 'FAILED'
-          ? 'The Mobile Money payout failed. Your Bitcoin may already have funded this cashout. Contact support with this transaction ID to resolve it; do not pay again.'
-          : result.message || MOMO_RECOVERY_MESSAGE});
+      let confirmedInvoicePaid = Boolean(current.invoicePaid);
+      if (tx.direction === 'SATS_TO_RWF' && !confirmedInvoicePaid && current.momoSubmission === 'not_started') {
+        let meltStatus = await invoke<string>('check_transaction_status', { txId: `momo-cashout-${tx.id}` }).catch(() => null);
+        // Fallback for transfers whose Melt record used a legacy tx_... ID instead of momo-cashout-{id}
+        if (!meltStatus) {
+          const rawTxs = await invoke<Array<{ id: string; status: string; amount: number; timestamp: number; tx_type: Record<string, unknown> }>>('get_transactions').catch(() => []);
+          const matchedMelt = rawTxs.find((t) => {
+            if (!('Melt' in t.tx_type)) return false;
+            const timeDiff = Math.abs((tx.timestamp || Date.now()) - t.timestamp * 1000);
+            return timeDiff < 120000 && Math.abs(tx.satsAmount - t.amount) <= t.amount * 0.05 + 100;
+          });
+          if (matchedMelt) {
+            meltStatus = matchedMelt.status === 'Pending'
+              ? await invoke<string>('check_transaction_status', { txId: matchedMelt.id }).catch(() => matchedMelt.status)
+              : matchedMelt.status;
+          }
+        }
+        const blinkStatus = meltStatus === 'Success'
+          ? { isPaid: true }
+          : (tx.invoice ? await checkInvoiceStatus(tx.invoice).catch(() => ({ isPaid: false })) : { isPaid: false });
+        if (meltStatus === 'Success' || blinkStatus.isPaid) {
+          confirmedInvoicePaid = true;
+        } else if (meltStatus === 'Failed' && !blinkStatus.isPaid) {
+          store.updateTransactionById(tx.id, {
+            status: 'FAILED',
+            currentPhase: AppPhase.PAYMENT_FAILED,
+            recoveryMessage: 'The Bitcoin funding payment failed and was refunded. You can safely start a new cashout.',
+          });
+          return;
+        }
+      }
+      const canRetryUnstartedPayout =
+        tx.direction === 'SATS_TO_RWF' &&
+        confirmedInvoicePaid &&
+        (current.momoSubmission === 'not_started' || current.momoSubmission === 'rejected');
+      store.updateTransactionById(tx.id, {
+        invoicePaid: confirmedInvoicePaid || current.invoicePaid,
+        currentPhase: AppPhase.RECOVERY_REQUIRED,
+        recoveryMessage: canRetryUnstartedPayout
+          ? `Your ₿${tx.satsAmount.toLocaleString()} was sent, but the Mobile Money payout wasn't sent yet. Tap below to send your ${tx.rwfAmount.toLocaleString()} RWF without paying again.`
+          : tx.direction === 'SATS_TO_RWF' && result.status === 'FAILED'
+          ? 'The Mobile Money payout failed after Bitcoin funding was sent. Contact support with your reference ID; do not pay again.'
+          : result.message || MOMO_RECOVERY_MESSAGE,
+      });
     }
   } finally {
     recoveryChecks.delete(tx.id);
@@ -85,31 +126,12 @@ export const fetchCurrentRate = async (): Promise<number> => {
   });
 };
 
-export const fetchProxyBlinkBalance = async (): Promise<number> => {
-  try {
-    return await withDeadline(async signal => {
-      const response = await fetch(`${MOMO_API_BASE_URL}/payment/balance`, {signal});
-      if (!response.ok) return 0;
-      const data = await response.json();
-
-      const wallets = data?.data?.me?.defaultAccount?.wallets || [];
-      const btcWallet = wallets.find((w: any) => w.walletCurrency === 'BTC');
-
-      return btcWallet ? btcWallet.balance : 0;
-    });
-  } catch (error) {
-    console.error("Failed to fetch proxy blink balance", error);
-    return 0;
-  }
-};
-
-async function reviewedMomoRate(approved: MomoReview | undefined, direction: 'RWF_TO_SATS' | 'SATS_TO_RWF', amount: number, phone: string, mint: string) {
-  if (!approved) return undefined;
+async function currentMomoQuote(direction: MomoReview['direction'], amount: number, phone: string, mint: string, approved?: MomoReview): Promise<MomoReview> {
   const rate = await fetchCurrentRate();
   const current = buildMomoReview({ direction, amount, phone, mint, rate, spread: SPREAD,
     fixedFee: MOMO_WITHDRAWAL_FIXED_FEE, networkReserve: ECASH_LIGHTNING_FEE });
-  assertMomoReviewApproved(approved, current);
-  return rate;
+  if (approved) assertMomoReviewApproved(approved, current);
+  return current;
 }
 
 export const calculateQuote = async (
@@ -135,7 +157,7 @@ export const calculateQuote = async (
     return;
   }
 
-  const reviewedRate = approved ? await reviewedMomoRate(approved, 'RWF_TO_SATS', amount, momoPhoneNumber, mintUrl) : undefined;
+  const reviewedQuote = approved ? await currentMomoQuote('RWF_TO_SATS', amount, momoPhoneNumber, mintUrl, approved) : undefined;
   // Claim the foreground transaction synchronously after the asynchronous rate check.
   if (approved && store.activeTransaction?.status === 'PENDING' && store.activeTransaction.currentPhase !== AppPhase.IDLE) {
     throw new Error('Another transfer is already in progress.');
@@ -164,23 +186,20 @@ export const calculateQuote = async (
   });
 
   try {
-    const rwfToSatsRate = reviewedRate ?? await fetchCurrentRate();
-
+    const quote = reviewedQuote ?? await currentMomoQuote('RWF_TO_SATS', amount, momoPhoneNumber, mintUrl);
     const feeRwf = 0;
-    const totalRwfToPay = amount;
+    const totalRwfToPay = quote.amount;
+    const netSats = quote.sats;
 
     store.updateTransactionPhase(AppPhase.INITIATING_PAYMENT);
-
-    // Apply 5% spread: give 5% fewer sats (absorbs 2.3% MTN fee and yields 2.7% profit)
-    const netSats = Math.floor(amount * (1 - SPREAD) * rwfToSatsRate);
 
     let invoice = "";
     let quoteId = "";
     try {
-      const res: any = await withDeadline(() => invoke('receive_lightning', { mintUrl, amount: netSats }));
+      const res = await withDeadline(() => invoke<{ quote_id: string; invoice: string; amount: number }>('receive_lightning', { mintUrl, amount: netSats }));
       invoice = res.invoice as string;
       quoteId = res.quote_id as string;
-    } catch (e: any) {
+    } catch (e: unknown) {
       throw new Error(`Failed to create lightning invoice: ${e}`);
     }
 
@@ -188,7 +207,7 @@ export const calculateQuote = async (
       rwfAmount: totalRwfToPay,
       satsAmount: netSats,
       fee: feeRwf,
-      rate: rwfToSatsRate * (1 - SPREAD),
+      rate: quote.rate * (1 - quote.spread),
       invoice: invoice,
       mintQuoteId: quoteId,
     });
@@ -205,7 +224,7 @@ export const calculateQuote = async (
       momoPhoneNumber,
     );
     if (!momoResponse.success || !momoResponse.referenceId) {
-      if (momoResponse.submission === 'rejected') store.updateTransaction({momoSubmission:'rejected'});
+      if (!momoResponse.success && momoResponse.submission === 'rejected') store.updateTransaction({momoSubmission:'rejected'});
       throw new Error(momoResponse.message || "Failed to initiate Momo payment.");
     }
 
@@ -213,7 +232,7 @@ export const calculateQuote = async (
       rwfAmount: totalRwfToPay,
       satsAmount: netSats,
       fee: feeRwf,
-      rate: rwfToSatsRate * (1 - SPREAD),
+      rate: quote.rate * (1 - quote.spread),
       invoice: invoice,
       momoReferenceId: momoResponse.referenceId,
       mintQuoteId: quoteId,
@@ -223,8 +242,8 @@ export const calculateQuote = async (
     if (useTransactionStore.getState().activeTransaction) {
       store.moveToHistory(useTransactionStore.getState().activeTransaction!);
     }
-  } catch (err: any) {
-    const errorMessage = typeof err === 'string' ? err : (err?.message || "Failed to fetch quote. Please try again.");
+  } catch (err: unknown) {
+    const errorMessage = typeof err === 'string' ? err : (err instanceof Error ? err.message : "Failed to fetch quote. Please try again.");
     store.setError(errorMessage);
     const ambiguous = useTransactionStore.getState().activeTransaction?.momoSubmission === 'submitting';
     store.updateTransaction({status:ambiguous ? 'PENDING' : 'FAILED', currentPhase:ambiguous ? AppPhase.RECOVERY_REQUIRED : AppPhase.PAYMENT_FAILED, recoveryMessage:errorMessage});
@@ -233,165 +252,124 @@ export const calculateQuote = async (
 };
 
 export const handleFulfillOrder = async (id?: string) => {
-  const store = useTransactionStore.getState();
-  const currentTx = findTransaction(id);
-  if (!currentTx || fulfillmentChecks.has(currentTx.id)) return;
-  fulfillmentChecks.add(currentTx.id);
-
-  try {
-    store.updateTransactionById(currentTx.id, {currentPhase:AppPhase.PAYING_INVOICE});
-
-    // A previous app session may already have paid/claimed this exact invoice.
-    const existing = await withDeadline(() => invoke<string>('check_transaction_status', {txId:currentTx!.mintQuoteId}), 20000);
-    if (existing !== 'Success') {
-      const { success, message } = await payLightningInvoice(currentTx.invoice!);
-      if (!success) throw new Error(message || "Gateway failed to pay the Lightning invoice.");
-    }
-
-    store.updateTransactionById(currentTx.id, {currentPhase:AppPhase.FULFILLING});
-
-    let mintSuccess = existing === 'Success';
-    let mintErrMessage = "";
-    // Was: 30 s total, 5 s/attempt, 15 attempts.
-    const MINT_MAX_ATTEMPTS = 20;
-    const mintDeadline = Date.now() + 90000;
-
-    for (let i = 0; i < MINT_MAX_ATTEMPTS && !mintSuccess && Date.now() < mintDeadline; i++) {
-      try {
-        await new Promise(resolve => setTimeout(resolve, 2000));
-        const status = await withDeadline(
-          () => invoke<string>('check_transaction_status', { txId: currentTx!.mintQuoteId }),
-          20000 // was 5000
-        );
-        if (status === 'Success') {
-          mintSuccess = true;
-          break;
-        } else {
-          mintErrMessage = `Status returned: ${status}`;
+  const transaction = findTransaction(id);
+  if (!transaction) return;
+  await fulfillMomoTransaction({
+    transactionId: transaction.id,
+    transactions: momoTransactionAccess,
+    operations: momoFulfillmentOperations,
+    onCompleted: completed => {
+      useWalletStore.getState().refreshWallet();
+      if (completed.momoPhoneNumber) {
+        try {
+          useAddressBookStore.getState().recordSuccessfulUse('momo', completed.momoPhoneNumber, {
+            network: completed.momoPhoneNumber.startsWith('078') || completed.momoPhoneNumber.startsWith('079') ? 'mtn' : undefined,
+            currency: 'RWF',
+          });
+        } catch (error) {
+          console.warn('Failed to record address book contact:', error);
         }
-      } catch (mintErr: any) {
-        console.warn(`Mint attempt ${i + 1} failed:`, mintErr);
-        mintErrMessage = mintErr.toString();
       }
-    }
-
-    if (!mintSuccess) {
-      throw new Error(`Payment succeeded but failed to mint eCash. Please retry from History. Error: ${mintErrMessage}`);
-    }
-
-    store.updateTransactionById(currentTx.id, {
-      fulfillmentStep: FulfillmentStep.COMPLETED,
-      status: "COMPLETED",
-      timestamp: Date.now(),
-      currentPhase: AppPhase.READY_TO_CLAIM
-    });
-
-    useWalletStore.getState().refreshWallet();
-
-    if (currentTx.momoPhoneNumber) {
-      try {
-        useAddressBookStore.getState().recordSuccessfulUse('momo', currentTx.momoPhoneNumber, {
-          network: currentTx.momoPhoneNumber.startsWith('078') || currentTx.momoPhoneNumber.startsWith('079') ? 'mtn' : undefined,
-          currency: 'RWF',
-        });
-      } catch (e) {
-        console.warn('Failed to record address book contact:', e);
-      }
-    }
-  } catch (err: any) {
-    console.error("Fulfillment error:", err);
-    if (useTransactionStore.getState().activeTransaction?.id === currentTx.id) store.setError(err.message || "Failed to fulfill order. Please try again.");
-    store.updateTransactionById(currentTx.id, { currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage:err.message || MOMO_RECOVERY_MESSAGE });
-  } finally {
-    fulfillmentChecks.delete(currentTx.id);
-  }
+    },
+  });
 };
 
-export const startPaymentVerification = async (
-  stopPolling: () => void,
-  pollingIntervalRef: React.MutableRefObject<any>,
-  pollingTimeoutRef: React.MutableRefObject<any>,
-  isCurrent: () => boolean = () => true
-) => {
-  const store = useTransactionStore.getState();
-  const transaction = store.activeTransaction;
-  if (!transaction) return;
+export const startPaymentVerification = ({ transactionId, transactions, checkPaymentStatus, scheduler, isCurrent = () => true }: {
+  transactionId: string;
+  transactions: MomoTransactionAccess;
+  checkPaymentStatus: (transactionId: string) => Promise<MomoPaymentStatusResult>;
+  scheduler: Scheduler;
+  isCurrent?: () => boolean;
+}) => {
+  const transaction = transactions.findById(transactionId);
+  if (!transactionId || !transaction || transaction.id !== transactionId || !isCurrent()
+    || transaction.direction !== 'RWF_TO_SATS' || transaction.status !== 'PENDING'
+    || (transaction.currentPhase !== AppPhase.PENDING_PAYMENT && transaction.currentPhase !== AppPhase.VERIFYING_PAYMENT)) return;
 
-  stopPolling();
-  store.updateTransactionPhase(AppPhase.VERIFYING_PAYMENT);
+  let stopped = false;
+  let cancelPoll: (() => void) | undefined;
+  let cancelDeadline: (() => void) | undefined;
+  const stop = () => {
+    stopped = true;
+    cancelPoll?.();
+    cancelDeadline?.();
+    cancelPoll = undefined;
+    cancelDeadline = undefined;
+  };
+  const current = () => {
+    if (stopped) return false;
+    const target = transactions.findById(transactionId);
+    if (!isCurrent() || !target || target.id !== transactionId || target.direction !== 'RWF_TO_SATS'
+      || target.status !== 'PENDING' || target.currentPhase !== AppPhase.VERIFYING_PAYMENT) {
+      stop();
+      return false;
+    }
+    return true;
+  };
+  transactions.updateById(transactionId, { currentPhase: AppPhase.VERIFYING_PAYMENT });
 
   const handlePollingResult = (status: 'SUCCESSFUL' | 'FAILED', message?: string) => {
-    if (!isCurrent()) return;
-    stopPolling();
-    const currentTx = useTransactionStore.getState().activeTransaction;
-    if (!currentTx) return;
-
+    if (!current()) return;
+    stop();
     if (status === "SUCCESSFUL") {
-      store.updateTransaction({
+      transactions.updateById(transactionId, {
         fulfillmentStep: FulfillmentStep.AWAITING_FULFILLMENT,
         currentPhase: AppPhase.VERIFYING_PAYMENT
       });
-      handleFulfillOrder();
+      handleFulfillOrder(transactionId);
     } else if (status === "FAILED") {
-      store.setError(message || "Your payment failed or was rejected.");
-      store.updateTransaction({
+      const error = message || "Your payment failed or was rejected.";
+      transactions.setErrorFor(transactionId, error);
+      transactions.updateById(transactionId, {
         status: "FAILED",
+        recoveryMessage: error,
         timestamp: Date.now(),
         currentPhase: AppPhase.PAYMENT_FAILED
       });
-      store.moveToHistory(useTransactionStore.getState().activeTransaction!);
     }
   };
 
-  try {
-    const res = await checkMomoPaymentStatus(transaction.id);
-    if (!isCurrent()) return;
-    if (res.status === "SUCCESSFUL" || res.status === "FAILED") {
-      handlePollingResult(res.status, res.message);
-      return;
-    }
-  } catch (e) {
-    if (!isCurrent()) return;
-    // Was: give up → RECOVERY_REQUIRED. Now: fall through to polling —
-    // a single timeout on a bad link is not a real failure.
-    console.warn('Initial payment status check failed; continuing to poll:', e);
-  }
-
-  if (!pollingIntervalRef.current) {
-    const pollMomo = async () => {
-      if (!isCurrent()) return;
-      try {
-        const tx = useTransactionStore.getState().activeTransaction;
-        if (tx) {
-          const { status, message } = await checkMomoPaymentStatus(tx.id);
-          if (!isCurrent()) return;
-          if (status === "SUCCESSFUL" || status === "FAILED") {
-            handlePollingResult(status, message);
-            return; // stop polling
-          }
-        }
-      } catch (pollErr) {
-        // Was: uncaught → loop silently died and POLLING_TIMEOUT_MS
-        // then flagged a false RECOVERY_REQUIRED. Now: log and retry.
-        console.warn('Payment status poll failed; will retry:', pollErr);
-        if (!isCurrent()) return;
+  const pollMomo = async () => {
+    if (!current()) return;
+    try {
+      const { status, message } = await checkPaymentStatus(transactionId);
+      if (!current()) return;
+      if (status === "SUCCESSFUL" || status === "FAILED") {
+        handlePollingResult(status, message);
+        return;
       }
-      pollingIntervalRef.current = setTimeout(pollMomo, POLLING_INTERVAL_MS);
-    };
-    pollingIntervalRef.current = setTimeout(pollMomo, POLLING_INTERVAL_MS);
-  }
-
-  pollingTimeoutRef.current = setTimeout(() => {
-    if (!isCurrent()) return;
-    stopPolling();
-    if (useTransactionStore.getState().activeTransaction?.currentPhase === AppPhase.VERIFYING_PAYMENT) {
-      store.setError(null);
-      store.updateTransaction({ currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage:'The provider has not confirmed payment yet. Check status before starting another top-up.' });
-      if (useTransactionStore.getState().activeTransaction) {
-        store.moveToHistory(useTransactionStore.getState().activeTransaction!);
-      }
+    } catch (pollErr) {
+      console.warn('Payment status poll failed; will retry:', pollErr);
     }
-  }, POLLING_TIMEOUT_MS);
+    if (current()) cancelPoll = scheduler.schedule(pollMomo, POLLING_INTERVAL_MS);
+  };
+
+  const checkInitialStatus = async () => {
+    try {
+      const res = await checkPaymentStatus(transactionId);
+      if (!current()) return;
+      if (res.status === "SUCCESSFUL" || res.status === "FAILED") {
+        handlePollingResult(res.status, res.message);
+        return;
+      }
+    } catch (error) {
+      if (!current()) return;
+      // A transient connection error does not establish that payment failed.
+      console.warn('Initial payment status check failed; continuing to poll:', error);
+    }
+    if (!current()) return;
+    cancelPoll = scheduler.schedule(pollMomo, POLLING_INTERVAL_MS);
+    cancelDeadline = scheduler.schedule(() => {
+      if (!current()) return;
+      stop();
+      transactions.setErrorFor(transactionId, null);
+      transactions.updateById(transactionId, { currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage:'The provider has not confirmed payment yet. Check status before starting another top-up.' });
+    }, POLLING_TIMEOUT_MS);
+  };
+
+  // Return ownership immediately, including while the first provider request is pending.
+  void checkInitialStatus();
+  return stop;
 };
 
 export const calculateSendQuote = async (
@@ -417,7 +395,7 @@ export const calculateSendQuote = async (
     return;
   }
 
-  const reviewedRate = approved ? await reviewedMomoRate(approved, 'SATS_TO_RWF', amount, momoPhoneNumber, mintUrl) : undefined;
+  const reviewedQuote = approved ? await currentMomoQuote('SATS_TO_RWF', amount, momoPhoneNumber, mintUrl, approved) : undefined;
   // Claim the foreground transaction synchronously after the asynchronous rate check.
   if (approved && store.activeTransaction?.status === 'PENDING' && store.activeTransaction.currentPhase !== AppPhase.IDLE) {
     throw new Error('Another transfer is already in progress.');
@@ -446,27 +424,24 @@ export const calculateSendQuote = async (
   });
 
   try {
-    const rwfToSatsRate = reviewedRate ?? await fetchCurrentRate();
-
+    const quote = reviewedQuote ?? await currentMomoQuote('SATS_TO_RWF', amount, momoPhoneNumber, mintUrl);
     const feeRwf = 0;
-    // Total RWF equivalent in sats to charge user: covers amount + 120 RWF MTN payout fee + 5% spread margin
-    const totalRwfNeeded = amount + MOMO_WITHDRAWAL_FIXED_FEE + Math.ceil(amount * SPREAD);
-
-    const netSats = Math.ceil(totalRwfNeeded * rwfToSatsRate);
+    // The wallet budget includes the reserve; the funding invoice must not include it again.
+    const netSats = quote.fundingSats;
 
     const { paymentRequest, paymentHash } = await createLightningInvoice(netSats);
 
     store.updateTransaction({
       satsAmount: netSats,
       fee: feeRwf,
-      rate: rwfToSatsRate,
+      rate: quote.rate,
       invoice: paymentRequest,
       paymentHash: paymentHash,
       currentPhase: AppPhase.AWAITING_INVOICE_PAYMENT,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Quote error:", err);
-    const errorMessage = typeof err === 'string' ? err : (err?.message || "Failed to fetch quote. Please try again.");
+    const errorMessage = typeof err === 'string' ? err : (err instanceof Error ? err.message : "Failed to fetch quote. Please try again.");
     store.setError(errorMessage);
     store.updateTransaction({status:'FAILED', currentPhase:AppPhase.PAYMENT_FAILED, recoveryMessage:errorMessage});
     store.moveToHistory(useTransactionStore.getState().activeTransaction!);
@@ -483,146 +458,144 @@ export const executeSendPayment = async () => {
 
     if (!currentTx.invoicePaid) {
       try {
+        const recoveryId = `momo-cashout-${currentTx.id}`;
         if (currentTx.mintUrl) {
-          await withDeadline(() => invoke('pay_invoice', { invoice: currentTx!.invoice!, mintUrl: currentTx!.mintUrl }));
+          await withDeadline(() =>
+            invoke<void>('pay_invoice', {
+              invoice: currentTx!.invoice!,
+              mintUrl: currentTx!.mintUrl,
+              recoveryId,
+            }),
+          );
         } else {
-          await withDeadline(() => invoke('pay_invoice', { invoice: currentTx!.invoice! }));
+          await withDeadline(() =>
+            invoke<void>('pay_invoice', {
+              invoice: currentTx!.invoice!,
+              recoveryId,
+            }),
+          );
         }
-        store.updateTransaction({ invoicePaid: true });
-      } catch (e: any) {
+      } catch (e: unknown) {
         throw new Error(`Failed to pay invoice from wallet: ${e}`);
       }
-
-      await new Promise(resolve => setTimeout(resolve, 3000));
     }
 
     store.updateTransaction({
-      currentPhase: AppPhase.INITIATING_PAYOUT
+      invoicePaid: true,
+      currentPhase: AppPhase.INITIATING_PAYOUT,
     });
 
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Payment error:", err);
-    store.setError(err.message || "Failed to pay invoice. Please try again.");
-    store.updateTransaction({ currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage:'We could not confirm whether the Bitcoin funding payment completed. Check status before trying again. Do not pay the invoice again.' });
-  }
-};
-
-export const initiateAndVerifyPayout = async (
-  stopPolling: () => void,
-  pollingIntervalRef: React.MutableRefObject<any>,
-  pollingTimeoutRef: React.MutableRefObject<any>,
-  isCurrent: () => boolean = () => true
-) => {
-  const store = useTransactionStore.getState();
-  const transaction = store.activeTransaction;
-  if (!transaction) return;
-
-  stopPolling();
-  try {
-    // Check if payout was already initiated
-    let referenceId = transaction.payoutReferenceId;
-
-    if (!referenceId) {
-      if (!transaction.invoicePaid) {
-        store.updateTransaction({currentPhase:AppPhase.RECOVERY_REQUIRED, recoveryMessage:'The funding payment has not been confirmed. Contact support before retrying this cashout.'});
-        return;
-      }
-      if (transaction.momoSubmission !== 'not_started') {
-        store.updateTransaction({currentPhase:AppPhase.RECOVERY_REQUIRED, recoveryMessage:MOMO_RECOVERY_MESSAGE});
-        return;
-      }
-      store.updateTransaction({momoSubmission:'submitting'});
-      const payoutRes = await initiateMomoPayout(
-        transaction.id,
-        transaction.rwfAmount,
-        transaction.satsAmount,
-        transaction.momoPhoneNumber
-      );
-      if (!isCurrent()) return;
-
-      if (!payoutRes.success || !payoutRes.referenceId) {
-        if (payoutRes.submission === 'rejected') store.updateTransaction({momoSubmission:'rejected'});
-        throw new Error(payoutRes.message || "Failed to initiate MoMo payout.");
-      }
-      referenceId = payoutRes.referenceId;
-
+    const errMsg = (err instanceof Error ? err.message : String(err)) || "Failed to pay invoice. Please try again.";
+    const errLower = errMsg.toLowerCase();
+    const failedBeforeMelt =
+      errLower.includes('insufficient balance') ||
+      errLower.includes('no proofs') ||
+      errLower.includes('already spent') ||
+      errLower.includes('not verified');
+    store.setError(errMsg);
+    if (failedBeforeMelt) {
       store.updateTransaction({
-        payoutReferenceId: referenceId,
-        momoSubmission: 'accepted',
-        currentPhase: AppPhase.VERIFYING_PAYOUT
+        status: 'FAILED',
+        currentPhase: AppPhase.PAYMENT_FAILED,
+        recoveryMessage: errMsg,
       });
+      void useWalletStore.getState().refreshWallet();
     } else {
-      store.updateTransactionPhase(AppPhase.VERIFYING_PAYOUT);
+      store.updateTransaction({
+        currentPhase: AppPhase.RECOVERY_REQUIRED,
+        recoveryMessage: 'We could not confirm whether the Bitcoin funding payment completed. Check status before trying again. Do not pay the invoice again.',
+      });
     }
-
-    const handlePollingResult = (status: 'SUCCESSFUL' | 'FAILED', message?: string) => {
-      if (!isCurrent()) return;
-      stopPolling();
-      const currentTx = useTransactionStore.getState().activeTransaction;
-      if (!currentTx) return;
-
-      if (status === "SUCCESSFUL") {
-        store.updateTransaction({
-          status: "COMPLETED",
-          fulfillmentStep: FulfillmentStep.COMPLETED,
-          timestamp: Date.now(),
-          currentPhase: AppPhase.READY_TO_CLAIM
-        });
-        store.moveToHistory(useTransactionStore.getState().activeTransaction!);
-        useWalletStore.getState().refreshWallet();
-
-        if (currentTx.momoPhoneNumber) {
-          try {
-            useAddressBookStore.getState().recordSuccessfulUse('momo', currentTx.momoPhoneNumber, {
-              network: currentTx.momoPhoneNumber.startsWith('078') || currentTx.momoPhoneNumber.startsWith('079') ? 'mtn' : undefined,
-              currency: 'RWF',
-            });
-          } catch (e) {
-            console.warn('Failed to record address book contact:', e);
-          }
-        }
-      } else if (status === "FAILED") {
-        store.setError(message || "MoMo payout failed or was rejected.");
-        store.updateTransaction({ currentPhase:AppPhase.RECOVERY_REQUIRED, recoveryMessage:'The Mobile Money payout failed after funding. Contact support with this transaction ID to resolve it; do not pay again.' });
-        store.moveToHistory(useTransactionStore.getState().activeTransaction!);
-      }
-    };
-
-    if (!pollingIntervalRef.current) {
-      const pollPayout = async () => {
-        if (!isCurrent()) return;
-        try {
-          const tx = useTransactionStore.getState().activeTransaction;
-          if (tx) {
-            const { status, message } = await checkMomoPayoutStatus(tx.id);
-            if (!isCurrent()) return;
-            if (status === "SUCCESSFUL" || status === "FAILED") {
-              handlePollingResult(status, message);
-              return; // stop polling
-            }
-          }
-        } catch (pollErr) {
-          console.warn('Payout status poll failed; will retry:', pollErr);
-          if (!isCurrent()) return;
-        }
-        pollingIntervalRef.current = setTimeout(pollPayout, POLLING_INTERVAL_MS);
-      };
-      pollingIntervalRef.current = setTimeout(pollPayout, POLLING_INTERVAL_MS);
-    }
-
-    pollingTimeoutRef.current = setTimeout(() => {
-      if (!isCurrent()) return;
-      stopPolling();
-      if (useTransactionStore.getState().activeTransaction?.currentPhase === AppPhase.VERIFYING_PAYOUT) {
-        store.setError(null);
-        store.updateTransaction({currentPhase:AppPhase.RECOVERY_REQUIRED, recoveryMessage:'The payout has not been confirmed yet. Check status before trying another cashout.'});
-      }
-    }, POLLING_TIMEOUT_MS);
-
-  } catch (err: any) {
-    store.setError(err.message || "Failed to initiate MoMo payout.");
-    store.updateTransaction({currentPhase:AppPhase.RECOVERY_REQUIRED, recoveryMessage:err.message || MOMO_RECOVERY_MESSAGE});
-    store.moveToHistory(useTransactionStore.getState().activeTransaction!);
   }
 };
 
+export const startPayoutVerification = ({ transactionId, transactions, checkPayoutStatus, scheduler, isCurrent = () => true }: {
+  transactionId: string;
+  transactions: MomoTransactionAccess;
+  checkPayoutStatus: (transactionId: string) => Promise<MomoPaymentStatusResult>;
+  scheduler: Scheduler;
+  isCurrent?: () => boolean;
+}) => {
+  const transaction = transactions.findById(transactionId);
+  if (!transactionId || !transaction || transaction.id !== transactionId || !isCurrent()
+    || transaction.direction !== 'SATS_TO_RWF' || transaction.status !== 'PENDING'
+    || transaction.currentPhase !== AppPhase.VERIFYING_PAYOUT) return;
+
+  let stopped = false;
+  let cancelPoll: (() => void) | undefined;
+  let cancelDeadline: (() => void) | undefined;
+  const stop = () => {
+    stopped = true;
+    cancelPoll?.();
+    cancelDeadline?.();
+    cancelPoll = undefined;
+    cancelDeadline = undefined;
+  };
+  const current = () => {
+    if (stopped) return;
+    const target = transactions.findById(transactionId);
+    if (!isCurrent() || !target || target.id !== transactionId || target.direction !== 'SATS_TO_RWF'
+      || target.status !== 'PENDING' || target.currentPhase !== AppPhase.VERIFYING_PAYOUT) {
+      stop();
+      return;
+    }
+    return target;
+  };
+  const recover = (recoveryMessage: string, error?: string | null) => {
+    if (!current()) return;
+    stop();
+    if (error !== undefined) transactions.setErrorFor(transactionId, error);
+    transactions.updateById(transactionId, { currentPhase: AppPhase.RECOVERY_REQUIRED, recoveryMessage });
+  };
+  const handlePollingResult = (status: 'SUCCESSFUL' | 'FAILED', message?: string) => {
+    const target = current();
+    if (!target) return;
+    if (status === 'FAILED') {
+      recover('The Mobile Money payout failed after funding. Contact support with this transaction ID to resolve it; do not pay again.', message || 'MoMo payout failed or was rejected.');
+      return;
+    }
+    stop();
+    transactions.updateById(transactionId, {
+      status: 'COMPLETED',
+      fulfillmentStep: FulfillmentStep.COMPLETED,
+      timestamp: Date.now(),
+      currentPhase: AppPhase.READY_TO_CLAIM,
+    });
+    useWalletStore.getState().refreshWallet();
+    if (target.momoPhoneNumber) {
+      try {
+        useAddressBookStore.getState().recordSuccessfulUse('momo', target.momoPhoneNumber, {
+          network: target.momoPhoneNumber.startsWith('078') || target.momoPhoneNumber.startsWith('079') ? 'mtn' : undefined,
+          currency: 'RWF',
+        });
+      } catch (error) {
+        console.warn('Failed to record address book contact:', error);
+      }
+    }
+  };
+  const pollPayout = async () => {
+    if (!current()) return;
+    try {
+      const { status, message } = await checkPayoutStatus(transactionId);
+      if (!current()) return;
+      if (status === 'SUCCESSFUL' || status === 'FAILED') {
+        handlePollingResult(status, message);
+        return;
+      }
+    } catch (error) {
+      console.warn('Payout status poll failed; will retry:', error);
+    }
+    if (current()) cancelPoll = scheduler.schedule(pollPayout, POLLING_INTERVAL_MS);
+  };
+  if (!transaction.payoutReferenceId) {
+    recover(transaction.invoicePaid ? MOMO_RECOVERY_MESSAGE : 'The funding payment has not been confirmed. Contact support before retrying this cashout.');
+  } else {
+    cancelPoll = scheduler.schedule(pollPayout, POLLING_INTERVAL_MS);
+    cancelDeadline = scheduler.schedule(() => {
+      recover('The payout has not been confirmed yet. Check status before trying another cashout.', null);
+    }, POLLING_TIMEOUT_MS);
+  }
+  return stop;
+};

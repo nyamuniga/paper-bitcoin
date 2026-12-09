@@ -1,8 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Zap } from 'lucide-react';
 import { isHorizontalSwipe } from '../utils/balanceCardGesture';
 import { WalletBalanceCard } from '../components/home/WalletBalanceCard';
-import { LightningAddressCard } from '../components/home/LightningAddressCard';
 import { RecentTransactions } from '../components/home/RecentTransactions';
 import { PendingNwcModal } from '../components/home/PendingNwcModal';
 import { useHome } from '../hooks/useHome';
@@ -11,7 +10,6 @@ import { useWalletStore } from '../store/wallet';
 import { useNwcStore } from '../store/nwcStore';
 import { listen } from '@tauri-apps/api/event';
 import { toast } from 'react-hot-toast';
-import { Zap } from 'lucide-react';
 
 export const Home = () => {
   const { balance, mintBalances, isLoading } = useHome();
@@ -35,16 +33,16 @@ export const Home = () => {
 
   useEffect(() => {
     fetchPendingRequests();
-    
+
     const unlisten1 = listen('nwc_delayed_request_added', () => {
       fetchPendingRequests();
       toast.success('New delayed Zap requires approval', { icon: '⚡' });
     });
-    
+
     const unlisten2 = listen('nwc_queue_updated', () => {
       fetchPendingRequests();
     });
-    
+
     return () => {
       unlisten1.then(f => f());
       unlisten2.then(f => f());
@@ -79,7 +77,10 @@ export const Home = () => {
     if (!el) return;
 
     const getScrollTop = () => {
-      return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+      const txScroller = containerRef.current?.querySelector<HTMLElement>('[data-recent-txs-scroll]');
+      const innerScroll = txScroller ? txScroller.scrollTop : 0;
+      const pageScroll = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
+      return Math.max(innerScroll, pageScroll);
     };
 
     const isModalOrSheetActive = () => {
@@ -263,37 +264,36 @@ export const Home = () => {
   }, [doRefresh]);
 
   return (
-    <div 
+    <div
       ref={containerRef}
-      className={`w-full relative min-h-screen ${pullDistance > 0 ? 'select-none' : ''}`}
+      className={`w-full relative flex-1 min-h-0 overflow-hidden flex flex-col ${pullDistance > 0 ? 'select-none' : ''}`}
     >
       {/* Pull to refresh indicator */}
       {(pullDistance > 0 || refreshing) && (
-        <div 
+        <div
           className="absolute w-full flex justify-center left-0 top-2 z-40 pointer-events-none transition-transform duration-200 ease-out"
-          style={{ 
+          style={{
             transform: `translateY(${refreshing ? 24 : Math.min(pullDistance, 55)}px)`,
-            opacity: pullDistance > 5 || refreshing ? 1 : 0 
+            opacity: pullDistance > 5 || refreshing ? 1 : 0
           }}
         >
           <div className="bg-[#0c1b14] rounded-full p-2.5 shadow-[0_8px_24px_rgba(0,0,0,0.6)] border border-[#1e3c2e] flex items-center justify-center">
-            <Loader2 
-              size={22} 
-              className={`text-primary ${refreshing ? 'animate-spin' : ''}`} 
+            <Loader2
+              size={22}
+              className={`text-primary ${refreshing ? 'animate-spin' : ''}`}
               style={{ transform: !refreshing ? `rotate(${pullDistance * 6}deg)` : 'none' }}
             />
           </div>
         </div>
       )}
 
-      <main 
-        className={`px-4 sm:px-6 md:px-8 pt-2 md:pt-5 pb-12 w-full max-w-[480px] md:max-w-[1200px] mx-auto flex flex-col gap-4 ${
-          pullDistance > 0 || refreshing ? 'transition-transform duration-200 ease-out' : ''
-        }`}
+      <main
+        className={`px-4 sm:px-6 md:px-8 pt-2 md:pt-5 pb-0 md:pb-6 w-full max-w-[480px] md:max-w-[1200px] mx-auto flex-1 min-h-0 overflow-hidden flex flex-col gap-4 ${pullDistance > 0 || refreshing ? 'transition-transform duration-200 ease-out' : ''
+          }`}
         style={pullDistance > 0 || refreshing ? { transform: `translateY(${refreshing ? 50 : pullDistance}px)` } : undefined}
       >
         {pendingRequests.length > 0 && (
-          <div 
+          <div
             onClick={() => setShowPendingNwcModal(true)}
             className="bg-primary/15 border border-primary/20 rounded-xl p-4 flex items-center justify-between cursor-pointer hover:bg-primary/25 transition-colors"
           >
@@ -312,12 +312,11 @@ export const Home = () => {
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-4 md:gap-6 items-start">
-          <div className="md:col-span-5 lg:col-span-5 flex flex-col gap-3.5 sm:gap-4">
+        <div className="flex-1 min-h-0 flex flex-col md:grid md:grid-cols-2 gap-7 md:gap-8">
+          <div className="shrink-0 flex flex-col gap-3.5 sm:gap-4 min-w-0">
             <WalletBalanceCard balance={balance} mintBalances={mintBalances} isLoading={isLoading} />
-            <LightningAddressCard />
           </div>
-          <div className="md:col-span-7 lg:col-span-7">
+          <div className="flex-1 min-h-0 flex flex-col min-w-0 overflow-hidden">
             <RecentTransactions />
           </div>
         </div>
@@ -327,6 +326,4 @@ export const Home = () => {
     </div>
   );
 };
-
-export default Home;
 

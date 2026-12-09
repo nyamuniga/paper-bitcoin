@@ -1251,58 +1251,929 @@
      transition: none;
    }
  }
- /* ── How It Works Steps ── */
+ /* ── How It Works: Interactive Multi-Mint & Redemption Explorer ── */
  .how-section {
+     --how-phase-duration: 4200ms;
      padding: 6rem 0;
      border-top: 1px solid var(--border-medium);
      border-bottom: 1px solid var(--border-medium);
-     background: rgba(239, 234, 224, 0.6);
+     background: rgba(239, 234, 224, 0.65);
  }
 
- .steps-grid {
-     display: grid;
-     grid-template-columns: repeat(3, 1fr);
+ .how-top-bar {
+     display: flex;
+     align-items: flex-end;
+     justify-content: space-between;
      gap: 2rem;
+     margin-bottom: 2.5rem;
+     flex-wrap: wrap;
  }
 
- .step-card {
-     background: #ffffff;
-     border: 1px solid var(--border-subtle);
-     height: 340px;
-     border-radius: 22px;
-     padding: 2.25rem 2rem;
-     transition: all 0.3s ease;
-     box-shadow: 0 6px 24px rgba(12, 27, 20, 0.04);
+ .how-header {
+     margin-bottom: 0;
+     max-width: 600px;
  }
 
- .step-card:hover {
-     transform: translateY(-4px);
-     border-color: rgba(217, 146, 46, 0.3);
-     box-shadow: 0 12px 32px rgba(12, 27, 20, 0.08);
+ .how-lead {
+     font-family: var(--font-body);
+     font-size: 1rem;
+     line-height: 1.65;
+     color: var(--text-muted);
+     margin: 0;
+     max-width: 58ch;
  }
 
- .step-num {
-     font-family: var(--font-mono);
-     font-size: 2.5rem;
-     font-weight: 800;
-     color: rgba(217, 146, 46, 0.35);
-     margin-bottom: 1rem;
-     line-height: 1;
+ .how-mode-tabs {
+     display: inline-flex;
+     align-items: center;
+     gap: 0.3rem;
+     padding: 0.3rem;
+     background: rgba(255, 255, 255, 0.88);
+     border: 1px solid var(--border-medium);
+     border-radius: 100px;
+     box-shadow: 0 4px 18px -6px rgba(12, 27, 20, 0.08);
+     flex-shrink: 0;
  }
 
- .step-card h3 {
+ .how-mode-tab {
+     display: inline-flex;
+     align-items: center;
+     gap: 0.5rem;
+     padding: 0.65rem 1.25rem;
+     border: none;
+     border-radius: 100px;
+     background: transparent;
+     color: var(--text-muted);
      font-family: var(--font-display);
-     font-size: 1.25rem;
+     font-size: 0.88rem;
+     font-weight: 600;
+     cursor: pointer;
+     transition:
+         background-color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+         color 220ms cubic-bezier(0.16, 1, 0.3, 1),
+         box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .how-mode-tab:hover {
+     color: var(--text-primary);
+     background: rgba(12, 27, 20, 0.05);
+ }
+
+ .how-mode-tab.is-active {
+     background: var(--bg-dark-forest);
+     color: var(--text-cream);
+     box-shadow: 0 4px 14px -4px rgba(12, 27, 20, 0.32);
+ }
+
+ .how-mode-tab:focus-visible,
+ .how-play-toggle:focus-visible,
+ .how-step:focus-visible,
+ .how-switch-cta:focus-visible {
+     outline: 2px solid var(--primary-ochre);
+     outline-offset: 3px;
+ }
+
+ .how-panel {
+     display: grid;
+     grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+     gap: 1.75rem;
+     align-items: stretch;
+ }
+
+ .how-panel[hidden] {
+     display: none;
+ }
+
+ /* Dark Forest Schematic Stage */
+ .how-stage {
+     position: relative;
+     display: flex;
+     flex-direction: column;
+     color: var(--text-cream);
+     background: linear-gradient(160deg, #0e241a 0%, #0a1912 65%, #0c1f16 100%);
+     border: 1px solid rgba(242, 169, 59, 0.24);
+     border-radius: 26px;
+     overflow: hidden;
+     box-shadow:
+         0 24px 56px -24px rgba(8, 20, 14, 0.48),
+         inset 0 1px 0 rgba(247, 244, 235, 0.07);
+ }
+
+ .how-stage-toolbar {
+     display: flex;
+     align-items: center;
+     justify-content: space-between;
+     gap: 1rem;
+     padding: 0.9rem 1.25rem;
+     border-bottom: 1px solid rgba(247, 244, 235, 0.08);
+     background: rgba(6, 17, 12, 0.35);
+ }
+
+ .how-stage-caption {
+     font-family: var(--font-mono);
+     font-size: 0.78rem;
+     font-weight: 500;
+     letter-spacing: 0.03em;
+     color: #cbd8ce;
+ }
+
+ .how-play-toggle {
+     display: inline-flex;
+     align-items: center;
+     gap: 0.4rem;
+     flex-shrink: 0;
+     padding: 0.35rem 0.8rem;
+     border-radius: 100px;
+     border: 1px solid rgba(247, 244, 235, 0.16);
+     background: rgba(247, 244, 235, 0.06);
+     color: var(--text-cream);
+     font-family: var(--font-mono);
+     font-size: 0.75rem;
+     font-weight: 600;
+     cursor: pointer;
+     transition: background-color 180ms ease, border-color 180ms ease;
+ }
+
+ .how-play-toggle:hover {
+     background: rgba(242, 169, 59, 0.16);
+     border-color: rgba(242, 169, 59, 0.45);
+ }
+
+ .how-play-toggle .icon-play {
+     display: none;
+ }
+
+ .how-panel.is-paused .how-play-toggle .icon-pause {
+     display: none;
+ }
+
+ .how-panel.is-paused .how-play-toggle .icon-play {
+     display: block;
+ }
+
+ .how-svg {
+     width: 100%;
+     height: auto;
+     display: block;
+     flex: 1;
+ }
+
+ /* SVG Typography & Surfaces */
+ .how-svg .svg-title {
+     font-family: var(--font-display);
+     font-size: 13px;
+     font-weight: 600;
+     fill: #f7f4eb;
+ }
+
+ .how-svg .svg-title-lg {
+     font-family: var(--font-display);
+     font-size: 16px;
+     font-weight: 700;
+     fill: #f7f4eb;
+ }
+
+ .how-svg .svg-sub {
+     font-family: var(--font-body);
+     font-size: 11px;
+     font-weight: 400;
+     fill: #b8c9bc;
+ }
+
+ .how-svg .svg-micro {
+     font-family: var(--font-mono);
+     font-size: 10px;
+     font-weight: 500;
+     fill: #9bb3a3;
+ }
+
+ .how-svg .svg-mono-accent {
+     font-family: var(--font-mono);
+     font-size: 11.5px;
+     font-weight: 600;
+     fill: #f5b84d;
+     font-variant-numeric: tabular-nums;
+ }
+
+ .how-svg .svg-mono-emerald {
+     font-family: var(--font-mono);
+     font-size: 11.5px;
+     font-weight: 600;
+     fill: #4ade80;
+     font-variant-numeric: tabular-nums;
+ }
+
+ .how-svg .svg-pill-title {
+     font-family: var(--font-display);
+     font-size: 11.5px;
+     font-weight: 600;
+     fill: #f7f4eb;
+ }
+
+ .how-svg .svg-pill-sub {
+     font-family: var(--font-body);
+     font-size: 10px;
+     fill: #b8c9bc;
+ }
+
+ .how-svg .node-box {
+     fill: #12281e;
+     stroke: rgba(247, 244, 235, 0.14);
+     stroke-width: 1.25;
+     transition: stroke 320ms ease, fill 320ms ease;
+ }
+
+ .how-svg .pill-box {
+     fill: rgba(242, 169, 59, 0.1);
+     stroke: rgba(242, 169, 59, 0.35);
+     stroke-width: 1.1;
+ }
+
+ .how-svg .dot-ochre {
+     fill: #f2a93b;
+ }
+
+ .how-svg .node-icon-bg {
+     fill: rgba(242, 169, 59, 0.14);
+     stroke: rgba(242, 169, 59, 0.35);
+     stroke-width: 1;
+ }
+
+ .how-svg .node-icon-stroke {
+     fill: none;
+     stroke: #f5b84d;
+     stroke-width: 1.6;
+     stroke-linecap: round;
+     stroke-linejoin: round;
+ }
+
+ .how-svg .meter-track {
+     fill: rgba(247, 244, 235, 0.1);
+ }
+
+ .how-svg .meter-fill {
+     fill: #f2a93b;
+     transform-box: fill-box;
+     transform-origin: left center;
+     transform: scaleX(0.18);
+     transition: transform 650ms cubic-bezier(0.16, 1, 0.3, 1), fill 300ms ease;
+ }
+
+ .how-svg .meter-fill-b {
+     transition-delay: 90ms;
+ }
+
+ .how-svg .meter-fill-c {
+     transition-delay: 180ms;
+ }
+
+ /* Banknote Specimen Styling inside SVG */
+ .how-svg .note-paper {
+     fill: #f6f1e2;
+     stroke: rgba(242, 169, 59, 0.55);
+     stroke-width: 1.5;
+     transition: stroke 320ms ease;
+ }
+
+ .how-svg .note-inner-border {
+     fill: none;
+     stroke: rgba(21, 62, 50, 0.24);
+     stroke-width: 1;
+ }
+
+ .how-svg .note-kicker {
+     font-family: var(--font-mono);
+     font-size: 9.5px;
+     font-weight: 700;
+     letter-spacing: 0.1em;
+     fill: #965114;
+ }
+
+ .how-svg .note-denom {
+     font-family: var(--font-display);
+     font-size: 24px;
+     font-weight: 700;
+     letter-spacing: -0.02em;
+     fill: #0c1b14;
+ }
+
+ .how-svg .note-meta {
+     font-family: var(--font-mono);
+     font-size: 9.5px;
+     font-weight: 600;
+     letter-spacing: 0.05em;
+     fill: #2f5444;
+ }
+
+ .how-svg .note-qr-label {
+     font-family: var(--font-mono);
+     font-size: 8.5px;
+     font-weight: 700;
+     letter-spacing: 0.08em;
+     fill: #2f5444;
+ }
+
+ .how-svg .note-seg-label {
+     font-family: var(--font-mono);
+     font-size: 9px;
+     font-weight: 600;
+     fill: #2f5444;
+ }
+
+ .how-svg .note-backing-segments {
+     transform-box: fill-box;
+     transform-origin: left center;
+     transform: scaleX(0.15);
+     opacity: 0.45;
+     transition: transform 700ms cubic-bezier(0.16, 1, 0.3, 1), opacity 350ms ease;
+ }
+
+ .how-svg .seal-text {
+     font-family: var(--font-mono);
+     font-size: 8.5px;
+     font-weight: 700;
+     letter-spacing: 0.12em;
+     fill: #0c1b14;
+ }
+
+ .how-svg .verify-pill {
+     opacity: 0;
+     transform: translateY(4px);
+     transition: opacity 380ms ease, transform 420ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .how-svg .verify-pill-text {
+     font-family: var(--font-mono);
+     font-size: 9.5px;
+     font-weight: 700;
+     letter-spacing: 0.06em;
+     fill: #f7f4eb;
+ }
+
+ /* Conduits & Traveling Energy Pulses */
+ .how-svg .conduit-base {
+     fill: none;
+     stroke: rgba(247, 244, 235, 0.14);
+     stroke-width: 2;
+     stroke-linecap: round;
+ }
+
+ .how-svg .conduit-arrow {
+     fill: rgba(247, 244, 235, 0.25);
+     transition: fill 280ms ease;
+ }
+
+ .how-svg .conduit-active {
+     fill: none;
+     stroke-width: 2.75;
+     stroke-linecap: round;
+     stroke-dasharray: 22 78;
+     stroke-dashoffset: 100;
+     opacity: 0;
+     transition: opacity 280ms ease;
+ }
+
+ .how-svg .conduit-ochre {
+     stroke: #f2a93b;
+ }
+
+ .how-svg .conduit-emerald {
+     stroke: #34d399;
+ }
+
+ @keyframes how-flow-pulse {
+     from {
+         stroke-dashoffset: 100;
+     }
+     to {
+         stroke-dashoffset: 0;
+     }
+ }
+
+ @keyframes how-scan-sweep {
+     0%, 100% {
+         transform: translateY(0px);
+     }
+     50% {
+         transform: translateY(58px);
+     }
+ }
+
+ @keyframes how-dot-pulse {
+     0%, 100% {
+         opacity: 1;
+     }
+     50% {
+         opacity: 0.45;
+     }
+ }
+
+ @keyframes how-step-fill {
+     from {
+         transform: scaleX(0);
+     }
+     to {
+         transform: scaleX(1);
+     }
+ }
+
+ .how-svg .svg-node {
+     transition: opacity 360ms ease, transform 450ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ /* ── Issuing Panel Phase Choreography ── */
+ #how-panel-issuing[data-phase="1"] .node-wallet .node-box,
+ #how-panel-issuing[data-phase="1"] .node-hub .node-box {
+     stroke: rgba(242, 169, 59, 0.75);
+     fill: #163024;
+ }
+
+ #how-panel-issuing[data-phase="1"] .flow-l1 .conduit-active {
+     opacity: 1;
+     animation: how-flow-pulse 1.15s linear infinite;
+ }
+
+ #how-panel-issuing[data-phase="1"] .flow-l1 .conduit-arrow {
+     fill: #f2a93b;
+ }
+
+ #how-panel-issuing[data-phase="1"] .node-mint {
+     opacity: 0.42;
+ }
+
+ #how-panel-issuing[data-phase="1"] .node-note {
+     opacity: 0.4;
+ }
+
+ #how-panel-issuing .issue-seal {
+     opacity: 0;
+     transform: translateY(-10px) scale(0.94);
+     transform-box: fill-box;
+     transform-origin: center;
+     transition: opacity 420ms ease, transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ #how-panel-issuing[data-phase="2"] .node-wallet {
+     opacity: 0.72;
+ }
+
+ #how-panel-issuing[data-phase="2"] .node-hub .node-box,
+ #how-panel-issuing[data-phase="2"] .node-mint .node-box {
+     stroke: rgba(242, 169, 59, 0.75);
+     fill: #163024;
+ }
+
+ #how-panel-issuing[data-phase="2"] .flow-l2 .conduit-active {
+     opacity: 1;
+     animation: how-flow-pulse 1.3s linear infinite;
+ }
+
+ #how-panel-issuing[data-phase="2"] .flow-l2 .conduit-delay-1 {
+     animation-delay: 0.2s;
+ }
+
+ #how-panel-issuing[data-phase="2"] .flow-l2 .conduit-delay-2 {
+     animation-delay: 0.4s;
+ }
+
+ #how-panel-issuing[data-phase="2"] .meter-fill {
+     transform: scaleX(1);
+ }
+
+ #how-panel-issuing[data-phase="2"] .node-note {
+     opacity: 0.5;
+ }
+
+ #how-panel-issuing[data-phase="3"] .node-wallet,
+ #how-panel-issuing[data-phase="3"] .node-hub,
+ #how-panel-issuing[data-phase="3"] .node-buffer {
+     opacity: 0.62;
+ }
+
+ #how-panel-issuing[data-phase="3"] .node-mint .node-box {
+     stroke: rgba(52, 211, 153, 0.55);
+ }
+
+ #how-panel-issuing[data-phase="3"] .meter-fill {
+     transform: scaleX(1);
+     fill: #34d399;
+ }
+
+ #how-panel-issuing[data-phase="3"] .flow-l3 .conduit-active {
+     opacity: 1;
+     animation: how-flow-pulse 1.25s linear infinite;
+ }
+
+ #how-panel-issuing[data-phase="3"] .flow-l3 .conduit-delay-1 {
+     animation-delay: 0.16s;
+ }
+
+ #how-panel-issuing[data-phase="3"] .flow-l3 .conduit-delay-2 {
+     animation-delay: 0.32s;
+ }
+
+ #how-panel-issuing[data-phase="3"] .node-note {
+     transform: translateY(-2px);
+ }
+
+ #how-panel-issuing[data-phase="3"] .note-paper {
+     stroke: #f2a93b;
+ }
+
+ #how-panel-issuing[data-phase="3"] .note-backing-segments {
+     transform: scaleX(1);
+     opacity: 1;
+ }
+
+ #how-panel-issuing[data-phase="3"] .issue-seal {
+     opacity: 1;
+     transform: translateY(0) scale(1);
+ }
+
+ /* ── Redeeming Panel Phase Choreography ── */
+ .how-svg .qr-scan-frame {
+     fill: none;
+     stroke-width: 2;
+     opacity: 0;
+     transition: opacity 300ms ease;
+ }
+
+ .how-svg .qr-scan-public {
+     stroke: #16a34a;
+ }
+
+ .how-svg .qr-scan-private {
+     stroke: #d9922e;
+ }
+
+ .how-svg .qr-scan-beam {
+     stroke: #16a34a;
+     stroke-width: 2.2;
+     stroke-linecap: round;
+     opacity: 0;
+     transition: opacity 250ms ease;
+ }
+
+ .how-svg .redeem-seal {
+     transform-box: fill-box;
+     transform-origin: top right;
+     opacity: 1;
+     transform: translate(0, 0) rotate(0deg) scale(1);
+     transition: opacity 420ms ease, transform 560ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .how-svg .status-dot {
+     fill: #5b7867;
+     transition: fill 300ms ease;
+ }
+
+ .how-svg .payout-box {
+     fill: #12281e;
+     stroke: rgba(247, 244, 235, 0.14);
+     stroke-width: 1.4;
+     transition: stroke 320ms ease, fill 320ms ease;
+ }
+
+ .how-svg .payout-check-bg {
+     fill: rgba(52, 211, 153, 0.14);
+     stroke: rgba(52, 211, 153, 0.45);
+     stroke-width: 1.4;
+     transition: fill 320ms ease, stroke 320ms ease;
+ }
+
+ .how-svg .payout-check-mark {
+     fill: none;
+     stroke: #4ade80;
+     stroke-width: 2.4;
+     stroke-linecap: round;
+     stroke-linejoin: round;
+ }
+
+ .how-svg .payout-badge {
+     fill: rgba(242, 169, 59, 0.16);
+     stroke: rgba(242, 169, 59, 0.45);
+     stroke-width: 1;
+ }
+
+ .how-svg .payout-badge-text {
+     font-family: var(--font-mono);
+     font-size: 9px;
+     font-weight: 700;
+     letter-spacing: 0.06em;
+     fill: #f5b84d;
+ }
+
+ /* Redeeming Phase 1: Offline Public QR Verify */
+ #how-panel-redeeming[data-phase="1"] .qr-scan-public {
+     opacity: 1;
+ }
+
+ #how-panel-redeeming[data-phase="1"] .qr-beam-public {
+     opacity: 1;
+     animation: how-scan-sweep 1.8s ease-in-out infinite;
+ }
+
+ #how-panel-redeeming[data-phase="1"] .verify-pill {
+     opacity: 1;
+     transform: translateY(0);
+ }
+
+ #how-panel-redeeming[data-phase="1"] .redeem-mint,
+ #how-panel-redeeming[data-phase="1"] .redeem-payout {
+     opacity: 0.38;
+ }
+
+ /* Redeeming Phase 2: Peel Seal & Check All Mints */
+ #how-panel-redeeming[data-phase="2"] .verify-pill {
+     opacity: 0.78;
+     transform: translateY(0);
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-seal {
+     opacity: 0;
+     transform: translate(18px, -16px) rotate(12deg) scale(0.88);
+ }
+
+ #how-panel-redeeming[data-phase="2"] .qr-scan-private {
+     opacity: 1;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-l2 .conduit-active {
+     opacity: 1;
+     animation: how-flow-pulse 1.25s linear infinite;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-l2 .conduit-delay-1 {
+     animation-delay: 0.18s;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-l2 .conduit-delay-2 {
+     animation-delay: 0.36s;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-mint .node-box {
+     stroke: rgba(242, 169, 59, 0.72);
+     fill: #163024;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-mint .status-dot {
+     fill: #4ade80;
+     animation: how-dot-pulse 1.2s ease-in-out infinite;
+ }
+
+ #how-panel-redeeming[data-phase="2"] .redeem-payout {
+     opacity: 0.44;
+ }
+
+ /* Redeeming Phase 3: Parallel NUT-15 / Wallet Payout */
+ #how-panel-redeeming[data-phase="3"] .verify-pill {
+     opacity: 0.65;
+     transform: translateY(0);
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-seal {
+     opacity: 0;
+     transform: translate(18px, -16px) rotate(12deg) scale(0.88);
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-note {
+     opacity: 0.68;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-mint .node-box {
+     stroke: rgba(52, 211, 153, 0.62);
+     fill: #143225;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-mint .status-dot {
+     fill: #4ade80;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-l3 .conduit-active {
+     opacity: 1;
+     animation: how-flow-pulse 1.15s linear infinite;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-l3 .conduit-delay-1 {
+     animation-delay: 0.12s;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-l3 .conduit-delay-2 {
+     animation-delay: 0.24s;
+ }
+
+ #how-panel-redeeming[data-phase="3"] .redeem-payout {
+     transform: translateY(-2px);
+ }
+
+ #how-panel-redeeming[data-phase="3"] .payout-box {
+     fill: #143326;
+     stroke: rgba(52, 211, 153, 0.8);
+ }
+
+ #how-panel-redeeming[data-phase="3"] .payout-check-bg {
+     fill: rgba(52, 211, 153, 0.24);
+     stroke: #4ade80;
+ }
+
+ /* Pause / Offscreen State */
+ .how-panel.is-paused .conduit-active,
+ .how-panel.is-paused .qr-scan-beam,
+ .how-panel.is-paused .status-dot,
+ .how-panel.is-paused .how-step.is-active .how-step-progress span {
+     animation-play-state: paused !important;
+ }
+
+ /* Synchronized Interactive Narrative Rail */
+ .how-rail {
+     display: flex;
+     flex-direction: column;
+     justify-content: space-between;
+     gap: 1.25rem;
+ }
+
+ .how-steps {
+     display: flex;
+     flex-direction: column;
+     gap: 0.85rem;
+ }
+
+ .how-step {
+     position: relative;
+     display: flex;
+     align-items: flex-start;
+     gap: 1rem;
+     width: 100%;
+     text-align: left;
+     padding: 1.25rem 1.35rem 1.35rem;
+     border-radius: 20px;
+     border: 1px solid rgba(12, 27, 20, 0.08);
+     background: rgba(255, 255, 255, 0.58);
+     cursor: pointer;
+     overflow: hidden;
+     transition:
+         background-color 220ms ease,
+         border-color 220ms ease,
+         box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
+         transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .how-step:hover {
+     background: rgba(255, 255, 255, 0.9);
+     border-color: rgba(12, 27, 20, 0.16);
+ }
+
+ .how-step.is-active {
+     background: #ffffff;
+     border-color: rgba(217, 146, 46, 0.48);
+     box-shadow: 0 14px 32px -14px rgba(12, 27, 20, 0.12);
+ }
+
+ .how-step-index {
+     font-family: var(--font-mono);
+     font-size: 0.82rem;
+     font-weight: 700;
+     line-height: 1;
+     padding: 0.45rem 0.55rem;
+     border-radius: 10px;
+     background: rgba(12, 27, 20, 0.06);
+     color: var(--text-muted);
+     flex-shrink: 0;
+     margin-top: 0.1rem;
+     transition: background-color 220ms ease, color 220ms ease;
+ }
+
+ .how-step.is-active .how-step-index {
+     background: var(--bg-dark-forest);
+     color: var(--primary-ochre-light);
+ }
+
+ .how-step-body {
+     display: flex;
+     flex-direction: column;
+     gap: 0.35rem;
+ }
+
+ .how-step-title {
+     font-family: var(--font-display);
+     font-size: 1.05rem;
      font-weight: 700;
      color: var(--text-primary);
-     margin-bottom: 0.75rem;
+     line-height: 1.3;
  }
 
- .step-card p {
+ .how-step-desc {
      font-family: var(--font-body);
-     color: var(--text-muted);
-     font-size: 0.9rem;
+     font-size: 0.88rem;
      line-height: 1.6;
+     color: var(--text-muted);
+ }
+
+ .how-step-progress {
+     position: absolute;
+     left: 0;
+     right: 0;
+     bottom: 0;
+     height: 3px;
+     background: transparent;
+     overflow: hidden;
+ }
+
+ .how-step-progress span {
+     display: block;
+     width: 100%;
+     height: 100%;
+     background: var(--primary-ochre);
+     transform-origin: left center;
+     transform: scaleX(0);
+ }
+
+ .how-step.is-active .how-step-progress span {
+     animation: how-step-fill var(--how-phase-duration) linear forwards;
+ }
+
+ .how-rail-footer {
+     display: flex;
+     align-items: center;
+     justify-content: flex-start;
+     padding-top: 0.25rem;
+ }
+
+ .how-switch-cta {
+     display: inline-flex;
+     align-items: center;
+     gap: 0.5rem;
+     padding: 0.7rem 1.25rem;
+     border-radius: 100px;
+     border: 1px solid var(--border-medium);
+     background: #ffffff;
+     color: var(--text-primary);
+     font-family: var(--font-display);
+     font-size: 0.86rem;
+     font-weight: 600;
+     cursor: pointer;
+     box-shadow: 0 4px 14px -6px rgba(12, 27, 20, 0.1);
+     transition:
+         border-color 200ms ease,
+         color 200ms ease,
+         transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+ }
+
+ .how-switch-cta:hover {
+     border-color: var(--primary-ochre);
+     color: #965114;
+     transform: translateY(-1px);
+ }
+
+ .how-footnote {
+     margin-top: 1.75rem;
+     font-family: var(--font-body);
+     font-size: 0.82rem;
+     line-height: 1.55;
+     color: var(--text-muted);
+     max-width: 72ch;
+ }
+
+ @media (prefers-reduced-motion: reduce) {
+     .how-svg .conduit-active {
+         animation: none !important;
+         stroke-dasharray: none;
+         stroke-dashoffset: 0;
+     }
+
+     .how-svg .qr-scan-beam {
+         animation: none !important;
+         opacity: 0 !important;
+     }
+
+     .how-svg .status-dot {
+         animation: none !important;
+     }
+
+     .how-svg .svg-node,
+     .how-svg .meter-fill,
+     .how-svg .note-backing-segments,
+     .how-svg .issue-seal,
+     .how-svg .redeem-seal,
+     .how-svg .verify-pill {
+         transition: opacity 150ms ease !important;
+     }
+
+     #how-panel-issuing[data-phase="3"] .node-note,
+     #how-panel-redeeming[data-phase="3"] .redeem-payout {
+         transform: none;
+     }
+
+     #how-panel-issuing .issue-seal,
+     #how-panel-redeeming[data-phase="2"] .redeem-seal,
+     #how-panel-redeeming[data-phase="3"] .redeem-seal {
+         transform: none;
+     }
+
+     .how-step.is-active .how-step-progress span {
+         animation: none !important;
+         transform: scaleX(1);
+     }
  }
 
  /* ── Protocols Section ── */
@@ -1750,6 +2621,15 @@
      .card-col-6 {
          grid-column: span 12;
      }
+
+     .how-panel {
+         grid-template-columns: 1fr;
+         gap: 1.5rem;
+     }
+
+     .how-top-bar {
+         align-items: flex-start;
+     }
  }
 
  @media (max-width: 768px) {
@@ -1908,19 +2788,47 @@
          padding: 4rem 0;
      }
 
-     .steps-grid {
-         grid-template-columns: 1fr;
+     .how-top-bar {
          gap: 1.25rem;
+         margin-bottom: 1.75rem;
      }
 
-     .step-card {
-         padding: 1.75rem 1.35rem;
+     .how-mode-tabs {
+         width: 100%;
+         display: grid;
+         grid-template-columns: 1fr 1fr;
+     }
+
+     .how-mode-tab {
+         justify-content: center;
+         padding: 0.65rem 0.75rem;
+         font-size: 0.84rem;
+     }
+
+     .how-stage {
          border-radius: 20px;
      }
 
-     .step-num {
-         font-size: 2rem;
-         margin-bottom: 0.6rem;
+     .how-stage-toolbar {
+         padding: 0.75rem 1rem;
+     }
+
+     .how-stage-caption {
+         font-size: 0.72rem;
+     }
+
+     .how-step {
+         padding: 1rem 1.1rem 1.15rem;
+         border-radius: 16px;
+         gap: 0.8rem;
+     }
+
+     .how-step-title {
+         font-size: 0.96rem;
+     }
+
+     .how-step-desc {
+         font-size: 0.84rem;
      }
 
      .protocols-section {

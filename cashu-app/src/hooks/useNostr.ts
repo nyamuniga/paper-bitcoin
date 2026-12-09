@@ -13,6 +13,10 @@ import {
   fetchNpubCashUser,
 } from '../services/nostrService';
 import { NPUB_DOMAIN } from '../constants.local';
+import {
+  extractUsernameHandle,
+  normalizeLightningAddress,
+} from '../services/nostrAddress';
 import { toast } from 'react-hot-toast';
 
 const CLAIM_INTERVAL_MS = 60_000; // Poll every 60 seconds
@@ -26,13 +30,29 @@ let globalClaimLoopInitialized = false;
 let globalNostrInitStarted = false;
 let globalPrivateKey: string | null = null;
 let globalClaimInterval: ReturnType<typeof setInterval> | null = null;
-let globalPool: any = null;
-let globalSub: any = null;
+let globalPool: SimplePool | null = null;
+let globalSub: { close: () => void } | null = null;
 let globalVisibilityHandler: (() => void) | null = null;
+let globalPushTimer: ReturnType<typeof setTimeout> | null = null;
+let globalPushFollowupTimer: ReturnType<typeof setTimeout> | null = null;
+let globalEoseTimer: ReturnType<typeof setTimeout> | null = null;
 let globalMountCount = 0;
 
-// Track the last successfully claimed token to skip duplicates
+// Track the last successfully claimed token and recently seen push event IDs to skip duplicates
 let lastClaimedToken: string | null = null;
+const seenPushEventIds = new Set<string>();
+const MAX_SEEN_PUSH_EVENTS = 500;
+const NIP59_RANDOMIZED_WINDOW_SECS = 2 * 86_400;
+
+function recordSeenPushEvent(id: string): boolean {
+  if (seenPushEventIds.has(id)) return false;
+  if (seenPushEventIds.size >= MAX_SEEN_PUSH_EVENTS) {
+    const oldest = seenPushEventIds.values().next().value;
+    if (oldest) seenPushEventIds.delete(oldest);
+  }
+  seenPushEventIds.add(id);
+  return true;
+}
 
 function setupClaimLoop(npub: string, relays: string[]) {
   if (globalClaimLoopInitialized) return;
@@ -41,45 +61,49 @@ function setupClaimLoop(npub: string, relays: string[]) {
   const refreshWallet = useWalletStore.getState().refreshWallet;
   const setLastClaimTimestamp = useNostrStore.getState().setLastClaimTimestamp;
 
-  const claimOnce = async () => {
-    if (!globalPrivateKey || globalIsClaiming) return;
+  const claimOnce = async (): Promise<boolean> => {
+    if (!globalPrivateKey || globalIsClaiming) return false;
     globalIsClaiming = true;
 
-    let wakeLock: any = null;
+    let wakeLock: { release: () => Promise<void> } | null = null;
     try {
-      // Prevent Android from sleeping and dropping the network connection
-      if ('wakeLock' in navigator) {
-        try {
-          wakeLock = await (navigator as any).wakeLock.request('screen');
-        } catch (err) {
-          console.warn('[useNostr] Wake Lock error:', err);
-        }
-      }
-
       const claimResult = await fetchV1ClaimToken(globalPrivateKey);
       if (claimResult && claimResult.token) {
         // Skip if we just processed this exact token
         if (claimResult.token === lastClaimedToken) {
+          return false;
+        }
 
-          return;
+        // Prevent Android from sleeping only while an actual token claim is in progress
+        if ('wakeLock' in navigator) {
+          try {
+            wakeLock = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock.request('screen');
+          } catch (err) {
+            console.warn('[useNostr] Wake Lock error:', err);
+          }
         }
 
         const toastId = toast.loading(`Claiming ${claimResult.count} token${claimResult.count > 1 ? 's' : ''}...`);
         try {
-          await invoke('receive_ecash', { tokenString: claimResult.token, nostrKey: globalPrivateKey });
+          // Persist fetched token to encrypted wallet before claiming so a crash mid-claim never loses it.
+          await invoke<void>('save_ecash_for_later', { tokenString: claimResult.token }).catch(() => undefined);
+          await invoke<void>('receive_ecash', {tokenString: claimResult.token, nostrKey: globalPrivateKey });
           lastClaimedToken = claimResult.token;
-          await refreshWallet();
+          void refreshWallet();
           toast.success(`⚡ Received ${claimResult.count} token${claimResult.count > 1 ? 's' : ''} via Lightning Address!`, { id: toastId });
           setLastClaimTimestamp(Date.now());
+          return true;
         } catch (err) {
           console.error('[useNostr] Error claiming token:', err);
-          await refreshWallet();
+          void refreshWallet();
           toast.error("Failed to claim token. Check history to retry.", { id: toastId });
           throw err;
         }
       }
-    } catch (e) {
+      return false;
+    } catch {
       // ignore v1 failure
+      return false;
     } finally {
       if (wakeLock !== null) {
         wakeLock.release().catch(console.warn);
@@ -89,39 +113,65 @@ function setupClaimLoop(npub: string, relays: string[]) {
   };
 
   // Claim immediately
-  claimOnce();
+  void claimOnce();
 
   // Poll periodically as a fallback
-  globalClaimInterval = setInterval(claimOnce, CLAIM_INTERVAL_MS);
+  globalClaimInterval = setInterval(() => { void claimOnce(); }, CLAIM_INTERVAL_MS);
 
   // Fetch immediately when app is foregrounded / unlocked
   globalVisibilityHandler = () => {
     if (document.visibilityState === 'visible') {
-
-      claimOnce();
+      void claimOnce();
     }
   };
   document.addEventListener('visibilitychange', globalVisibilityHandler);
 
-  // Set up Nostr WebSocket subscription for instant push
+  // Set up Nostr WebSocket subscription for instant push.
+  // NIP-59 gift wraps (kind 1059) randomize created_at up to 2 days in the past, so kind 1059
+  // must use a 2-day lookback window and only trigger live claims after initial EOSE.
   try {
     const { data: pubkey } = nip19.decode(npub);
+    const nowSec = Math.floor(Date.now() / 1000);
+    let eoseSettled = false;
+    globalEoseTimer = setTimeout(() => {
+      eoseSettled = true;
+      globalEoseTimer = null;
+    }, 4000);
     globalPool = new SimplePool();
     globalSub = globalPool.subscribeMany(
       relays,
-      [
-        {
-          kinds: [4, 1059],
-          '#p': [pubkey as string],
-          since: Math.floor(Date.now() / 1000)
-        }
-      ],
       {
-        onevent(_event: any) {
-
-          // Wait a brief moment to allow the npubx.cash server to finish saving the tokens
-          setTimeout(() => claimOnce(), 2000);
-        }
+        kinds: [4, 1059],
+        '#p': [pubkey as string],
+        since: nowSec - NIP59_RANDOMIZED_WINDOW_SECS,
+      },
+      {
+        oneose() {
+          eoseSettled = true;
+          if (globalEoseTimer) {
+            clearTimeout(globalEoseTimer);
+            globalEoseTimer = null;
+          }
+        },
+        onevent(event: { id?: string; kind?: number; created_at?: number }) {
+          const eventId = event.id;
+          if (eventId && !recordSeenPushEvent(eventId)) return;
+          // Ignore historical backlog replayed before EOSE (startup claimOnce already ran).
+          if (!eoseSettled && (event.kind === 1059 || (event.created_at ?? 0) < nowSec)) return;
+          if (globalPushTimer) return;
+          // Check quickly (300ms) so fast servers settle immediately, with one follow-up if still saving.
+          globalPushTimer = setTimeout(() => {
+            globalPushTimer = null;
+            void claimOnce().then((claimed) => {
+              if (!claimed && !globalPushFollowupTimer && globalClaimLoopInitialized) {
+                globalPushFollowupTimer = setTimeout(() => {
+                  globalPushFollowupTimer = null;
+                  void claimOnce();
+                }, 1500);
+              }
+            });
+          }, 300);
+        },
       }
     );
   } catch (e) {
@@ -135,6 +185,18 @@ function teardownClaimLoop(relays: string[]) {
   if (globalClaimInterval) {
     clearInterval(globalClaimInterval);
     globalClaimInterval = null;
+  }
+  if (globalPushTimer) {
+    clearTimeout(globalPushTimer);
+    globalPushTimer = null;
+  }
+  if (globalPushFollowupTimer) {
+    clearTimeout(globalPushFollowupTimer);
+    globalPushFollowupTimer = null;
+  }
+  if (globalEoseTimer) {
+    clearTimeout(globalEoseTimer);
+    globalEoseTimer = null;
   }
   if (globalSub) {
     globalSub.close();
@@ -192,6 +254,7 @@ export const useNostr = () => {
     const initNostr = async () => {
       try {
         let keypair;
+        let saveDefaultKeyPromise: Promise<unknown> | null = null;
         const customPrivateKey = await invoke<string | null>('get_custom_nostr_key');
         if (customPrivateKey) {
           keypair = deriveKeypairFromPrivateKey(customPrivateKey);
@@ -199,7 +262,7 @@ export const useNostr = () => {
           // Get the seed hex from the Rust backend
           const seedHex = await invoke<string>('get_seed_hex');
           keypair = deriveNostrKeypair(seedHex);
-          await invoke('set_default_nostr_key', { key: keypair.privateKey }).catch(console.warn);
+          saveDefaultKeyPromise = invoke<void>('set_default_nostr_key', { key: keypair.privateKey }).catch(console.warn);
         }
 
         privateKeyRef.current = keypair.privateKey;
@@ -207,24 +270,10 @@ export const useNostr = () => {
         setNpub(keypair.npub);
 
         const fallbackAddress = npubToLightningAddress(keypair.npub);
-
-        // Query npub.cash for any registered custom username for this key
-        try {
-          const userInfo = await fetchNpubCashUser(keypair.privateKey);
-          if (userInfo && userInfo.username) {
-            setCustomUsername(userInfo.username);
-            const customAddress = userInfo.username.includes('@')
-              ? userInfo.username
-              : `${userInfo.username}@${NPUB_DOMAIN}`;
-            setLightningAddress(customAddress);
-          } else {
-            setCustomUsername(null);
-            setLightningAddress(fallbackAddress);
-          }
-        } catch (e) {
-          setCustomUsername(null);
-          setLightningAddress(fallbackAddress);
-        }
+        const persistedUsername = useNostrStore.getState().customUsername;
+        setLightningAddress(
+          persistedUsername ? normalizeLightningAddress(persistedUsername, NPUB_DOMAIN) : fallbackAddress,
+        );
 
         // Auto-select preferred mint if not set
         const mintUrls = Object.keys(mintBalances || {});
@@ -232,20 +281,47 @@ export const useNostr = () => {
           setPreferredMint(mintUrls[0]);
         }
 
-        // Register with npubx.cash if not already done
-        const mintToRegister = preferredMintUrl || mintUrls[0];
-        if (mintToRegister && !isRegistered) {
-          try {
-            await registerWithNpubCash(mintToRegister, keypair.privateKey);
-            setRegistered(true);
-          } catch (e) {
-            console.warn('npubx.cash registration failed (will retry):', e);
-          }
-        }
+        // Unblock relay subscription and initial claim immediately once the keypair is ready;
+        // run profile fetch and npubx.cash registration concurrently in the background.
         setIsNostrReady(true);
-      } catch (err: any) {
+
+        const mintToRegister = preferredMintUrl || mintUrls[0];
+        const profileTask = (async () => {
+          try {
+            const userInfo = await fetchNpubCashUser(keypair.privateKey);
+            if (userInfo && userInfo.username) {
+              const cleanHandle = extractUsernameHandle(userInfo.username);
+              setCustomUsername(cleanHandle);
+              setLightningAddress(normalizeLightningAddress(userInfo.username, NPUB_DOMAIN));
+            } else if (!useNostrStore.getState().customUsername) {
+              setCustomUsername(null);
+              setLightningAddress(fallbackAddress);
+            }
+          } catch {
+            if (!useNostrStore.getState().customUsername) {
+              setCustomUsername(null);
+              setLightningAddress(fallbackAddress);
+            }
+          }
+        })();
+
+        const registerTask = (async () => {
+          if (mintToRegister && !isRegistered) {
+            try {
+              await registerWithNpubCash(mintToRegister, keypair.privateKey);
+              setRegistered(true);
+            } catch (e) {
+              console.warn('npubx.cash registration failed (will retry):', e);
+            }
+          }
+        })();
+
+        await Promise.allSettled(
+          saveDefaultKeyPromise ? [saveDefaultKeyPromise, profileTask, registerTask] : [profileTask, registerTask],
+        );
+      } catch (err: unknown) {
         console.error('Failed to initialize Nostr:', err);
-        toast.error('Nostr Init Error: ' + (err.message || err));
+        toast.error('Nostr Init Error: ' + (err instanceof Error ? err.message : String(err)));
       } finally {
         setIsInitializing(false);
       }
@@ -285,12 +361,11 @@ export const useNostr = () => {
       if (claimResult && claimResult.token) {
         // Skip if this exact token was already claimed
         if (claimResult.token === lastClaimedToken) {
-
-          await refreshWallet();
           return;
         }
 
-        await invoke('receive_ecash', { 
+        await invoke<void>('save_ecash_for_later', { tokenString: claimResult.token }).catch(() => undefined);
+        await invoke<void>('receive_ecash', {
           tokenString: claimResult.token,
           nostrKey: globalPrivateKey || undefined,
         });
@@ -298,13 +373,9 @@ export const useNostr = () => {
         await refreshWallet();
         toast.success(`⚡ Claimed ${claimResult.count} payment${claimResult.count > 1 ? 's' : ''}!`);
         setLastClaimTimestamp(Date.now());
-      } else {
-        // No pending payments — the background loop likely already claimed them.
-        // Just silently refresh the wallet balance.
-        await refreshWallet();
       }
-    } catch (e: any) {
-      toast.error(`Claim failed: ${e.message || e}`);
+    } catch (e: unknown) {
+      toast.error(`Claim failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       globalIsClaiming = false;
       setClaiming(false);
@@ -318,8 +389,8 @@ export const useNostr = () => {
       try {
         await registerWithNpubCash(mintUrl, privateKeyRef.current);
         toast.success('Preferred mint updated');
-      } catch (e: any) {
-        toast.error(`Failed to update mint: ${e.message}`);
+      } catch (e: unknown) {
+        toast.error(`Failed to update mint: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
   }, []);
@@ -331,16 +402,21 @@ export const useNostr = () => {
     try {
       const result = await claimUsernameApi(username, privateKeyRef.current);
       if (result.success) {
-        setCustomUsername(username);
-        setLightningAddress(result.address || `${username}@${NPUB_DOMAIN}`);
-        toast.success(`Username claimed! Your address: ${username}@${NPUB_DOMAIN}`);
+        const cleanHandle = extractUsernameHandle(username);
+        const normalizedAddress = normalizeLightningAddress(
+          result.address || cleanHandle,
+          NPUB_DOMAIN,
+        );
+        setCustomUsername(cleanHandle);
+        setLightningAddress(normalizedAddress);
+        toast.success(`Username claimed! Your address: ${normalizedAddress}`);
         return true;
       } else {
         toast.error(result.error || 'Failed to claim username');
         return false;
       }
-    } catch (e: any) {
-      toast.error(`Username claim failed: ${e.message}`);
+    } catch (e: unknown) {
+      toast.error(`Username claim failed: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     } finally {
       setClaimingUsername(false);

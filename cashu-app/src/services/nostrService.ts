@@ -58,14 +58,14 @@ export const deriveKeypairFromPrivateKey = (privateKeyHex: string): NostrKeypair
  * Generate a NIP-98 HTTP Auth event header for authenticated npub.cash requests.
  * Creates a signed Kind 27235 event and returns a base64-encoded Authorization header value.
  */
-export const generateNip98AuthHeader = async (
+const generateNip98AuthHeader = async (
   url: string,
   method: string,
   privateKey: string,
   body?: string
 ): Promise<string> => {
-  // If we are calling our local Cloudflare Worker proxy at 28waves.com, we MUST 
-  // sign the NIP-98 event for the actual backend (npubx.cash) that verifies the signature!
+  // If we are calling through our Cloudflare Worker proxy at bit-notes.com, we MUST
+  // sign the NIP-98 event for the actual backend (api.bit-notes.com) that verifies the signature!
   const audienceUrl = url.replace(NPUB_CASH_API_URL, NPUB_CASH_BACKEND_URL);
 
   const tags: string[][] = [
@@ -248,7 +248,7 @@ export const claimUsername = async (
       success: true,
       address: data.address || `${username}@${NPUB_DOMAIN}`,
     };
-  } catch (e: any) {
-    return { success: false, error: e.message || (typeof e === 'string' ? e : 'Unknown error') };
+  } catch (e: unknown) {
+    return { success: false, error: e instanceof Error ? e.message : (typeof e === 'string' ? e : 'Unknown error') };
   }
 };

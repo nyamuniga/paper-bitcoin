@@ -14,6 +14,17 @@ export class ProxyRequestError extends Error {
   }
 }
 
+export class ProxyRequestTimeoutError extends ProxyRequestError {
+  constructor() {
+    super(
+      'The request timed out. Check the transfer status before trying again.',
+      'unknown',
+      true // Timeouts remain transient for idempotent reads.
+    );
+    this.name = 'ProxyRequestTimeoutError';
+  }
+}
+
 // Generous defaults: MoMo on a bad 2G/3G link can take 20-30 s just to open
 // a TLS connection, and another 20-30 s for the response body.
 const DEFAULT_DEADLINE_MS = 60000;
@@ -32,13 +43,7 @@ export async function withDeadline<T>(
       run(controller.signal),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(
-            new ProxyRequestError(
-              'The request timed out. Check the transfer status before trying again.',
-              'unknown',
-              true // timeouts are transient — safe to retry for reads
-            )
-          );
+          reject(new ProxyRequestTimeoutError());
           controller.abort();
         }, timeoutMs);
       }),
@@ -48,11 +53,11 @@ export async function withDeadline<T>(
   }
 }
 
-export async function requestProxyJson(
+export async function requestProxyJson<T = Record<string, unknown>>(
   url: string,
   options: RequestInit = {},
   timeoutMs = DEFAULT_DEADLINE_MS
-): Promise<any> {
+): Promise<T> {
   try {
     return await withDeadline(async signal => {
       const response = await fetch(url, {
@@ -96,36 +101,4 @@ export async function requestProxyJson(
       true
     );
   }
-}
-
-// Helper for idempotent reads (status checks). Do NOT use for submissions
-// unless the backend deduplicates on the transaction id.
-export async function withRetries<T>(
-  operation: () => Promise<T>,
-  {
-    maxAttempts = 5,
-    baseDelayMs = 1500,
-    maxDelayMs = 15000,
-    shouldRetry = (e: any) =>
-      e instanceof ProxyRequestError ? e.retryable : true,
-  }: {
-    maxAttempts?: number;
-    baseDelayMs?: number;
-    maxDelayMs?: number;
-    shouldRetry?: (e: any) => boolean;
-  } = {}
-): Promise<T> {
-  let lastError: any;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      return await operation();
-    } catch (error) {
-      lastError = error;
-      if (attempt === maxAttempts - 1) break;
-      if (!shouldRetry(error)) throw error;
-      const delay = Math.min(baseDelayMs * Math.pow(2, attempt), maxDelayMs);
-      await new Promise(r => setTimeout(r, delay));
-    }
-  }
-  throw lastError;
 }

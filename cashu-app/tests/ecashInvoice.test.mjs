@@ -32,8 +32,11 @@ test('accepts authenticated NIP-17 delivery only for this recipient and invoice'
   const secret = generateSecretKey(), pubkey = getPublicKey(secret);
   const event = wrapEvent(generateSecretKey(), { publicKey: pubkey }, JSON.stringify(payload()));
   assert.match(decryptInvoicePayment(event, secret, invoice), /^cashuB/);
+  assert.match(decryptInvoicePayment(event, secret, invoice, pubkey), /^cashuB/);
   assert.throws(() => decryptInvoicePayment(event, generateSecretKey(), invoice));
+  assert.throws(() => decryptInvoicePayment(event, secret, invoice, getPublicKey(generateSecretKey())));
   assert.throws(() => decryptInvoicePayment({ ...event, sig: '0'.repeat(128) }, secret, invoice));
+  assert.throws(() => decryptInvoicePayment({ ...event, sig: '0'.repeat(128) }, secret, invoice, pubkey));
 });
 
 test('accepts exact integer string amounts without coercing malformed or unsafe values', () => {

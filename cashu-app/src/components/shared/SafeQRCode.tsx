@@ -1,12 +1,16 @@
 import React from 'react';
 import QRCode from 'react-qr-code';
 import { AlertCircle, QrCode as QrIcon } from 'lucide-react';
+import { StyledQRCode } from './StyledQRCode';
+
+export type SafeQRCodeVariant = 'default' | 'styled';
 
 interface SafeQRCodeProps {
   value: string;
   size?: number;
   className?: string;
   fallbackText?: string;
+  variant?: SafeQRCodeVariant;
 }
 
 interface SafeQRCodeState {
@@ -14,11 +18,14 @@ interface SafeQRCodeState {
   error?: Error;
 }
 
-class SafeQRCodeBoundary extends React.Component<
-  { children: React.ReactNode; fallback?: React.ReactNode },
-  SafeQRCodeState
-> {
-  constructor(props: { children: React.ReactNode; fallback?: React.ReactNode }) {
+interface SafeQRCodeBoundaryProps {
+  value: string;
+  children: React.ReactNode;
+  fallback?: React.ReactNode;
+}
+
+class SafeQRCodeBoundary extends React.Component<SafeQRCodeBoundaryProps, SafeQRCodeState> {
+  constructor(props: SafeQRCodeBoundaryProps) {
     super(props);
     this.state = { hasError: false };
   }
@@ -29,6 +36,12 @@ class SafeQRCodeBoundary extends React.Component<
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.warn("SafeQRCode caught rendering error:", error, errorInfo);
+  }
+
+  componentDidUpdate(previousProps: SafeQRCodeBoundaryProps, previousState: SafeQRCodeState) {
+    if (previousState.hasError && previousProps.value !== this.props.value) {
+      this.setState({ hasError: false, error: undefined });
+    }
   }
 
   render() {
@@ -45,19 +58,19 @@ class SafeQRCodeBoundary extends React.Component<
   }
 }
 
-export const SafeQRCode: React.FC<SafeQRCodeProps> = ({ 
-  value, 
-  size = 180, 
+export const SafeQRCode: React.FC<SafeQRCodeProps> = ({
+  value,
+  size = 180,
   className,
-  fallbackText = "Use the Copy button below to share this token" 
+  fallbackText = "Use the Copy button below to share this token",
+  variant = 'default',
 }) => {
-  // Hard safety check: QR code Version 40 binary maximum is 2,953 bytes (23,648 bits).
-  // Any string exceeding 2,000 bytes will cause a code length overflow error in react-qr-code.
+  // Keep the existing conservative limit in UTF-8 bytes, not JavaScript string length.
   const byteLength = typeof value === 'string' ? new Blob([value]).size : 0;
-  
+
   if (!value || byteLength > 2000) {
     return (
-      <div 
+      <div
         style={{ width: size, height: size }}
         className={`flex flex-col items-center justify-center p-3 text-center bg-surface-container-lowest/60 rounded-xl border border-outline-variant/30 ${className || ''}`}
       >
@@ -70,8 +83,9 @@ export const SafeQRCode: React.FC<SafeQRCodeProps> = ({
 
   return (
     <SafeQRCodeBoundary
+      value={value}
       fallback={
-        <div 
+        <div
           style={{ width: size, height: size }}
           className={`flex flex-col items-center justify-center p-3 text-center bg-surface-container-lowest/60 rounded-xl border border-outline-variant/30 ${className || ''}`}
         >
@@ -81,7 +95,11 @@ export const SafeQRCode: React.FC<SafeQRCodeProps> = ({
         </div>
       }
     >
-      <QRCode value={value} size={size} className={className} />
+      {variant === 'styled' ? (
+        <StyledQRCode value={value} size={size} className={className} />
+      ) : (
+        <QRCode value={value} size={size} className={className} />
+      )}
     </SafeQRCodeBoundary>
   );
 };

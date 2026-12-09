@@ -59,15 +59,111 @@ fn clear_saved_passphrase(app: &tauri::AppHandle) {
     }
 }
 
+#[derive(Debug)]
+pub enum WalletAccessError {
+    Locked(CommandError),
+    Load(CommandError),
+}
+
+impl From<WalletAccessError> for CommandError {
+    fn from(error: WalletAccessError) -> Self {
+        match error {
+            WalletAccessError::Locked(error) | WalletAccessError::Load(error) => error,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct WalletReadSnapshot {
+    pub balance_sats: u64,
+    pub mint_balances: std::collections::HashMap<String, u64>,
+    pub transactions: Vec<crate::commands::history::TransactionSummary>,
+}
+
+impl WalletReadSnapshot {
+    pub fn from_wallet(w_state: &WalletState) -> Self {
+        let mut mint_balances = w_state.balance_by_mint();
+        for mint in &w_state.mints {
+            mint_balances.entry(mint.clone()).or_insert(0);
+        }
+        let mut transactions: Vec<_> = w_state
+            .transactions
+            .iter()
+            .map(crate::commands::history::TransactionSummary::from_transaction)
+            .collect();
+        transactions.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+        Self {
+            balance_sats: w_state.total_balance(),
+            mint_balances,
+            transactions,
+        }
+    }
+}
+
+/// RAII wrapper around `AppState.wallet` that atomically refreshes `AppState.read_snapshot`
+/// before releasing the exclusive mutex whenever the wallet state was mutably accessed.
+pub struct WalletGuard<'a> {
+    guard: tokio::sync::MutexGuard<'a, Option<WalletState>>,
+    read_snapshot: &'a std::sync::RwLock<Option<std::sync::Arc<WalletReadSnapshot>>>,
+    dirty: bool,
+}
+
+impl std::ops::Deref for WalletGuard<'_> {
+    type Target = Option<WalletState>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for WalletGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.dirty = true;
+        &mut self.guard
+    }
+}
+
+impl Drop for WalletGuard<'_> {
+    fn drop(&mut self) {
+        if self.dirty {
+            let next = self
+                .guard
+                .as_ref()
+                .map(|w| std::sync::Arc::new(WalletReadSnapshot::from_wallet(w)));
+            if let Ok(mut slot) = self.read_snapshot.write() {
+                *slot = next;
+            }
+        }
+    }
+}
+
 pub struct AppState {
     pub passphrase: Mutex<Option<String>>,
     pub wallet_path: std::path::PathBuf,
     pub wallet: tokio::sync::Mutex<Option<WalletState>>,
+    pub read_snapshot: std::sync::RwLock<Option<std::sync::Arc<WalletReadSnapshot>>>,
     pub pending_nwc_requests: Mutex<Vec<crate::nwc::PendingNwcRequest>>,
     pub nwc_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
+    pub fn publish_read_snapshot(&self, wallet: Option<&WalletState>) {
+        let next = wallet.map(|w| std::sync::Arc::new(WalletReadSnapshot::from_wallet(w)));
+        if let Ok(mut slot) = self.read_snapshot.write() {
+            *slot = next;
+        }
+    }
+
+    pub fn read_wallet_snapshot(&self) -> Option<std::sync::Arc<WalletReadSnapshot>> {
+        if self.get_passphrase().is_err() {
+            return None;
+        }
+        self.read_snapshot
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
     pub fn get_passphrase(&self) -> Result<String, CommandError> {
         let pass_lock = self.passphrase.lock().unwrap();
         pass_lock
@@ -79,23 +175,43 @@ impl AppState {
     /// loading it from disk once if not yet cached in memory.
     pub async fn lock_and_get_wallet(
         &self,
-    ) -> Result<
-        (
-            tokio::sync::MutexGuard<'_, Option<WalletState>>,
-            std::path::PathBuf,
-            String,
-        ),
-        CommandError,
-    > {
-        let _ = self.get_passphrase()?;
+    ) -> Result<(WalletGuard<'_>, std::path::PathBuf, String), CommandError> {
+        self.lock_and_get_wallet_typed().await.map_err(Into::into)
+    }
+
+    /// Preserve the distinction between locked access and a local load failure.
+    pub async fn lock_and_get_wallet_typed(
+        &self,
+    ) -> Result<(WalletGuard<'_>, std::path::PathBuf, String), WalletAccessError> {
+        let _ = self.get_passphrase().map_err(WalletAccessError::Locked)?;
         let mut guard = self.wallet.lock().await;
-        let passphrase = self.get_passphrase()?;
+        let passphrase = self.get_passphrase().map_err(WalletAccessError::Locked)?;
         let path = self.wallet_path.clone();
+        let mut dirty = false;
         if guard.is_none() {
-            let loaded = WalletState::load_encrypted(&path, &passphrase)?;
+            let loaded = WalletState::load_encrypted(&path, &passphrase)
+                .map_err(|error| WalletAccessError::Load(error.into()))?;
+            self.publish_read_snapshot(Some(&loaded));
             *guard = Some(loaded);
+            dirty = false;
+        } else if self
+            .read_snapshot
+            .read()
+            .map(|slot| slot.is_none())
+            .unwrap_or(false)
+        {
+            self.publish_read_snapshot(guard.as_ref());
+            dirty = false;
         }
-        Ok((guard, path, passphrase))
+        Ok((
+            WalletGuard {
+                guard,
+                read_snapshot: &self.read_snapshot,
+                dirty,
+            },
+            path,
+            passphrase,
+        ))
     }
 
     /// Zeroize all secrets in the in-memory `WalletState` and passphrase before clearing them.
@@ -105,6 +221,7 @@ impl AppState {
             w.zeroize_secrets();
         }
         *wallet_guard = None;
+        self.publish_read_snapshot(None);
 
         let mut pass_lock = self.passphrase.lock().unwrap();
         if let Some(ref mut p) = *pass_lock {
@@ -114,6 +231,7 @@ impl AppState {
             p.clear();
         }
         *pass_lock = None;
+        ecash_wallet::storage::clear_derived_key_cache();
     }
 }
 
@@ -133,6 +251,7 @@ pub async fn auto_login(app: tauri::AppHandle, state: State<'_, AppState>) -> Co
     if let Some(passphrase) = get_saved_passphrase(&app) {
         let mut wallet_guard = state.wallet.lock().await;
         if let Ok(w_state) = WalletState::load_encrypted(&path, &passphrase) {
+            state.publish_read_snapshot(Some(&w_state));
             *wallet_guard = Some(w_state);
             let mut pass_lock = state.passphrase.lock().unwrap();
             *pass_lock = Some(passphrase);
@@ -157,6 +276,7 @@ pub async fn unlock_wallet(app: tauri::AppHandle, passphrase: String, remember_m
             if remember_me {
                 save_passphrase(&app, &passphrase);
             }
+            state.publish_read_snapshot(Some(&w_state));
             *wallet_guard = Some(w_state);
             let mut pass_lock = state.passphrase.lock().unwrap();
             *pass_lock = Some(passphrase);
@@ -244,12 +364,14 @@ pub async fn create_wallet(
         );
     }
     
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     if remember_me {
         save_passphrase(&app, &passphrase);
     }
 
+    state.publish_read_snapshot(Some(&w_state));
     *wallet_guard = Some(w_state);
     let mut pass_lock = state.passphrase.lock().unwrap();
     *pass_lock = Some(passphrase);
@@ -301,6 +423,7 @@ pub async fn restore_wallet(
         }
     }
 
+    w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
 
     if remember_me {
@@ -313,6 +436,7 @@ pub async fn restore_wallet(
     }
     let balance = w_state.total_balance();
 
+    state.publish_read_snapshot(Some(&w_state));
     *wallet_guard = Some(w_state);
     let mut pass_lock = state.passphrase.lock().unwrap();
     *pass_lock = Some(passphrase);

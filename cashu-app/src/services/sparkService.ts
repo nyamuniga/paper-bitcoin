@@ -1,10 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
-import initBreezSDK, {
-  SdkBuilder,
-  defaultConfig,
-  type BreezSdk,
-  type SdkEvent,
-  type PrepareSendPaymentResponse,
+import type {
+  BreezSdk,
+  SdkEvent,
+  PrepareSendPaymentResponse,
 } from '@breeztech/breez-sdk-spark/web';
 import { BREEZ_API_KEY } from '../constants.local';
 import { guardConversionPayments } from './conversionSpendGuard';
@@ -86,10 +84,25 @@ export const subscribeToSparkEvents = (cb: SparkEventCallback): (() => void) => 
   };
 };
 
-async function ensureWasmInitialized(): Promise<void> {
-  if (wasmInitialized) return;
+type BreezSdkModule = typeof import('@breeztech/breez-sdk-spark/web');
+let breezModulePromise: Promise<BreezSdkModule> | null = null;
+
+function loadBreezSdkModule(): Promise<BreezSdkModule> {
+  if (!breezModulePromise) {
+    breezModulePromise = import('@breeztech/breez-sdk-spark/web').catch((err) => {
+      breezModulePromise = null;
+      throw err;
+    });
+  }
+  return breezModulePromise;
+}
+
+async function ensureWasmInitialized(): Promise<BreezSdkModule> {
+  const breez = await loadBreezSdkModule();
+  if (wasmInitialized) return breez;
   if (!wasmInitPromise) {
-    wasmInitPromise = initBreezSDK()
+    wasmInitPromise = breez
+      .default()
       .then(() => {
         wasmInitialized = true;
       })
@@ -99,13 +112,11 @@ async function ensureWasmInitialized(): Promise<void> {
       });
   }
   await wasmInitPromise;
+  return breez;
 }
 
 export async function getSparkSdk(): Promise<BreezSdk> {
-  await ensureWasmInitialized();
-
-  const cfg = await invoke<SparkConfigResponse>('spark_get_config');
-  if (sdkInstance && sdkWalletId === cfg.wallet_id) {
+  if (sdkInstance && sdkWalletId) {
     return sdkInstance;
   }
 
@@ -115,6 +126,15 @@ export async function getSparkSdk(): Promise<BreezSdk> {
 
   sdkConnectPromise = (async () => {
     try {
+      const [breez, cfg] = await Promise.all([
+        ensureWasmInitialized(),
+        invoke<SparkConfigResponse>('spark_get_config'),
+      ]);
+
+      if (sdkInstance && sdkWalletId === cfg.wallet_id) {
+        return sdkInstance;
+      }
+
       if (sdkInstance) {
         try {
           await sdkInstance.disconnect();
@@ -133,7 +153,7 @@ export async function getSparkSdk(): Promise<BreezSdk> {
       }
 
       const network = cfg.network === 'regtest' ? 'regtest' : 'mainnet';
-      const sdkConfig = defaultConfig(network);
+      const sdkConfig = breez.defaultConfig(network);
       sdkConfig.apiKey = resolvedApiKey;
       sdkConfig.maxDepositClaimFee = {
         onchain: {
@@ -143,11 +163,11 @@ export async function getSparkSdk(): Promise<BreezSdk> {
         proportionalPpm: 15000,
       };
 
-      const builder = await SdkBuilder.new(sdkConfig, {type:'mnemonic', mnemonic:cfg.mnemonic})
+      const builder = await breez.SdkBuilder.new(sdkConfig, { type: 'mnemonic', mnemonic: cfg.mnemonic })
         .withDefaultStorage(`bitnotes_spark_${cfg.wallet_id}`);
       const sdk = await builder.withPaymentObserver({
         beforeSend: guardConversionPayments,
-        afterSend: async () => {},
+        afterSend: async () => { },
       }).build();
 
       sdkListenerId = await sdk.addEventListener({
@@ -187,7 +207,7 @@ export async function disconnectSparkSdk(): Promise<void> {
   if (instance) {
     try {
       if (listenerId) {
-        await instance.removeEventListener(listenerId).catch(() => {});
+        await instance.removeEventListener(listenerId).catch(() => { });
       }
       await instance.disconnect();
     } catch (e) {
@@ -211,21 +231,7 @@ export const getOnchainSendLimits = async (): Promise<OnchainLimits> => {
   }
 };
 
-export const getCredentialsStatus = async (): Promise<boolean> => {
-  try {
-    const cfg = await invoke<SparkConfigResponse>('spark_get_config');
-    return Boolean((cfg.api_key && cfg.api_key.trim()) || BREEZ_API_KEY);
-  } catch {
-    return Boolean(BREEZ_API_KEY);
-  }
-};
-
-export const setCredentials = async (apiKey: string): Promise<void> => {
-  await invoke('spark_set_credentials', { apiKey });
-  await disconnectSparkSdk();
-};
-
-export const sparkIsSending = async (): Promise<boolean> => {
+const sparkIsSending = async (): Promise<boolean> => {
   try {
     return await invoke<boolean>('spark_is_sending');
   } catch {
@@ -241,8 +247,8 @@ function extractSendFeeQuoteSats(prep: PrepareSendPaymentResponse, speed: 'fast'
       speed === 'fast'
         ? quote.speedFast
         : speed === 'slow'
-        ? quote.speedSlow
-        : quote.speedMedium;
+          ? quote.speedSlow
+          : quote.speedMedium;
     return Number(selected.userFeeSat + selected.l1BroadcastFeeSat);
   }
   if (prep.paymentMethod.type === 'bolt11Invoice') {
@@ -254,13 +260,55 @@ function extractSendFeeQuoteSats(prep: PrepareSendPaymentResponse, speed: 'fast'
   return 0;
 }
 
+function waitForSparkEventOrDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    };
+    const unsubscribe = subscribeToSparkEvents((event) => {
+      if (event.type === 'paymentSucceeded' || event.type === 'claimedDeposits') {
+        finish();
+      }
+    });
+    const timer = setTimeout(finish, delayMs);
+  });
+}
+
+async function waitForSparkBalance(
+  sdk: BreezSdk,
+  targetSats: number,
+  maxAttempts: number,
+): Promise<number> {
+  let currentBalance = 0;
+  const delaysMs = [300, 500, 1000];
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    await sdk.syncWallet({}).catch(() => { });
+    const info = await sdk.getInfo({ ensureSynced: false });
+    currentBalance = Number(info.balanceSats);
+    if (currentBalance >= targetSats) {
+      return currentBalance;
+    }
+    const waitMs = delaysMs[Math.min(attempt, delaysMs.length - 1)];
+    await waitForSparkEventOrDelay(waitMs);
+  }
+  return currentBalance;
+}
+
 export const estimateOnChainSendSpark = async (
   address: string,
   amountSats: number,
   mintUrl: string
 ): Promise<OnchainSendEstimate> => {
-  const cleanAddress = await invoke<string>('spark_validate_address', { address });
-  const limits = await getOnchainSendLimits();
+  const [cleanAddress, limits, sdk] = await Promise.all([
+    invoke<string>('spark_validate_address', { address }),
+    getOnchainSendLimits(),
+    getSparkSdk(),
+  ]);
   if (amountSats < limits.min_sats) {
     throw new Error(`Minimum on-chain send amount is ${limits.min_sats.toLocaleString()} sats.`);
   }
@@ -268,37 +316,46 @@ export const estimateOnChainSendSpark = async (
     throw new Error(`Maximum on-chain send amount is ${limits.max_sats.toLocaleString()} sats.`);
   }
 
-  const sdk = await getSparkSdk();
-  const info = await sdk.getInfo({ ensureSynced: false });
+  const [info, recFees] = await Promise.all([
+    sdk.getInfo({ ensureSynced: false }),
+    sdk.recommendedFees().catch(() => null),
+  ]);
   const existingSparkBalance = Number(info.balanceSats);
 
-  let sparkL1FeeSats = 0;
-  try {
-    const prep = await sdk.prepareSendPayment({
-      paymentRequest: { type: 'input', input: cleanAddress },
-      amount: BigInt(amountSats),
-      feePolicy: 'feesExcluded',
-    });
-    sparkL1FeeSats = extractSendFeeQuoteSats(prep, 'medium');
-  } catch {
-    // When local Spark balance is currently < amountSats (funds are in Cashu),
-    // calculate the SSP cooperative exit fee using Breez's coop_exit parameters:
+  const estimateCoopExitFee = () => {
+    // Calculate the SSP cooperative exit fee using Breez's coop_exit parameters:
     //   user_fee = 750 sats base (or 0.25% for larger exits)
     //   l1_broadcast_fee (medium) = max(minimumFee + 3, halfHourFee + 2) * 250 vB
-    try {
-      const rec = await sdk.recommendedFees();
-      const minFeeRate = Math.max(1, Number(rec.minimumFee || 1));
+    if (recFees) {
+      const minFeeRate = Math.max(1, Number(recFees.minimumFee || 1));
       const halfHourRate = Math.max(
         minFeeRate + 3,
-        Number(rec.halfHourFee || rec.fastestFee || 4) + 2
+        Number(recFees.halfHourFee || recFees.fastestFee || 4) + 2
       );
       const estimatedL1BroadcastFee = halfHourRate * 250;
       const estimatedUserServiceFee = Math.max(750, Math.ceil(amountSats * 0.0025));
       const safetyBuffer = 150;
-      sparkL1FeeSats = estimatedL1BroadcastFee + estimatedUserServiceFee + safetyBuffer;
-    } catch {
-      sparkL1FeeSats = Math.max(1850, Math.ceil(amountSats * 0.005));
+      return estimatedL1BroadcastFee + estimatedUserServiceFee + safetyBuffer;
     }
+    return Math.max(1850, Math.ceil(amountSats * 0.005));
+  };
+
+  let sparkL1FeeSats = 0;
+  if (existingSparkBalance >= amountSats) {
+    try {
+      const prep = await sdk.prepareSendPayment({
+        paymentRequest: { type: 'input', input: cleanAddress },
+        amount: BigInt(amountSats),
+        feePolicy: 'feesExcluded',
+      });
+      sparkL1FeeSats = extractSendFeeQuoteSats(prep, 'medium');
+    } catch {
+      sparkL1FeeSats = estimateCoopExitFee();
+    }
+  } else {
+    // Local Spark balance is < amountSats (normal Cashu-funded case), so prepareSendPayment
+    // would fail with insufficient balance; use the already-fetched recommended fees directly.
+    sparkL1FeeSats = estimateCoopExitFee();
   }
 
   const targetSparkBalance = amountSats + sparkL1FeeSats;
@@ -352,170 +409,232 @@ export const executeOnChainSendSpark = async (
   mintUrl: string,
   estimatedSparkFeeSats = 0
 ): Promise<string> => {
-  const cleanAddress = await invoke<string>('spark_validate_address', { address });
-  const sdk = await getSparkSdk();
-
-  // Step 1: Melt Cashu proofs to pay our local self-custodial Spark BOLT11 invoice
-  const meltRes = await invoke<MeltToSparkResponse>('spark_melt_to_spark', {
-    bridgingInvoice,
-    address: cleanAddress,
-    amountSats,
-    sparkFeeSats: estimatedSparkFeeSats,
-    mintUrl,
-  });
-
-  let totalCashuFee = meltRes.cashu_fee;
+  let shouldSweepAfter = false;
+  let caughtErr: unknown = null;
+  let resultTxid = '';
 
   try {
-    // Step 2: Wait for Spark wallet to register the incoming Lightning balance
-    const expectedBalance = amountSats + Math.max(0, Math.floor(estimatedSparkFeeSats * 0.5));
-    let currentBalance = 0;
-    for (let attempt = 0; attempt < 25; attempt++) {
-      await sdk.syncWallet({}).catch(() => {});
-      const info = await sdk.getInfo({ ensureSynced: false });
-      currentBalance = Number(info.balanceSats);
-      if (currentBalance >= expectedBalance) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
+    resultTxid = await withSparkBalanceLock(async () => {
+      const [cleanAddress, sdk] = await Promise.all([
+        invoke<string>('spark_validate_address', { address }),
+        getSparkSdk(),
+      ]);
 
-    if (currentBalance < amountSats) {
-      const syncedInfo = await sdk.getInfo({ ensureSynced: true });
-      currentBalance = Number(syncedInfo.balanceSats);
-    }
+      // Step 1: Melt Cashu proofs to pay our local self-custodial Spark BOLT11 invoice
+      const meltRes = await invoke<MeltToSparkResponse>('spark_melt_to_spark', {
+        bridgingInvoice,
+        address: cleanAddress,
+        amountSats,
+        sparkFeeSats: estimatedSparkFeeSats,
+        mintUrl,
+      });
 
-    // Step 3: Always prepare with feePolicy: 'feesExcluded' so the receiver is guaranteed
-    // to receive the exact `amountSats` inputted by the user.
-    let prep = await sdk.prepareSendPayment({
-      paymentRequest: { type: 'input', input: cleanAddress },
-      amount: BigInt(amountSats),
-      feePolicy: 'feesExcluded',
-    });
+      let totalCashuFee = meltRes.cashu_fee;
+      let broadcastAttempted = false;
+      const sendStartedAt = Math.floor(Date.now() / 1000) - 60;
 
-    let confirmationSpeed: 'fast' | 'medium' | 'slow' = 'medium';
-    const mediumFee = extractSendFeeQuoteSats(prep, 'medium');
-    const slowFee = extractSendFeeQuoteSats(prep, 'slow');
+      try {
+        // Step 2: Wait for Spark wallet to register the incoming Lightning balance
+        const expectedBalance = amountSats + Math.max(0, Math.floor(estimatedSparkFeeSats * 0.5));
+        let currentBalance = await waitForSparkBalance(sdk, expectedBalance, 25);
 
-    if (amountSats + mediumFee > currentBalance) {
-      if (amountSats + slowFee <= currentBalance) {
-        confirmationSpeed = 'slow';
-      } else {
-        // Live SSP cooperative exit fee exceeds our bridged buffer:
-        // top up the exact deficit from Cashu rather than ever deducting from the receiver's amount.
-        const deficitSats = Math.max(100, amountSats + mediumFee - currentBalance + 50);
-        const topupReceive = await sdk.receivePayment({
-          paymentMethod: {
-            type: 'bolt11Invoice',
-            description: 'BitNotes On-Chain Fee Top-Up',
-            amountSats: deficitSats,
-            expirySecs: 600,
-          },
-        });
-        const topupLnFee = Number(topupReceive.fee);
-        const finalTopupInvoice =
-          topupLnFee > 0
-            ? (
-                await sdk.receivePayment({
-                  paymentMethod: {
-                    type: 'bolt11Invoice',
-                    description: 'BitNotes On-Chain Fee Top-Up',
-                    amountSats: deficitSats + topupLnFee,
-                    expirySecs: 600,
-                  },
-                })
-              ).paymentRequest
-            : topupReceive.paymentRequest;
-
-        const topupRes = await invoke<MeltToSparkResponse>('spark_topup_for_send', {
-          topupInvoice: finalTopupInvoice,
-          mintUrl,
-        });
-        totalCashuFee += topupRes.cashu_fee;
-
-        for (let attempt = 0; attempt < 20; attempt++) {
-          await sdk.syncWallet({}).catch(() => {});
-          const info = await sdk.getInfo({ ensureSynced: false });
-          currentBalance = Number(info.balanceSats);
-          if (currentBalance >= amountSats + mediumFee) {
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 1000));
+        if (currentBalance < amountSats) {
+          const syncedInfo = await sdk.getInfo({ ensureSynced: true });
+          currentBalance = Number(syncedInfo.balanceSats);
         }
 
-        prep = await sdk.prepareSendPayment({
+        // Step 3: Always prepare with feePolicy: 'feesExcluded' so the receiver is guaranteed
+        // to receive the exact `amountSats` inputted by the user.
+        let prep = await sdk.prepareSendPayment({
           paymentRequest: { type: 'input', input: cleanAddress },
           amount: BigInt(amountSats),
           feePolicy: 'feesExcluded',
         });
-        confirmationSpeed = 'medium';
+
+        let confirmationSpeed: 'fast' | 'medium' | 'slow' = 'medium';
+        const mediumFee = extractSendFeeQuoteSats(prep, 'medium');
+        const slowFee = extractSendFeeQuoteSats(prep, 'slow');
+
+        if (amountSats + mediumFee > currentBalance) {
+          if (amountSats + slowFee <= currentBalance) {
+            confirmationSpeed = 'slow';
+          } else {
+            // Live SSP cooperative exit fee exceeds our bridged buffer:
+            // top up the exact deficit from Cashu (with a strict safety cap).
+            const deficitSats = Math.max(100, amountSats + mediumFee - currentBalance + 50);
+            const maxTopupSats = Math.min(5000, Math.max(2000, Math.ceil(amountSats * 0.1)));
+            if (deficitSats > maxTopupSats) {
+              throw new Error(
+                `On-chain network fee increased by ${deficitSats.toLocaleString()} sats, exceeding the ${maxTopupSats.toLocaleString()} sat safety cap. Please request a fresh estimate.`
+              );
+            }
+            const topupReceive = await sdk.receivePayment({
+              paymentMethod: {
+                type: 'bolt11Invoice',
+                description: 'BitNotes On-Chain Fee Top-Up',
+                amountSats: deficitSats,
+                expirySecs: 600,
+              },
+            });
+            const topupLnFee = Number(topupReceive.fee);
+            const finalTopupInvoice =
+              topupLnFee > 0
+                ? (
+                  await sdk.receivePayment({
+                    paymentMethod: {
+                      type: 'bolt11Invoice',
+                      description: 'BitNotes On-Chain Fee Top-Up',
+                      amountSats: deficitSats + topupLnFee,
+                      expirySecs: 600,
+                    },
+                  })
+                ).paymentRequest
+                : topupReceive.paymentRequest;
+
+            const topupRes = await invoke<MeltToSparkResponse>('spark_topup_for_send', {
+              topupInvoice: finalTopupInvoice,
+              mintUrl,
+              maxTopupSats: maxTopupSats + 500,
+            });
+            totalCashuFee += topupRes.cashu_fee;
+
+            currentBalance = await waitForSparkBalance(sdk, amountSats + mediumFee, 20);
+
+            prep = await sdk.prepareSendPayment({
+              paymentRequest: { type: 'input', input: cleanAddress },
+              amount: BigInt(amountSats),
+              feePolicy: 'feesExcluded',
+            });
+            confirmationSpeed = 'medium';
+          }
+        }
+
+        broadcastAttempted = true;
+        const sendRes = await sdk.sendPayment({
+          prepareResponse: prep,
+          options: {
+            type: 'bitcoinAddress',
+            confirmationSpeed,
+          },
+        });
+
+        const payment = sendRes.payment;
+        let l1Txid = payment.id;
+        if (payment.details?.type === 'withdraw' && payment.details.txId) {
+          l1Txid = payment.details.txId;
+        }
+
+        const actualSparkFee = Number(payment.fees);
+
+        await invoke<void>('spark_finalize_onchain_send', {
+          txId: meltRes.tx_id,
+          txid: l1Txid,
+          finalSparkFeeSats: actualSparkFee,
+          cashuFeeSats: totalCashuFee,
+          failed: false,
+        });
+
+        shouldSweepAfter = true;
+        return l1Txid;
+      } catch (err) {
+        if (broadcastAttempted) {
+          // Broadcast was attempted; check Spark payment history before deciding whether it failed.
+          try {
+            await sdk.syncWallet({});
+            const { payments } = await sdk.listPayments({
+              typeFilter: ['send'],
+              fromTimestamp: sendStartedAt,
+              limit: 20,
+            });
+            const matched = payments.find(
+              (p) =>
+                p.details?.type === 'withdraw' &&
+                Number(p.amount) === amountSats
+            );
+            if (matched && matched.status === 'completed') {
+              const recoveredTxid =
+                matched.details?.type === 'withdraw' && matched.details.txId
+                  ? matched.details.txId
+                  : matched.id;
+              await invoke<void>('spark_finalize_onchain_send', {
+                txId: meltRes.tx_id,
+                txid: recoveredTxid,
+                finalSparkFeeSats: Number(matched.fees),
+                cashuFeeSats: totalCashuFee,
+                failed: false,
+              }).catch(() => { });
+              shouldSweepAfter = true;
+              return recoveredTxid;
+            }
+            if (!matched || matched.status === 'pending') {
+              // Ambiguous or still pending: keep SendOnchain Pending for reconciliation; do NOT sweep or mark Failed.
+              console.warn('Spark L1 broadcast outcome is pending/uncertain; leaving transaction pending for reconciliation:', err);
+              throw err;
+            }
+          } catch (checkErr) {
+            if (checkErr === err) throw err;
+            // Could not verify with Spark — keep Pending so reconciliation settles it safely.
+            console.warn('Could not verify Spark L1 broadcast status; leaving transaction pending:', checkErr);
+            throw err;
+          }
+        }
+
+        console.error('Spark L1 broadcast failed before dispatch; initiating self-healing sweep back to Cashu:', err);
+        await invoke<void>('spark_finalize_onchain_send', {
+          txId: meltRes.tx_id,
+          txid: null,
+          finalSparkFeeSats: null,
+          cashuFeeSats: null,
+          failed: true,
+        }).catch(() => { });
+
+        shouldSweepAfter = true;
+        throw err;
+      } finally {
+        await invoke<void>('spark_clear_sending').catch(() => { });
       }
-    }
-
-    const sendRes = await sdk.sendPayment({
-      prepareResponse: prep,
-      options: {
-        type: 'bitcoinAddress',
-        confirmationSpeed,
-      },
     });
-
-    const payment = sendRes.payment;
-    let l1Txid = payment.id;
-    if (payment.details?.type === 'withdraw' && payment.details.txId) {
-      l1Txid = payment.details.txId;
-    }
-
-    const actualSparkFee = Number(payment.fees);
-
-    await invoke('spark_finalize_onchain_send', {
-      txId: meltRes.tx_id,
-      txid: l1Txid,
-      finalSparkFeeSats: actualSparkFee,
-      cashuFeeSats: totalCashuFee,
-      failed: false,
-    });
-
-    // If any unused safety fee buffer (>= 100 sats) remains in Spark after the send,
-    // sweep it back to the user's Cashu wallet asynchronously.
-    sweepSparkToCashu(mintUrl).catch(() => {});
-
-    return l1Txid;
   } catch (err) {
-    console.error('Spark L1 broadcast failed after Cashu melt; initiating self-healing sweep back to Cashu:', err);
-    await invoke('spark_finalize_onchain_send', {
-      txId: meltRes.tx_id,
-      txid: null,
-      finalSparkFeeSats: null,
-      cashuFeeSats: null,
-      failed: true,
-    }).catch(() => {});
-
-    // Automatically sweep the Spark balance back into the user's Cashu mint so funds are restored
-    await sweepSparkToCashu(mintUrl).catch((sweepErr) => {
-      console.warn('Immediate rollback sweep deferred to background processor:', sweepErr);
-    });
-
-    throw err;
+    caughtErr = err;
   }
+
+  if (shouldSweepAfter) {
+    if (caughtErr) {
+      await sweepSparkToCashu(mintUrl).catch((sweepErr) => {
+        console.warn('Immediate rollback sweep deferred to background processor:', sweepErr);
+      });
+    } else {
+      sweepSparkToCashu(mintUrl).catch(() => { });
+    }
+  }
+
+  if (caughtErr) {
+    throw caughtErr;
+  }
+  return resultTxid;
 };
 
 export const getDepositAddressSpark = async (
   amountSats: number,
   mintUrl: string
 ): Promise<SparkDepositResponse> => {
-  const limits = await getOnchainSendLimits();
+  const [limits, sdk] = await Promise.all([
+    getOnchainSendLimits(),
+    getSparkSdk(),
+  ]);
   if (amountSats < limits.min_sats) {
     throw new Error(`Minimum on-chain deposit is ${limits.min_sats.toLocaleString()} sats.`);
   }
 
-  const sdk = await getSparkSdk();
-  const receiveRes = await sdk.receivePayment({
-    paymentMethod: {
-      type: 'bitcoinAddress',
-      newAddress: false,
-    },
-  });
+  const [receiveRes, recFees] = await Promise.all([
+    sdk.receivePayment({
+      paymentMethod: {
+        type: 'bitcoinAddress',
+        newAddress: false,
+      },
+    }),
+    sdk.recommendedFees().catch(() => null),
+  ]);
 
   const bitcoinAddress = receiveRes.paymentRequest;
 
@@ -523,11 +642,10 @@ export const getDepositAddressSpark = async (
   // so the BIP-21 QR/URI includes the fee and the user receives the full `amountSats` they requested.
   let sparkClaimFeeSats = Number(receiveRes.fee || 0);
   if (sparkClaimFeeSats <= 0) {
-    try {
-      const rec = await sdk.recommendedFees();
-      const claimFeeRate = Math.max(2, Number(rec.fastestFee || rec.halfHourFee || 2));
+    if (recFees) {
+      const claimFeeRate = Math.max(2, Number(recFees.fastestFee || recFees.halfHourFee || 2));
       sparkClaimFeeSats = Math.max(330, claimFeeRate * 165);
-    } catch {
+    } else {
       sparkClaimFeeSats = 350;
     }
   }
@@ -543,7 +661,7 @@ export const getDepositAddressSpark = async (
   });
 
   // Trigger a non-blocking check for any unclaimed deposits
-  claimUnclaimedDeposits(sdk).catch(() => {});
+  claimUnclaimedDeposits(sdk).catch(() => { });
 
   return {
     address: bitcoinAddress,
@@ -554,7 +672,7 @@ export const getDepositAddressSpark = async (
   };
 };
 
-export async function claimUnclaimedDeposits(sdkInstanceOverride?: BreezSdk): Promise<string | null> {
+async function claimUnclaimedDeposits(sdkInstanceOverride?: BreezSdk): Promise<string | null> {
   const sdk = sdkInstanceOverride || (await getSparkSdk());
   const { deposits } = await sdk.listUnclaimedDeposits({});
   let claimedTxid: string | null = null;
@@ -615,7 +733,7 @@ async function findRecentDepositInfo(
   return { txid, claimFeeSats };
 }
 
-export async function sweepSparkToCashu(preferredMintUrl?: string): Promise<boolean> {
+async function sweepSparkToCashu(preferredMintUrl?: string): Promise<boolean> {
   return withSparkBalanceLock(() => sweepSparkToCashuLocked(preferredMintUrl));
 }
 
@@ -626,8 +744,8 @@ async function sweepSparkToCashuLocked(preferredMintUrl?: string): Promise<boole
   isSweeping = true;
   try {
     const sdk = await getSparkSdk();
-    await sdk.syncWallet({}).catch(() => {});
-    await claimUnclaimedDeposits(sdk).catch(() => {});
+    await sdk.syncWallet({}).catch(() => { });
+    await claimUnclaimedDeposits(sdk).catch(() => { });
 
     const info = await sdk.getInfo({ ensureSynced: false });
     const balanceSats = Number(info.balanceSats);
@@ -653,44 +771,131 @@ async function sweepSparkToCashuLocked(preferredMintUrl?: string): Promise<boole
       feeSats: totalReceiveFee,
     });
 
+    let sendPrep: PrepareSendPaymentResponse;
     try {
-      const sendPrep = await sdk.prepareSendPayment({
-        paymentRequest: { type: 'input', input: mintPrep.invoice },
-      });
+        sendPrep = await sdk.prepareSendPayment({
+          paymentRequest: { type: 'input', input: mintPrep.invoice },
+        });
+      } catch (prepErr) {
+        // Payment was never dispatched; safe to detach the unpaid quote.
+        await invoke<void>('spark_abort_unpaid_mint_from_spark', {
+          txId: mintPrep.tx_id,
+        }).catch(() => { });
+        throw prepErr;
+      }
 
-      await sdk.sendPayment({
-        prepareResponse: sendPrep,
-      });
-    } catch (payErr) {
-      await invoke('spark_abort_unpaid_mint_from_spark', {
-        txId: mintPrep.tx_id,
-      }).catch(() => {});
-      throw payErr;
-    }
+        // Do not abort/wipe the quoted transaction if sendPayment throws after dispatch:
+        // the Lightning payment may still settle on the mint, and background reconciliation
+        // will mint it if paid or expire it cleanly if unpaid.
+        await sdk.sendPayment({
+          prepareResponse: sendPrep,
+        });
 
-    const completed = await invoke<boolean>('spark_complete_mint_from_spark', {
-      txId: mintPrep.tx_id,
-      txid: depositTxid,
-    });
+        const completed = await completeMintFromSparkWithRetry(mintPrep.tx_id, depositTxid);
 
-    if (completed) {
-      lastKnownDepositTxid = null;
-    }
+        if(completed) {
+          lastKnownDepositTxid = null;
+        }
 
     return completed;
-  } finally {
-    isSweeping = false;
-  }
-}
+      } finally {
+        isSweeping = false;
+      }
+    }
 
-export async function syncAndSweepSpark(defaultMintUrl?: string): Promise<boolean> {
-  if (isSweeping) return false;
-  if (await sparkIsSending()) return false;
+const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
 
-  try {
-    return await sweepSparkToCashu(defaultMintUrl);
-  } catch (e) {
+    async function completeMintFromSparkWithRetry(
+      txId: string,
+      txid: string | null
+    ): Promise<boolean> {
+      for (const delayMs of COMPLETE_MINT_RETRY_DELAYS_MS) {
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        try {
+          const completed = await invoke<boolean>('spark_complete_mint_from_spark', {
+            txId,
+            txid,
+          });
+          if (completed) {
+            return true;
+          }
+        } catch (err: unknown) {
+          console.warn('Retrying spark_complete_mint_from_spark after transient error:', err);
+        }
+      }
+      return false;
+    }
 
-    return false;
-  }
-}
+    interface PendingSendOnchainTx {
+      id: string;
+      status: string;
+      amount: number;
+      timestamp: number;
+      tx_type?: { SendOnchain?: { cashu_fee?: number } };
+    }
+
+    async function reconcilePendingOnchainSends(): Promise<boolean> {
+      const txs = await invoke<PendingSendOnchainTx[]>('get_transactions').catch(() => []);
+      const pendingSends = txs.filter(
+        (tx) => tx.status === 'Pending' && tx.tx_type && 'SendOnchain' in tx.tx_type
+      );
+      if (pendingSends.length === 0) return false;
+
+      const sdk = await getSparkSdk();
+      await sdk.syncWallet({}).catch(() => { });
+      const oldestTs = Math.min(...pendingSends.map((t) => t.timestamp)) - 3600;
+      const { payments } = await sdk.listPayments({
+        typeFilter: ['send'],
+        fromTimestamp: Math.max(0, oldestTs),
+        limit: 50,
+      });
+
+      let changed = false;
+      for (const tx of pendingSends) {
+        const matched = payments.find(
+          (p) =>
+            p.details?.type === 'withdraw' &&
+            Number(p.amount) === tx.amount &&
+            Number(p.timestamp) >= tx.timestamp - 600
+        );
+        if (matched?.status === 'completed') {
+          const txid =
+            matched.details?.type === 'withdraw' && matched.details.txId
+              ? matched.details.txId
+              : matched.id;
+          await invoke<void>('spark_finalize_onchain_send', {
+            txId: tx.id,
+            txid,
+            finalSparkFeeSats: Number(matched.fees),
+            cashuFeeSats: tx.tx_type?.SendOnchain?.cashu_fee ?? 0,
+            failed: false,
+          }).catch(() => { });
+          changed = true;
+        } else if (matched?.status === 'failed') {
+          await invoke<void>('spark_finalize_onchain_send', {
+            txId: tx.id,
+            txid: null,
+            finalSparkFeeSats: null,
+            cashuFeeSats: null,
+            failed: true,
+          }).catch(() => { });
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    export async function syncAndSweepSpark(defaultMintUrl?: string): Promise<boolean> {
+      if (isSweeping) return false;
+      if (await sparkIsSending()) return false;
+
+      try {
+        const reconciled = await reconcilePendingOnchainSends().catch(() => false);
+        const swept = await sweepSparkToCashu(defaultMintUrl);
+        return reconciled || swept;
+      } catch {
+        return false;
+      }
+    }

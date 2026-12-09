@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use ecash_verifier::{OfflineVerifier, VerificationResult};
 use ecash_core::types::{PublicNoteData, PublicTokenEntry, PublicProof};
 use ecash_core::dhke::{MintKeypair, BlindingSession, compute_validation_hash};
@@ -10,7 +9,7 @@ fn create_valid_note(mint_url: &str) -> (OfflineVerifier, PublicNoteData) {
     let mut keys = std::collections::HashMap::new();
     keys.insert(64u64, mint_key.public_key_hex());
     let mut keysets = std::collections::HashMap::new();
-    keysets.insert("<keyset_id>".to_string(), keys);
+    keysets.insert(mint_key.keyset_id(), keys);
     verifier.trust_mint(mint_url, "Test Mint", keysets);
 
     let session = BlindingSession::new("test-secret");
@@ -39,6 +38,8 @@ fn create_valid_note(mint_url: &str) -> (OfflineVerifier, PublicNoteData) {
         entries: vec![entry],
         validation_hash,
         face_value_sats: 64,
+        p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     (verifier, note)
@@ -51,10 +52,11 @@ fn test_verify_valid_note() {
     
     let result = verifier.verify(&note);
     match result {
-        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls } => {
+        VerificationResult::Valid { face_value_sats, proof_total_sats, mint_urls, p2pk_lock } => {
             assert_eq!(face_value_sats, 64);
             assert_eq!(proof_total_sats, 64);
             assert_eq!(mint_urls[0], url);
+            assert!(p2pk_lock.is_none());
         },
         other => panic!("Expected Valid, got {:?}", other),
     }
@@ -117,13 +119,15 @@ fn test_verify_untrusted_with_online_keys_and_forged_face_value() {
         entries: vec![entry],
         validation_hash,
         face_value_sats: 64,
+        p2pk_lock: None,
+        issuer_attestation: None,
     };
 
     let mut verifier = OfflineVerifier::new();
     let mut keys = std::collections::HashMap::new();
     keys.insert(64u64, mint_key.public_key_hex());
     let mut keysets = std::collections::HashMap::new();
-    keysets.insert("<keyset_id>".to_string(), keys);
+    keysets.insert(mint_key.keyset_id(), keys);
     verifier.add_untrusted_mint_keys(url, keysets);
     
 
@@ -141,4 +145,56 @@ fn test_verify_untrusted_with_online_keys_and_forged_face_value() {
         VerificationResult::InvalidFormat { .. } => {}
         other => panic!("Expected InvalidFormat for inflated face_value_sats, got {:?}", other),
     }
+}
+
+#[test]
+fn test_verify_p2pk_public_qr_offline_for_anyone_and_detects_lock_tampering() {
+    use ecash_core::derivation::TokenDerivation;
+    use ecash_core::dhke::compute_note_validation_hash;
+    use ecash_core::p2pk::P2pkLock;
+
+    let url = "https://p2pk.mint";
+    let mint_key = MintKeypair::generate();
+    let mut verifier = OfflineVerifier::new();
+    let mut keys = std::collections::HashMap::new();
+    keys.insert(64u64, mint_key.public_key_hex());
+    let mut keysets = std::collections::HashMap::new();
+    keysets.insert(mint_key.keyset_id(), keys);
+    verifier.trust_mint(url, "P2PK Mint", keysets);
+
+    let pk_a = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let pk_b = "027e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e";
+    let lock = P2pkLock::single(pk_a).unwrap();
+
+    let deriv = TokenDerivation::from_seed([9u8; 32]);
+    let session = deriv.p2pk_session_at(0, &lock);
+    let (c_prime, dleq) = mint_key.blind_sign_with_dleq(&session.b_prime);
+    let proof = session.unblind(&c_prime, &mint_key.public_point(), 64, &mint_key.keyset_id(), Some(dleq));
+
+    let entry = ecash_core::types::TokenEntry {
+        mint: url.to_string(),
+        proofs: vec![proof],
+    }
+    .to_public();
+    let validation_hash = compute_note_validation_hash(&[entry.clone()], Some(&lock));
+    let mut note = PublicNoteData {
+        entries: vec![entry],
+        validation_hash,
+        face_value_sats: 64,
+        p2pk_lock: Some(lock.clone()),
+        issuer_attestation: None,
+    };
+
+    // Offline verification succeeds for ANYONE without needing the recipient's private key
+    match verifier.verify(&note) {
+        VerificationResult::Valid { face_value_sats, p2pk_lock, .. } => {
+            assert_eq!(face_value_sats, 64);
+            assert_eq!(p2pk_lock, Some(lock));
+        }
+        other => panic!("Expected Valid P2PK note, got {:?}", other),
+    }
+
+    // Tampering with p2pk_lock fails integrity hash check
+    note.p2pk_lock = Some(P2pkLock::single(pk_b).unwrap());
+    assert_eq!(verifier.verify(&note), VerificationResult::IntegrityMismatch);
 }
