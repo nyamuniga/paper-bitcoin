@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { useLocation, useNavigationType } from 'react-router-dom';
 
 const ROUTE_RANKS: Record<string, number> = {
@@ -16,7 +16,7 @@ const ROUTE_RANKS: Record<string, number> = {
   '/settings': 5,
 };
 
-type TransitionDirection = 'forward' | 'backward' | 'lift';
+type TransitionDirection = 'none' | 'forward' | 'backward' | 'lift';
 
 interface PageTransitionProps {
   children: React.ReactNode;
@@ -26,55 +26,52 @@ export const PageTransition: React.FC<PageTransitionProps> = ({ children }) => {
   const location = useLocation();
   const navigationType = useNavigationType();
   const prevPathRef = useRef<string | null>(null);
+  const directionRef = useRef<TransitionDirection>('none');
 
-  let direction: TransitionDirection = 'lift';
-
-  if (prevPathRef.current !== null && prevPathRef.current !== location.pathname) {
-    const prevRank = ROUTE_RANKS[prevPathRef.current];
-    const currentRank = ROUTE_RANKS[location.pathname];
-
-    if (navigationType === 'POP') {
-      direction = 'backward';
-    } else if (prevRank !== undefined && currentRank !== undefined) {
-      if (currentRank > prevRank) {
-        direction = 'forward';
-      } else if (currentRank < prevRank) {
-        direction = 'backward';
-      } else {
-        direction = 'lift';
-      }
+  // Compute direction synchronously only when pathname actually changes so the
+  // newly keyed wrapper mounts with its final animation class on Frame 1 (no
+  // unstyled flash and no post-effect class swap that restarts the animation).
+  if (prevPathRef.current !== location.pathname) {
+    if (prevPathRef.current === null) {
+      directionRef.current = 'none';
     } else {
-      direction = 'lift';
+      const prevRank = ROUTE_RANKS[prevPathRef.current];
+      const currentRank = ROUTE_RANKS[location.pathname];
+
+      if (navigationType === 'POP') {
+        directionRef.current = 'backward';
+      } else if (prevRank !== undefined && currentRank !== undefined) {
+        if (currentRank > prevRank) {
+          directionRef.current = 'forward';
+        } else if (currentRank < prevRank) {
+          directionRef.current = 'backward';
+        } else {
+          directionRef.current = 'lift';
+        }
+      } else {
+        directionRef.current = 'lift';
+      }
     }
+    prevPathRef.current = location.pathname;
   }
 
   const animationClass =
-    direction === 'forward'
+    directionRef.current === 'forward'
       ? 'animate-page-forward'
-      : direction === 'backward'
+      : directionRef.current === 'backward'
       ? 'animate-page-backward'
-      : 'animate-page-lift';
+      : directionRef.current === 'lift'
+      ? 'animate-page-lift'
+      : '';
 
-  const [activeClass, setActiveClass] = React.useState<string>(animationClass);
-
-  useEffect(() => {
-    setActiveClass(animationClass);
-    const timer = setTimeout(() => {
-      setActiveClass('');
-    }, 300);
-
-    if (prevPathRef.current !== location.pathname) {
-      window.scrollTo(0, 0);
-      prevPathRef.current = location.pathname;
-    }
-
-    return () => clearTimeout(timer);
-  }, [location.pathname, animationClass]);
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
 
   return (
     <div
       key={location.pathname}
-      className={`w-full min-h-0 flex-1 flex flex-col ${activeClass}`}
+      className={`w-full min-h-0 flex-1 flex flex-col ${animationClass}`}
     >
       {children}
     </div>

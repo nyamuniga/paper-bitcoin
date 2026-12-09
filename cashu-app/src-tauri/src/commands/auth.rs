@@ -77,7 +77,7 @@ impl From<WalletAccessError> for CommandError {
 pub struct WalletReadSnapshot {
     pub balance_sats: u64,
     pub mint_balances: std::collections::HashMap<String, u64>,
-    pub transactions: Vec<ecash_core::types::Transaction>,
+    pub transactions: Vec<crate::commands::history::TransactionSummary>,
 }
 
 impl WalletReadSnapshot {
@@ -86,7 +86,11 @@ impl WalletReadSnapshot {
         for mint in &w_state.mints {
             mint_balances.entry(mint.clone()).or_insert(0);
         }
-        let mut transactions = w_state.transactions.clone();
+        let mut transactions: Vec<_> = w_state
+            .transactions
+            .iter()
+            .map(crate::commands::history::TransactionSummary::from_transaction)
+            .collect();
         transactions.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
         Self {
             balance_sats: w_state.total_balance(),

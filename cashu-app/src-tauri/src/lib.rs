@@ -111,6 +111,7 @@ pub fn run() {
             commands::auth::create_wallet,
             commands::auth::restore_wallet,
             commands::history::get_transactions,
+            commands::history::get_transaction_detail,
             commands::history::retry_mint,
             commands::history::check_transaction_status,
             commands::history::check_token_spend_status,

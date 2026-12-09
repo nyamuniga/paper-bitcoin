@@ -14,17 +14,21 @@ import { claimSavedNote } from '../services/noteNativeAdapter';
 
 export const useHistory = () => {
   const storeTransactions = useWalletStore((s) => s.transactions);
+  const storeInvoices = useWalletStore((s) => s.ecashInvoices);
   const lastUpdate = useWalletStore((s) => s.lastUpdate);
   const [fallbackTransactions, setFallbackTransactions] = useState<Transaction[] | null>(null);
-  const [requests, setRequests] = useState<EcashInvoiceSummary[]>([]);
-  const [loading, setLoading] = useState(lastUpdate === 0);
+  const [fallbackRequests, setFallbackRequests] = useState<EcashInvoiceSummary[] | null>(null);
+  const [loading, setLoading] = useState(lastUpdate === 0 && storeTransactions.length === 0);
+  const [refreshing, setRefreshing] = useState(false);
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const momoHistory = useTransactionStore((state) => state.history);
   const activeTransaction = useTransactionStore((state) => state.activeTransaction);
 
   const rawTransactions = fallbackTransactions ?? storeTransactions;
+  const requests = fallbackRequests ?? storeInvoices;
 
   const fetchHistory = async (forceNativeTransactions = true) => {
+    if (forceNativeTransactions) setRefreshing(true);
     try {
       if (forceNativeTransactions) {
         const [txs, invoices] = await Promise.allSettled([
@@ -33,17 +37,17 @@ export const useHistory = () => {
         ]);
         if (txs.status === 'fulfilled') setFallbackTransactions(txs.value);
         else toast.error('Failed to load history');
-        if (invoices.status === 'fulfilled') setRequests(invoices.value);
+        if (invoices.status === 'fulfilled') setFallbackRequests(invoices.value);
         else toast.error('Failed to load saved ecash requests');
       } else {
         setFallbackTransactions(null);
-        const invoices = await listEcashInvoices();
-        setRequests(invoices);
+        setFallbackRequests(null);
       }
     } catch {
       toast.error('Failed to load saved ecash requests');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
@@ -52,7 +56,23 @@ export const useHistory = () => {
       ? [activeTransaction, ...momoHistory.filter((t) => t.id !== activeTransaction.id)]
       : momoHistory;
 
-    return mergeEcashRequests(rawTransactions, requests).map((tx) => {
+    const merged = mergeEcashRequests(rawTransactions, requests);
+    if (allMomoTxs.length === 0) return merged;
+
+    const momoById = new Map<string, (typeof allMomoTxs)[number]>();
+    const momoByMintQuoteId = new Map<string, (typeof allMomoTxs)[number]>();
+    const cashoutMomoTxs: Array<(typeof allMomoTxs)[number]> = [];
+    const topupMomoTxs: Array<(typeof allMomoTxs)[number]> = [];
+    for (const m of allMomoTxs) {
+      if (m.id && !momoById.has(m.id)) momoById.set(m.id, m);
+      if (m.mintQuoteId && !momoByMintQuoteId.has(m.mintQuoteId)) {
+        momoByMintQuoteId.set(m.mintQuoteId, m);
+      }
+      if (m.direction === 'SATS_TO_RWF') cashoutMomoTxs.push(m);
+      else if (m.direction === 'RWF_TO_SATS') topupMomoTxs.push(m);
+    }
+
+    return merged.map((tx) => {
       let status = tx.status;
       let momo_direction: string | undefined = undefined;
       let momo_tx_id: string | undefined = undefined;
@@ -70,29 +90,26 @@ export const useHistory = () => {
         : undefined;
 
       if (tx.status === 'Pending' || quoteId || isMelt || isReceiveLightning || isMint) {
-        const momoTx = allMomoTxs.find((t) => {
-          if (t.id === tx.id || tx.id === `momo-cashout-${t.id}`) return true;
-          if (t.mintQuoteId && (t.mintQuoteId === tx.id || (quoteId && t.mintQuoteId === quoteId))) {
-            return true;
-          }
+        let momoTx =
+          momoById.get(tx.id) ??
+          (tx.id.startsWith('momo-cashout-') ? momoById.get(tx.id.slice('momo-cashout-'.length)) : undefined) ??
+          momoByMintQuoteId.get(tx.id) ??
+          (quoteId ? momoByMintQuoteId.get(quoteId) : undefined);
 
-          const timeDiff = Math.abs((t.timestamp || Date.now()) - tx.timestamp * 1000);
-          // Strict timestamp window (2 minutes) to prevent false matches with normal lightning payments
-          if (isMelt && t.direction === 'SATS_TO_RWF') {
-            if (
-              timeDiff < 120000 &&
-              Math.abs(t.satsAmount - tx.amount) <= tx.amount * 0.05 + 100
-            ) {
-              return true;
-            }
-          }
-          if ((isReceiveLightning || isMint) && t.direction === 'RWF_TO_SATS') {
-            if (timeDiff < 300000 && t.satsAmount > 0 && t.satsAmount === tx.amount) {
-              return true;
-            }
-          }
-          return false;
-        });
+        if (!momoTx && isMelt && cashoutMomoTxs.length > 0) {
+          const txMs = tx.timestamp * 1000;
+          const tolerance = tx.amount * 0.05 + 100;
+          momoTx = cashoutMomoTxs.find((t) => {
+            const timeDiff = Math.abs((t.timestamp || Date.now()) - txMs);
+            return timeDiff < 120000 && Math.abs(t.satsAmount - tx.amount) <= tolerance;
+          });
+        } else if (!momoTx && (isReceiveLightning || isMint) && topupMomoTxs.length > 0) {
+          const txMs = tx.timestamp * 1000;
+          momoTx = topupMomoTxs.find((t) => {
+            const timeDiff = Math.abs((t.timestamp || Date.now()) - txMs);
+            return timeDiff < 300000 && t.satsAmount > 0 && t.satsAmount === tx.amount;
+          });
+        }
 
         if (momoTx) {
           momo_direction = momoTx.direction;
@@ -121,15 +138,22 @@ export const useHistory = () => {
           ) {
             status = 'Failed' as const;
           }
+          return { ...tx, status, momo_direction, momo_tx_id, momo_recovery_message };
         }
       }
-      return { ...tx, status, momo_direction, momo_tx_id, momo_recovery_message };
+      return tx;
     });
   }, [rawTransactions, requests, momoHistory, activeTransaction]);
 
   useEffect(() => {
-    // Reuse transactions already fetched by refreshWallet() instead of firing a duplicate get_transactions IPC.
-    void fetchHistory(lastUpdate === 0);
+    // Reuse transactions + ecash invoices already fetched by refreshWallet().
+    if (lastUpdate === 0) {
+      void fetchHistory(true);
+    } else {
+      setFallbackTransactions(null);
+      setFallbackRequests(null);
+      setLoading(false);
+    }
   }, [lastUpdate]);
 
   const handleRetryMint = async (txId: string) => {
@@ -228,10 +252,18 @@ export const useHistory = () => {
     }
   };
 
-  const handleRetryReceiveEcash = async (txId: string, tokenString: string) => {
+  const handleRetryReceiveEcash = async (txId: string, tokenString?: string) => {
     try {
       toast.loading('Retrying claim...', { id: txId });
-      let cleanToken = tokenString.trim();
+      let resolvedToken = tokenString;
+      if (!resolvedToken) {
+        const detail = await invoke<{ token_string?: string | null }>('get_transaction_detail', { txId });
+        resolvedToken = detail.token_string ?? '';
+      }
+      if (!resolvedToken) {
+        throw new Error('Saved token is unavailable for this transaction.');
+      }
+      let cleanToken = resolvedToken.trim();
       if (cleanToken.toLowerCase().startsWith('cashu://')) {
         cleanToken = cleanToken.substring(8).trim();
       } else if (cleanToken.toLowerCase().startsWith('cashu:')) {
@@ -284,6 +316,7 @@ export const useHistory = () => {
   return {
     transactions,
     loading,
+    refreshing,
     fetchHistory,
     handleRetryMint,
     handleRecoverPendingTransaction,

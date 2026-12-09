@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, ArrowDownLeft, ArrowUpRight, Banknote, CheckCircle, AlertCircle, XCircle, Copy, Check, Clock, Download, ExternalLink } from 'lucide-react';
 import { Transaction } from './TransactionCard';
@@ -81,13 +81,65 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
         ? tx.tx_type.Issue.quote_id
         : (isReceiveLightning ? tx.tx_type.ReceiveLightning.quote_id : '')));
 
-  const tokenString = isSend
-    ? tx.tx_type.Send.token_string
-    : (isReceiveEcash ? tx.tx_type.ReceiveEcash.token_string : null);
+  const inlineTokenString = isSend
+    ? (tx.tx_type.Send?.token_string ?? null)
+    : (isReceiveEcash ? (tx.tx_type.ReceiveEcash?.token_string ?? null) : null);
+  const expectsOnDemandToken =
+    !inlineTokenString &&
+    ((isSend && Boolean(tx.tx_type.Send?.has_token)) ||
+      (isReceiveEcash && Boolean(tx.tx_type.ReceiveEcash?.has_token)));
+
+  const [loadedDetail, setLoadedDetail] = useState<{
+    id: string;
+    token_string: string | null;
+    proof_count: number | null;
+    note_serial: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!expectsOnDemandToken) return;
+    let cancelled = false;
+    invoke<{
+      id: string;
+      token_string?: string | null;
+      proof_count?: number | null;
+      note_serial?: string | null;
+    }>('get_transaction_detail', { txId: tx.id })
+      .then((detail) => {
+        if (!cancelled) {
+          setLoadedDetail({
+            id: detail.id,
+            token_string: detail.token_string ?? null,
+            proof_count: detail.proof_count ?? null,
+            note_serial: detail.note_serial ?? null,
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal in browser fixtures without native backend.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tx.id, expectsOnDemandToken]);
+
+  const tokenString =
+    inlineTokenString ?? (loadedDetail?.id === tx.id ? loadedDetail.token_string : null);
+  const meltProofCount: number | null = isMelt
+    ? (typeof tx.tx_type.Melt?.proof_count === 'number'
+        ? tx.tx_type.Melt.proof_count
+        : Array.isArray(tx.tx_type.Melt?.proofs)
+          ? tx.tx_type.Melt.proofs.length
+          : (loadedDetail?.id === tx.id ? loadedDetail.proof_count : null))
+    : null;
+  const issueNoteSerial: string | undefined =
+    tx.tx_type?.Issue?.serial ??
+    tx.tx_type?.Issue?.note?.serial ??
+    (loadedDetail?.id === tx.id ? (loadedDetail.note_serial ?? undefined) : undefined);
 
   const [copied, setCopied] = useState(false);
 
-  const { currentFrame, isAnimated, currentFrameIndex, totalFrames } = useUrEncoder(tokenString, 150, 400);
+  const { currentFrame, isAnimated, currentFrameIndex, totalFrames } = useUrEncoder(tokenString, 150, 250);
 
   const getTxLabel = () => {
     if (tx.momo_direction === 'RWF_TO_SATS') return 'MoMo Top Up';
@@ -366,12 +418,12 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                 </>
               )}
 
-              {isMelt && tx.tx_type.Melt?.proofs && (
+              {isMelt && meltProofCount !== null && (
                 <>
                   <div className="border-b border-outline-variant/15"></div>
                   <div className="flex justify-between items-center gap-4">
                     <span className="text-label-caps font-label-caps text-on-surface-variant flex-shrink-0">PROOFS MELTED</span>
-                    <span className="text-body-md font-medium text-on-surface text-right">{tx.tx_type.Melt.proofs.length}</span>
+                    <span className="text-body-md font-medium text-on-surface text-right">{meltProofCount}</span>
                   </div>
                 </>
               )}
@@ -516,7 +568,7 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
               {isIssue && status === 'Success' && onDownloadNote && (
                 <>
                   <button
-                    onClick={() => onDownloadNote(tx.id, tx.amount, tx.tx_type?.Issue?.note?.serial)}
+                    onClick={() => onDownloadNote(tx.id, tx.amount, issueNoteSerial)}
                     className="w-full py-3 bg-surface-container-highest hover:bg-surface-bright text-primary rounded-xl font-bold text-body-md transition-colors border border-outline-variant/30 flex items-center justify-center gap-2 cursor-pointer shadow-sm active:scale-[0.99]"
                   >
                     <Download className="w-4 h-4" />

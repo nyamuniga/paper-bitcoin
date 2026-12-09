@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from './store/wallet';
 import { Auth } from './pages/Auth';
 import { Home } from './pages/Home';
+import History from './pages/History';
 import { TopNav, BOTTOM_NAV_PATHS } from './components/navigation/TopNav';
 import { PageTransition } from './components/navigation/PageTransition';
 import { TransactionProcessor } from './hooks/useTransactionProcessor';
@@ -13,7 +14,6 @@ import './App.css';
 
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 const Issue = lazy(() => import('./pages/Issue').then((m) => ({ default: m.Issue })));
-const History = lazy(() => import('./pages/History'));
 const Scan = lazy(() => import('./pages/Scan').then((m) => ({ default: m.Scan })));
 const Mints = lazy(() => import('./pages/Mints'));
 const DiscoverMints = lazy(() => import('./pages/DiscoverMints'));

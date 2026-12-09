@@ -1,27 +1,22 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { Transaction, TransactionCard } from '../components/history/TransactionCard';
+import { Transaction } from '../components/history/TransactionCard';
+import { VirtualizedTransactionList } from '../components/history/VirtualizedTransactionList';
 import { TransactionCardSkeleton } from '../components/shared/Skeleton';
 import { PageHeader } from '../components/shared/PageHeader';
 import { useHistory } from '../hooks/useHistory';
 import { TransactionDetailsModal } from '../components/history/TransactionDetailsModal';
-import { useWalletStore } from '../store/wallet';
-
 
 import { useNavigate } from 'react-router-dom';
 
 export default function History() {
   const navigate = useNavigate();
-  const markHistorySeen = useWalletStore((s) => s.markHistorySeen);
-
-  useEffect(() => {
-    markHistorySeen();
-  }, [markHistorySeen]);
 
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const {
     transactions,
     loading,
+    refreshing,
     fetchHistory,
     handleRetryMint,
     handleRecoverPendingTransaction,
@@ -32,9 +27,11 @@ export default function History() {
     handleClaimSavedNote
   } = useHistory();
 
-  const handleCardClick = (tx: Transaction) => {
+  const handleCardClick = useCallback((tx: Transaction) => {
     setSelectedTx(tx);
-  };
+  }, []);
+
+  const isBusy = loading || refreshing;
 
   return (
     <main className="flex-1 w-full max-w-[1200px] mx-auto px-container-padding md:px-10 py-6">
@@ -45,16 +42,17 @@ export default function History() {
         rightAction={
           <button
             onClick={() => {
-              fetchHistory();
+              void fetchHistory(true);
             }}
-            disabled={loading}
+            disabled={isBusy}
+            aria-label="Refresh history"
             className={`w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all active:scale-95 border cursor-pointer ${
-              loading
+              isBusy
                 ? 'bg-[#12261d] text-[#627d70] border-[#1e3c2e] opacity-50 cursor-not-allowed'
                 : 'bg-[#0c1b14] hover:bg-[#12261d] text-[#8b9e94] hover:text-[#f7f4eb] border-[#1e3c2e] shadow-sm'
             }`}
           >
-            <RefreshCw className={`w-4 h-4 sm:w-5 sm:h-5 ${loading ? 'animate-spin text-primary' : ''}`} />
+            <RefreshCw className={`w-4 h-4 sm:w-5 sm:h-5 ${isBusy ? 'animate-spin text-primary' : ''}`} />
           </button>
         }
       />
@@ -70,26 +68,18 @@ export default function History() {
           No transactions yet.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {transactions.map((tx) => (
-            <TransactionCard 
-              key={tx.id} 
-              tx={tx} 
-              onClick={() => handleCardClick(tx)}
-            />
-          ))}
-        </div>
+        <VirtualizedTransactionList transactions={transactions} onSelect={handleCardClick} />
       )}
 
       {selectedTx && (
         <TransactionDetailsModal
           tx={transactions.find(tx => tx.id === selectedTx.id) ?? selectedTx}
-          onClose={() => {setSelectedTx(null);void fetchHistory();}}
+          onClose={() => {setSelectedTx(null);void fetchHistory(true);}}
           onRecover={() => handleRecoverPendingTransaction(selectedTx.id)}
           onCheckClaimed={() => handleCheckTokenSpendStatus(selectedTx.id)}
           onRetryReceiveEcash={
             'ReceiveEcash' in selectedTx.tx_type
-              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash.token_string)
+              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash?.token_string)
               : undefined
           }
           onClaimSavedNote={

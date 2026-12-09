@@ -1,3 +1,4 @@
+import React from 'react';
 import { Banknote, ArrowDownLeft, ArrowUpRight, Clock, X } from 'lucide-react';
 import type { WalletTransactionSummary } from '../../types/wallet';
 
@@ -14,10 +15,27 @@ export interface Transaction extends WalletTransactionSummary {
 interface TransactionCardProps {
   tx: Transaction;
   onClick?: () => void;
+  onSelect?: (tx: Transaction) => void;
   compact?: boolean;
+  nowMs?: number;
 }
 
-export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCardProps) => {
+const formatTimeAgo = (timestamp: number, nowMs: number) => {
+  const dateMs = timestamp * 1000;
+  const diffMs = nowMs - dateMs;
+  const diffMins = Math.floor(diffMs / 60000);
+  const diffHours = Math.floor(diffMs / 3600000);
+  const diffDays = Math.floor(diffMs / 86400000);
+
+  if (diffMins < 1) return 'Just now';
+  if (diffMins < 60) return `${diffMins}m ago`;
+  if (diffHours < 24) return `${diffHours}h ago`;
+  if (diffDays === 1) return '1d ago';
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return new Date(dateMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
+};
+
+export const TransactionCard = React.memo(({ tx, onClick, onSelect, compact = false, nowMs }: TransactionCardProps) => {
   const isRequest = 'EcashRequest' in tx.tx_type;
   const isMint = 'Mint' in tx.tx_type;
   const isIssue = 'Issue' in tx.tx_type;
@@ -36,22 +54,8 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
   const isReceive = isRequest || isReceiveEcash || isReceiveLightning || isReceiveOnchain;
 
   const isInflow = isMint || isRedeem || isReceive || tx.momo_direction === 'RWF_TO_SATS';
-
-  const formatTimeAgo = (timestamp: number) => {
-    const date = new Date(timestamp * 1000);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
-
-    if (diffMins < 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    if (diffDays === 1) return '1d ago';
-    if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  };
+  const interactive = Boolean(onSelect || onClick);
+  const handleActivate = interactive ? () => (onSelect ? onSelect(tx) : onClick?.()) : undefined;
 
   const getTxTitle = () => {
     if (tx.momo_direction === 'RWF_TO_SATS') return 'MoMo Top Up';
@@ -116,21 +120,16 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
     return 'text-white';
   };
 
+  const showInflowGlow = isInflow && tx.status === 'Success';
+
   return (
-    <div 
-      onClick={onClick}
-      role={onClick ? 'button' : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onKeyDown={event => {if (onClick && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();onClick();}}}
-      className={`obsidian-card rounded-2xl ${compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'} border group ${isInflow && tx.status === 'Success' ? 'border-primary/20' : 'border-outline-variant'} hover:border-outline-variant/60 hover:bg-surface-container-high/40 active:scale-[0.99] transition-all cursor-pointer relative overflow-hidden`}
+    <div
+      onClick={handleActivate}
+      role={interactive ? 'button' : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      onKeyDown={event => {if (handleActivate && (event.key === 'Enter' || event.key === ' ')) {event.preventDefault();handleActivate();}}}
+      className={`tx-card-surface ${showInflowGlow ? 'tx-card-surface-inflow border-primary/20' : 'border-outline-variant'} rounded-2xl ${compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'} border group hover:border-outline-variant/60 hover:bg-surface-container-high/40 active:scale-[0.99] transition-[border-color,background-color,transform] duration-150 cursor-pointer relative overflow-hidden`}
     >
-      {isInflow && tx.status === 'Success' && (
-        <>
-          <div className="absolute inset-0 bg-[#0e2e20]/15 mix-blend-screen pointer-events-none"></div>
-          <div className="absolute top-0 right-0 w-32 h-32 bg-primary/10 rounded-full blur-2xl -translate-y-1/2 translate-x-1/2 pointer-events-none"></div>
-        </>
-      )}
-      <div className="noise-overlay"></div>
       <div className="relative z-10 flex justify-between items-center gap-3">
         <div className={`flex items-center ${compact ? 'gap-3' : 'gap-3.5'} min-w-0`}>
           <div className={`${compact ? 'w-9 h-9' : 'w-10 h-10'} rounded-full flex items-center justify-center border shadow-sm flex-shrink-0 transition-transform group-hover:scale-105 ${iconInfo.bg}`}>
@@ -160,7 +159,7 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
               {tx.status === 'FailedMintError' && (
                 <span className="text-rose-400 font-medium">Mint Error ·</span>
               )}
-              <span>{formatTimeAgo(tx.timestamp)}</span>
+              <span>{formatTimeAgo(tx.timestamp, nowMs ?? Date.now())}</span>
             </div>
           </div>
         </div>
@@ -177,4 +176,5 @@ export const TransactionCard = ({ tx, onClick, compact = false }: TransactionCar
       </div>
     </div>
   );
-};
+});
+TransactionCard.displayName = 'TransactionCard';

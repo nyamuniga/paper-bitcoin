@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import type { Transaction } from '../components/history/TransactionCard';
 import type { WalletInfoResponse } from '../types/wallet';
+import { listEcashInvoices, type EcashInvoiceSummary } from '../services/savedEcashInvoices';
 
 interface WalletState {
   isInitialized: boolean;
@@ -11,6 +12,7 @@ interface WalletState {
   setBalanceView: (view: 'btc' | 'usd') => void;
   mintBalances: Record<string, number>;
   transactions: Transaction[];
+  ecashInvoices: EcashInvoiceSummary[];
   pendingTxs: number;
   hasUnreadTxs: boolean;
   latestTxId: string | null;
@@ -60,27 +62,35 @@ export const useWalletStore = create<WalletState>()((set, get) => {
     try {
       let res: WalletInfoResponse;
       let txs: Transaction[] | null = null;
+      let invoices: EcashInvoiceSummary[] | null = null;
 
       if (wasInitialized) {
-        const [infoRes, txsRes] = await Promise.all([
+        const [infoRes, txsRes, invoicesRes] = await Promise.all([
           invoke<WalletInfoResponse>('wallet_info'),
           invoke<Transaction[]>('get_transactions').catch((e) => {
             console.error('Failed to load txs', e);
             return null;
           }),
+          listEcashInvoices().catch(() => null),
         ]);
         res = infoRes;
         txs = infoRes.is_initialized ? txsRes : [];
+        invoices = infoRes.is_initialized ? invoicesRes : [];
       } else {
         res = await invoke<WalletInfoResponse>('wallet_info');
         if (res.is_initialized) {
-          try {
-            txs = await invoke<Transaction[]>('get_transactions');
-          } catch (e) {
-            console.error('Failed to load txs', e);
-          }
+          const [txsRes, invoicesRes] = await Promise.all([
+            invoke<Transaction[]>('get_transactions').catch((e) => {
+              console.error('Failed to load txs', e);
+              return null;
+            }),
+            listEcashInvoices().catch(() => null),
+          ]);
+          txs = txsRes;
+          invoices = invoicesRes;
         } else {
           txs = [];
+          invoices = [];
         }
       }
 
@@ -88,6 +98,7 @@ export const useWalletStore = create<WalletState>()((set, get) => {
       let hasUnread = false;
       let newestTxId: string | null = null;
       const resolvedTxs = txs ?? get().transactions;
+      const resolvedInvoices = invoices ?? get().ecashInvoices;
 
       if (res.is_initialized && txs !== null) {
         pendingCount = txs.filter((t) => t.status === 'Pending').length;
@@ -125,6 +136,7 @@ export const useWalletStore = create<WalletState>()((set, get) => {
         balanceSats: res.balance_sats,
         mintBalances: res.mint_balances,
         transactions: res.is_initialized ? resolvedTxs : [],
+        ecashInvoices: res.is_initialized ? resolvedInvoices : [],
         pendingTxs: pendingCount,
         hasUnreadTxs: hasUnread,
         latestTxId: newestTxId,
@@ -139,6 +151,7 @@ export const useWalletStore = create<WalletState>()((set, get) => {
         balanceSats: 0,
         mintBalances: {},
         transactions: [],
+        ecashInvoices: [],
         pendingTxs: 0,
         hasUnreadTxs: false,
         latestTxId: null,
@@ -155,6 +168,7 @@ export const useWalletStore = create<WalletState>()((set, get) => {
     setBalanceView: (balanceView) => set({ balanceView }),
     mintBalances: {},
     transactions: [],
+    ecashInvoices: [],
     pendingTxs: 0,
     hasUnreadTxs: false,
     latestTxId: null,
@@ -173,6 +187,7 @@ export const useWalletStore = create<WalletState>()((set, get) => {
         balanceView: 'btc',
         mintBalances: {},
         transactions: [],
+        ecashInvoices: [],
         pendingTxs: 0,
         hasUnreadTxs: false,
         latestTxId: null,

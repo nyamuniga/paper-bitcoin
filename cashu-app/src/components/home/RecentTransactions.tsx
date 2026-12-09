@@ -73,7 +73,7 @@ export const RecentTransactions: React.FC = () => {
           onCheckClaimed={() => handleCheckTokenSpendStatus(selectedTx.id)}
           onRetryReceiveEcash={
             'ReceiveEcash' in selectedTx.tx_type
-              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash.token_string)
+              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash?.token_string)
               : undefined
           }
           onRetryMint={handleRetryMint}

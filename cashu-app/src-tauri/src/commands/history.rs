@@ -1,8 +1,163 @@
 use crate::error::{CommandError, CommandResult};
-use ecash_core::types::Transaction;
+use ecash_core::types::{Transaction, TransactionStatus, TransactionType};
+use serde::Serialize;
 
 use crate::commands::auth::AppState;
 use tauri::State;
+
+/// Compact per-transaction metadata returned by `get_transactions` so wallets with
+/// thousands of entries never serialize heavy token strings, proofs, physical notes,
+/// or blinding secrets across IPC on every refresh.
+#[derive(Debug, Clone, Serialize)]
+pub enum TransactionTypeSummary {
+    Mint {
+        quote_id: String,
+    },
+    Melt {
+        quote_id: String,
+        proof_count: usize,
+    },
+    Issue {
+        quote_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        serial: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        batch_id: Option<String>,
+    },
+    Redeem {
+        claim_deferred: bool,
+        claimed_amount_sats: u64,
+    },
+    Send {
+        has_token: bool,
+    },
+    ReceiveEcash {
+        claim_deferred: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        invoice_id: Option<String>,
+        has_token: bool,
+    },
+    ReceiveLightning {
+        quote_id: String,
+    },
+    SendOnchain {
+        txid: Option<String>,
+        address: String,
+        amount: u64,
+        ark_fee: u64,
+        cashu_fee: u64,
+    },
+    ReceiveOnchain {
+        address: String,
+        txid: Option<String>,
+        quote_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransactionSummary {
+    pub id: String,
+    pub tx_type: TransactionTypeSummary,
+    pub amount: u64,
+    pub fee: u64,
+    pub status: TransactionStatus,
+    pub timestamp: u64,
+    pub mint_url: String,
+}
+
+impl TransactionSummary {
+    pub fn from_transaction(tx: &Transaction) -> Self {
+        let tx_type = match &tx.tx_type {
+            TransactionType::Mint(d) => TransactionTypeSummary::Mint {
+                quote_id: d.quote_id.clone(),
+            },
+            TransactionType::Melt(d) => TransactionTypeSummary::Melt {
+                quote_id: d.quote_id.clone(),
+                proof_count: d.proofs.len(),
+            },
+            TransactionType::Issue(d) => TransactionTypeSummary::Issue {
+                quote_id: d.quote_id.clone(),
+                serial: d.note.as_ref().map(|n| n.serial.clone()),
+                batch_id: d.batch_id.clone(),
+            },
+            TransactionType::Redeem(d) => TransactionTypeSummary::Redeem {
+                claim_deferred: d.claim_deferred,
+                claimed_amount_sats: d.claimed_amount_sats,
+            },
+            TransactionType::Send(d) => TransactionTypeSummary::Send {
+                has_token: !d.token_string.is_empty(),
+            },
+            TransactionType::ReceiveEcash(d) => TransactionTypeSummary::ReceiveEcash {
+                claim_deferred: d.claim_deferred,
+                invoice_id: d.invoice_id.clone(),
+                has_token: !d.token_string.is_empty(),
+            },
+            TransactionType::ReceiveLightning(d) => TransactionTypeSummary::ReceiveLightning {
+                quote_id: d.quote_id.clone(),
+            },
+            TransactionType::SendOnchain(d) => TransactionTypeSummary::SendOnchain {
+                txid: d.txid.clone(),
+                address: d.address.clone(),
+                amount: d.amount,
+                ark_fee: d.ark_fee,
+                cashu_fee: d.cashu_fee,
+            },
+            TransactionType::ReceiveOnchain(d) => TransactionTypeSummary::ReceiveOnchain {
+                address: d.address.clone(),
+                txid: d.txid.clone(),
+                quote_id: d.quote_id.clone(),
+            },
+        };
+        Self {
+            id: tx.id.clone(),
+            tx_type,
+            amount: tx.amount,
+            fee: tx.fee,
+            status: tx.status.clone(),
+            timestamp: tx.timestamp,
+            mint_url: tx.mint_url.clone(),
+        }
+    }
+}
+
+/// On-demand details for a single transaction when the user opens its details modal.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransactionDetail {
+    pub id: String,
+    pub token_string: Option<String>,
+    pub proof_count: Option<usize>,
+    pub note_serial: Option<String>,
+}
+
+impl TransactionDetail {
+    pub fn from_transaction(tx: &Transaction) -> Self {
+        let (token_string, proof_count, note_serial) = match &tx.tx_type {
+            TransactionType::Send(d) => (
+                (!d.token_string.is_empty()).then(|| d.token_string.clone()),
+                Some(d.proofs.len()),
+                None,
+            ),
+            TransactionType::ReceiveEcash(d) => (
+                (!d.token_string.is_empty()).then(|| d.token_string.clone()),
+                None,
+                None,
+            ),
+            TransactionType::Melt(d) => (None, Some(d.proofs.len()), None),
+            TransactionType::Issue(d) => (
+                None,
+                None,
+                d.note.as_ref().map(|n| n.serial.clone()),
+            ),
+            _ => (None, None, None),
+        };
+        Self {
+            id: tx.id.clone(),
+            token_string,
+            proof_count,
+            note_serial,
+        }
+    }
+}
 
 /// Deduplicate only *unquoted* Pending ReceiveOnchain placeholders (those with `quote_id == None`).
 /// Never remove a Pending ReceiveOnchain that already carries a Cashu `quote_id`, because its
@@ -77,7 +232,7 @@ fn deduplicate_unquoted_pending_onchain(transactions: &mut Vec<Transaction>) -> 
 }
 
 #[tauri::command]
-pub async fn get_transactions(state: State<'_, AppState>) -> CommandResult<Vec<Transaction>> {
+pub async fn get_transactions(state: State<'_, AppState>) -> CommandResult<Vec<TransactionSummary>> {
     let _ = state.get_passphrase()?;
     if state.wallet.try_lock().is_err() {
         if let Some(snap) = state.read_wallet_snapshot() {
@@ -93,9 +248,28 @@ pub async fn get_transactions(state: State<'_, AppState>) -> CommandResult<Vec<T
         let _ = w_state.save_encrypted(&path, &passphrase);
     }
 
-    let mut txs = w_state.transactions.clone();
+    let mut txs: Vec<TransactionSummary> = w_state
+        .transactions
+        .iter()
+        .map(TransactionSummary::from_transaction)
+        .collect();
     txs.sort_by(|a, b| b.timestamp.cmp(&a.timestamp)); // Newest first
     Ok(txs)
+}
+
+#[tauri::command]
+pub async fn get_transaction_detail(
+    tx_id: String,
+    state: State<'_, AppState>,
+) -> CommandResult<TransactionDetail> {
+    let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
+    let w_state = wallet_guard.as_ref().unwrap();
+    let tx = w_state
+        .transactions
+        .iter()
+        .find(|t| t.id == tx_id)
+        .ok_or_else(|| CommandError("Transaction not found".to_string()))?;
+    Ok(TransactionDetail::from_transaction(tx))
 }
 
 #[tauri::command]
@@ -411,5 +585,35 @@ mod tests {
             TransactionType::ReceiveOnchain(d) => assert_eq!(d.address, "bc1paddr"),
             _ => panic!("expected ReceiveOnchain"),
         }
+    }
+
+    #[test]
+    fn summary_strips_heavy_blobs_and_detail_recovers_token_on_demand() {
+        let send_tx = Transaction {
+            id: "send_1".to_string(),
+            tx_type: TransactionType::Send(ecash_core::types::SendTransactionData {
+                payment_request: Some("creqA...".to_string()),
+                token_string: "cashuB_super_long_token_payload".to_string(),
+                proofs: vec![],
+            }),
+            amount: 500,
+            fee: 2,
+            status: TransactionStatus::Success,
+            timestamp: 1_700_000_000,
+            mint_url: "https://mint.example".to_string(),
+        };
+
+        let summary_json = serde_json::to_string(&TransactionSummary::from_transaction(&send_tx)).unwrap();
+        assert!(!summary_json.contains("cashuB_super_long_token_payload"));
+        assert!(!summary_json.contains("creqA"));
+        assert!(summary_json.contains("\"has_token\":true"));
+
+        let detail = TransactionDetail::from_transaction(&send_tx);
+        assert_eq!(detail.id, "send_1");
+        assert_eq!(
+            detail.token_string.as_deref(),
+            Some("cashuB_super_long_token_payload")
+        );
+        assert_eq!(detail.proof_count, Some(0));
     }
 }

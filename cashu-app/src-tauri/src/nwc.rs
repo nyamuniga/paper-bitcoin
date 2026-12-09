@@ -90,11 +90,16 @@ fn save_pending_nwc_requests(app: &AppHandle, queue: &[PendingNwcRequest]) {
     }
 }
 
-fn nwc_settled_at(tx: &ecash_core::types::Transaction) -> Option<u64> {
-    match tx.status {
-        ecash_core::types::TransactionStatus::Success => Some(tx.timestamp),
+fn nwc_settled_at_status(status: &ecash_core::types::TransactionStatus, timestamp: u64) -> Option<u64> {
+    match status {
+        ecash_core::types::TransactionStatus::Success => Some(timestamp),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn nwc_settled_at(tx: &ecash_core::types::Transaction) -> Option<u64> {
+    nwc_settled_at_status(&tx.status, tx.timestamp)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -673,7 +678,11 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                             let sorted_txs = if let Some(snap) = state.read_wallet_snapshot() {
                                 snap.transactions.clone()
                             } else if let Ok(wallet) = get_wallet_state(&app_for_resp).await {
-                                let mut list = wallet.transactions.clone();
+                                let mut list: Vec<_> = wallet
+                                    .transactions
+                                    .iter()
+                                    .map(crate::commands::history::TransactionSummary::from_transaction)
+                                    .collect();
                                 list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
                                 list
                             } else {
@@ -682,29 +691,32 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
 
                             let mut txs = Vec::new();
                             for tx in sorted_txs.iter().take(50) { // Limit to 50
+                                use crate::commands::history::TransactionTypeSummary;
                                 let tx_type = match tx.tx_type {
-                                    ecash_core::types::TransactionType::Mint(_) => "incoming",
-                                    ecash_core::types::TransactionType::ReceiveLightning(_) => "incoming",
-                                    ecash_core::types::TransactionType::ReceiveEcash(_) => "incoming",
-                                    ecash_core::types::TransactionType::ReceiveOnchain(_) => "incoming",
-                                    ecash_core::types::TransactionType::Melt(_) => "outgoing",
-                                    ecash_core::types::TransactionType::Send(_) => "outgoing",
-                                    ecash_core::types::TransactionType::SendOnchain(_) => "outgoing",
-                                    ecash_core::types::TransactionType::Issue(_) => "incoming",
-                                    ecash_core::types::TransactionType::Redeem(_) => "incoming",
+                                    TransactionTypeSummary::Mint { .. } => "incoming",
+                                    TransactionTypeSummary::ReceiveLightning { .. } => "incoming",
+                                    TransactionTypeSummary::ReceiveEcash { .. } => "incoming",
+                                    TransactionTypeSummary::ReceiveOnchain { .. } => "incoming",
+                                    TransactionTypeSummary::Melt { .. } => "outgoing",
+                                    TransactionTypeSummary::Send { .. } => "outgoing",
+                                    TransactionTypeSummary::SendOnchain { .. } => "outgoing",
+                                    TransactionTypeSummary::Issue { .. } => "incoming",
+                                    TransactionTypeSummary::Redeem { .. } => "incoming",
                                 };
                                 
                                 let desc = match tx.tx_type {
-                                    ecash_core::types::TransactionType::Mint(_) => "Minted from Lightning",
-                                    ecash_core::types::TransactionType::ReceiveLightning(_) => "Received Lightning",
-                                    ecash_core::types::TransactionType::ReceiveEcash(_) => "Received eCash",
-                                    ecash_core::types::TransactionType::ReceiveOnchain(_) => "Received Bitcoin",
-                                    ecash_core::types::TransactionType::Melt(_) => "Paid Lightning Invoice",
-                                    ecash_core::types::TransactionType::Send(_) => "Sent eCash",
-                                    ecash_core::types::TransactionType::SendOnchain(_) => "Sent Bitcoin",
-                                    ecash_core::types::TransactionType::Issue(_) => "Issued eCash",
-                                    ecash_core::types::TransactionType::Redeem(_) => "Redeemed eCash",
+                                    TransactionTypeSummary::Mint { .. } => "Minted from Lightning",
+                                    TransactionTypeSummary::ReceiveLightning { .. } => "Received Lightning",
+                                    TransactionTypeSummary::ReceiveEcash { .. } => "Received eCash",
+                                    TransactionTypeSummary::ReceiveOnchain { .. } => "Received Bitcoin",
+                                    TransactionTypeSummary::Melt { .. } => "Paid Lightning Invoice",
+                                    TransactionTypeSummary::Send { .. } => "Sent eCash",
+                                    TransactionTypeSummary::SendOnchain { .. } => "Sent Bitcoin",
+                                    TransactionTypeSummary::Issue { .. } => "Issued eCash",
+                                    TransactionTypeSummary::Redeem { .. } => "Redeemed eCash",
                                 };
+
+                                let settled_at = nwc_settled_at_status(&tx.status, tx.timestamp);
 
                                 txs.push(serde_json::json!({
                                     "type": tx_type,
@@ -717,7 +729,7 @@ pub async fn spawn_nwc_listener(app: AppHandle) -> Result<()> {
                                     "fees_paid": tx.fee * 1000,
                                     "created_at": tx.timestamp,
                                     "expires_at": null,
-                                    "settled_at": nwc_settled_at(tx),
+                                    "settled_at": settled_at,
                                     "metadata": {}
                                 }));
                             }
