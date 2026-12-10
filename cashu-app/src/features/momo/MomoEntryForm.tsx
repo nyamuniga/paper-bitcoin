@@ -5,10 +5,12 @@ import { NumberPad } from '../../components/shared/NumberPad';
 import { FormField } from '../../components/shared/FormField';
 
 export interface MomoEntryAmountInput {
-  mode: 'rwf' | 'sats';
+  mode: 'rwf' | 'secondary';
   primaryDisplay: string;
   secondaryDisplay: string | null;
+  secondaryCode: string;
   keypadValue: string;
+  allowDecimal: boolean;
   onKeypadChange: (value: string) => void;
   onToggleMode?: () => void;
 }
@@ -82,9 +84,9 @@ export function MomoEntryForm(props: MomoEntryFormProps) {
             compact
             primaryDisplay={amountInput.primaryDisplay}
             secondaryDisplay={amountInput.secondaryDisplay}
-            inputMode={amountInput.mode === 'sats' ? 'sats' : 'fiat'}
+            inputMode={amountInput.mode === 'secondary' ? 'sats' : 'fiat'}
             onToggleCurrency={amountInput.onToggleMode}
-            currencyCode="RWF"
+            currencyCode={amountInput.mode === 'rwf' ? amountInput.secondaryCode : 'RWF'}
           />
         ) : (
           <>
@@ -123,6 +125,7 @@ export function MomoEntryForm(props: MomoEntryFormProps) {
         <NumberPad
           compact
           value={amountInput ? amountInput.keypadValue : props.amount}
+          allowDecimal={amountInput?.allowDecimal ?? false}
           onChange={value => {
             if (amountInput) {
               amountInput.onKeypadChange(value);

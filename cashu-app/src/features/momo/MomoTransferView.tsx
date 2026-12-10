@@ -14,8 +14,10 @@ import { calculateQuote, calculateSendQuote, fetchCurrentRate, checkMomoRecovery
 import { prefetchBtcWalletId } from '../../services/lightningService';
 import { fetchProxyBlinkBalance } from '../../services/proxyBalanceService';
 import type { ProxyBlinkBalanceResult } from '../../services/proxyBalanceService';
-import { MOMO_WITHDRAWAL_FIXED_FEE, ECASH_LIGHTNING_FEE, SPREAD } from '../../constants.local';
+import { MOMO_WITHDRAWAL_FIXED_FEE, ECASH_LIGHTNING_FEE, SPREAD, RWF_USD_PEG } from '../../constants.local';
 import { useWalletStore } from '../../store/wallet';
+import { useCurrencyStore } from '../../store/currencyStore';
+import { sanitizeFiatInput } from '../../services/currencyService';
 import { useTransactionStore } from '../../store/transactionStore';
 import { useAddressBookStore } from '../../store/addressBookStore';
 import { AddressBookPickerModal } from '../../components/addressBook/AddressBookPickerModal';
@@ -67,10 +69,23 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
 
   const [activeTab, setActiveTab] = useState<'send' | 'receive'>(initialDerivedTab);
   const [amount, setAmount] = useState('');
-  const [momoInputMode, setMomoInputMode] = useState<'rwf' | 'sats'>('rwf');
-  const [satsInput, setSatsInput] = useState('');
+  const [momoInputMode, setMomoInputMode] = useState<'rwf' | 'secondary'>('rwf');
+  const [secondaryInput, setSecondaryInput] = useState('');
   const lastEmittedRwfRef = useRef<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
+
+  const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
+  const rates = useCurrencyStore((s) => s.rates);
+  const fetchRates = useCurrencyStore((s) => s.fetchRates);
+  const getCurrencyMeta = useCurrencyStore((s) => s.getCurrencyMeta);
+  const isAgainstBtc = preferredCurrency === 'RWF' || preferredCurrency === 'BTC';
+  const secondaryMeta = getCurrencyMeta(isAgainstBtc ? 'BTC' : preferredCurrency);
+
+  useEffect(() => {
+    if (!isAgainstBtc && (!rates[preferredCurrency] || !rates.RWF)) {
+      void fetchRates();
+    }
+  }, [isAgainstBtc, preferredCurrency, rates, fetchRates]);
   const [review, setReview] = useState<MomoReview | null>(null);
   const [submittingReview, setSubmittingReview] = useState(false);
   const confirming = useRef(false);
@@ -127,7 +142,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
     setReview(null);
     setActiveTab(isCashout ? 'send' : 'receive');
     setAmount('');
-    setSatsInput('');
+    setSecondaryInput('');
     setMomoInputMode('rwf');
     setPhoneNumber('');
     setStampDismissed(false);
@@ -203,6 +218,10 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   }, [activeTab, currentRate, proxyBalance]);
 
   const amountNum = parseFloat(amount);
+  const rwfBtcRate = rates.RWF || (rates.USD ? rates.USD * RWF_USD_PEG : 0);
+  const targetBtcRate = !isAgainstBtc ? rates[preferredCurrency] || 0 : 0;
+  const hasSecondaryRate = isAgainstBtc ? Boolean(currentRate) : Boolean(rwfBtcRate > 0 && targetBtcRate > 0);
+
   const rwfToSats = (rwf: number): number => {
     if (!currentRate || !Number.isFinite(rwf) || rwf <= 0) return 0;
     return activeTab === 'receive'
@@ -215,50 +234,121 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
       ? Math.ceil(sats / ((1 - SPREAD) * currentRate))
       : Math.round(sats / currentRate);
   };
+  const rwfToCurrency = (rwf: number): number => {
+    if (!rwfBtcRate || !targetBtcRate || !Number.isFinite(rwf) || rwf <= 0) return 0;
+    return (rwf / rwfBtcRate) * targetBtcRate;
+  };
+  const currencyToRwf = (val: number): number => {
+    if (!rwfBtcRate || !targetBtcRate || !Number.isFinite(val) || val <= 0) return 0;
+    return Math.round((val / targetBtcRate) * rwfBtcRate);
+  };
 
-  // Keep satsInput synced when RWF amount is changed externally (e.g. Max button or reset)
+  const formatSecondaryEditableFromRwf = (rwf: number): string => {
+    if (rwf <= 0 || !hasSecondaryRate) return '';
+    if (isAgainstBtc) return String(rwfToSats(rwf));
+    const val = rwfToCurrency(rwf);
+    if (val <= 0) return '';
+    return secondaryMeta.decimals === 0 ? String(Math.round(val)) : val.toFixed(secondaryMeta.decimals);
+  };
+
+  const formatSecondaryEstimateFromRwf = (rwf: number): string | null => {
+    if (!hasSecondaryRate) return null;
+    if (isAgainstBtc) return `~₿${rwfToSats(rwf).toLocaleString()}`;
+    const val = rwfToCurrency(rwf);
+    const minUnit = Math.pow(10, -secondaryMeta.decimals);
+    if (val > 0 && val < minUnit) {
+      const minStr = secondaryMeta.decimals === 0 ? '1' : minUnit.toFixed(secondaryMeta.decimals);
+      return secondaryMeta.symbol !== secondaryMeta.code
+        ? `<${secondaryMeta.symbol}${minStr}`
+        : `<${minStr} ${secondaryMeta.code}`;
+    }
+    const formattedNum =
+      secondaryMeta.decimals === 0
+        ? Math.round(val).toLocaleString()
+        : val.toLocaleString(undefined, {
+            minimumFractionDigits: secondaryMeta.decimals,
+            maximumFractionDigits: secondaryMeta.decimals,
+          });
+    return secondaryMeta.symbol !== secondaryMeta.code
+      ? `~${secondaryMeta.symbol}${formattedNum}`
+      : `~${formattedNum} ${secondaryMeta.code}`;
+  };
+
+  const formatEditableInputDisplay = (raw: string): string => {
+    if (!raw) return '0';
+    const dotIndex = raw.indexOf('.');
+    if (dotIndex === -1) {
+      const n = Number(raw);
+      return Number.isFinite(n) ? n.toLocaleString() : raw;
+    }
+    const intPart = raw.slice(0, dotIndex);
+    const decPart = raw.slice(dotIndex + 1);
+    const n = Number(intPart || '0');
+    return `${Number.isFinite(n) ? n.toLocaleString() : intPart || '0'}.${decPart}`;
+  };
+
+  // Keep secondaryInput synced when RWF amount is changed externally (e.g. Max button, currency change, or reset)
   useEffect(() => {
-    if (momoInputMode !== 'sats') return;
+    if (momoInputMode !== 'secondary') return;
+    if (!hasSecondaryRate) {
+      setMomoInputMode('rwf');
+      setSecondaryInput('');
+      return;
+    }
     if (lastEmittedRwfRef.current === amount) {
       lastEmittedRwfRef.current = null;
       return;
     }
-    const parsedRwf = parseInt(amount, 10) || 0;
-    setSatsInput(parsedRwf > 0 && currentRate ? String(rwfToSats(parsedRwf)) : '');
-  }, [amount, momoInputMode, currentRate, activeTab]);
+    const parsed = parseInt(amount, 10) || 0;
+    setSecondaryInput(formatSecondaryEditableFromRwf(parsed));
+  }, [amount, momoInputMode, hasSecondaryRate, preferredCurrency, currentRate, activeTab]);
 
   const parsedRwf = parseInt(amount, 10) || 0;
-  const computedSats = rwfToSats(parsedRwf);
+  const formattedSecondaryPrimary = isAgainstBtc
+    ? `₿${secondaryInput ? Number(secondaryInput).toLocaleString() : '0'}`
+    : secondaryMeta.symbol !== secondaryMeta.code
+      ? `${secondaryMeta.symbol}${formatEditableInputDisplay(secondaryInput)}`
+      : `${formatEditableInputDisplay(secondaryInput)} ${secondaryMeta.code}`;
+
   const momoAmountInput = {
     mode: momoInputMode,
     primaryDisplay:
-      momoInputMode === 'rwf'
-        ? `${parsedRwf.toLocaleString()} RWF`
-        : `₿${satsInput ? Number(satsInput).toLocaleString() : '0'}`,
-    secondaryDisplay: currentRate
+      momoInputMode === 'rwf' ? `${parsedRwf.toLocaleString()} RWF` : formattedSecondaryPrimary,
+    secondaryDisplay: hasSecondaryRate
       ? momoInputMode === 'rwf'
-        ? `~₿${computedSats.toLocaleString()}`
+        ? formatSecondaryEstimateFromRwf(parsedRwf)
         : `~${parsedRwf.toLocaleString()} RWF`
       : null,
-    keypadValue: momoInputMode === 'rwf' ? amount : satsInput,
+    secondaryCode: isAgainstBtc ? 'sats' : secondaryMeta.code,
+    keypadValue: momoInputMode === 'rwf' ? amount : secondaryInput,
+    allowDecimal: momoInputMode === 'secondary' && !isAgainstBtc && secondaryMeta.decimals > 0,
     onKeypadChange: (value: string) => {
       if (momoInputMode === 'rwf') {
         if (value.length <= 6) setAmount(value);
         return;
       }
-      const digits = value.replace(/\D/g, '').slice(0, 8);
-      setSatsInput(digits);
-      const parsedSats = parseInt(digits, 10) || 0;
-      const nextRwf = parsedSats > 0 ? String(satsToRwf(parsedSats)) : '';
+      if (isAgainstBtc) {
+        const digits = value.replace(/\D/g, '').slice(0, 8);
+        setSecondaryInput(digits);
+        const parsedSats = parseInt(digits, 10) || 0;
+        const nextRwf = parsedSats > 0 ? String(satsToRwf(parsedSats)) : '';
+        lastEmittedRwfRef.current = nextRwf;
+        setAmount(nextRwf);
+        return;
+      }
+      const sanitized = sanitizeFiatInput(value, secondaryMeta.decimals).slice(0, 10);
+      setSecondaryInput(sanitized);
+      const numeric = parseFloat(sanitized);
+      const nextRwf = !sanitized || Number.isNaN(numeric) || numeric <= 0 ? '' : String(currencyToRwf(numeric));
       lastEmittedRwfRef.current = nextRwf;
       setAmount(nextRwf);
     },
-    onToggleMode: currentRate
+    onToggleMode: hasSecondaryRate
       ? () => {
           setMomoInputMode((prev) => {
             if (prev === 'rwf') {
-              setSatsInput(parsedRwf > 0 ? String(rwfToSats(parsedRwf)) : '');
-              return 'sats';
+              setSecondaryInput(formatSecondaryEditableFromRwf(parsedRwf));
+              return 'secondary';
             }
             return 'rwf';
           });
