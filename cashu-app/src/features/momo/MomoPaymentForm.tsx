@@ -55,6 +55,7 @@ export function MomoPaymentForm(props: Props) {
           maxAmount={props.maxAmount}
           rateUnavailable={props.rateUnavailable}
           onRefreshRate={props.onRefreshRate}
+          amountInput={props.amountInput}
         />
       )}
       <div className="momo-page-actions">

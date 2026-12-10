@@ -12,6 +12,7 @@ const REVEAL_WIDTH = 210;
 interface SwipeableMintCardProps {
   mint: string;
   amt: number;
+  hideBalance: boolean;
   isRevealed: boolean;
   onRevealChange: (revealed: boolean) => void;
   onSelectEcash: () => void;
@@ -23,6 +24,7 @@ interface SwipeableMintCardProps {
 const SwipeableMintCard: React.FC<SwipeableMintCardProps> = ({
   mint,
   amt,
+  hideBalance,
   isRevealed,
   onRevealChange,
   onSelectEcash,
@@ -233,7 +235,9 @@ const SwipeableMintCard: React.FC<SwipeableMintCardProps> = ({
           </div>
         </div>
         <div className="flex items-baseline gap-1 flex-shrink-0 whitespace-nowrap pointer-events-none">
-          <span className="text-body-md font-body-md font-bold text-white">₿{amt.toLocaleString()}</span>
+          <span className="text-body-md font-body-md font-bold text-white">
+            {hideBalance ? '••••••' : `₿${amt.toLocaleString()}`}
+          </span>
         </div>
       </div>
     </div>
@@ -255,6 +259,29 @@ export const TrustedMintsList: React.FC<TrustedMintsListProps> = ({ mintBalances
   const [revealedMint, setRevealedMint] = useState<string | null>(null);
   const [infoMint, setInfoMint] = useState<string | null>(null);
   const [showAddMint, setShowAddMint] = useState(false);
+  const [hideBalance, setHideBalance] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hide_balance') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const syncHideBalance = () => {
+      try {
+        setHideBalance(localStorage.getItem('hide_balance') === 'true');
+      } catch {
+        setHideBalance(false);
+      }
+    };
+    window.addEventListener('hide_balance_changed', syncHideBalance);
+    window.addEventListener('storage', syncHideBalance);
+    return () => {
+      window.removeEventListener('hide_balance_changed', syncHideBalance);
+      window.removeEventListener('storage', syncHideBalance);
+    };
+  }, []);
 
   // Close revealed mint card when clicking outside
   useEffect(() => {
@@ -317,6 +344,7 @@ export const TrustedMintsList: React.FC<TrustedMintsListProps> = ({ mintBalances
                 key={mint}
                 mint={mint}
                 amt={amt}
+                hideBalance={hideBalance}
                 isRevealed={isRevealed}
                 onRevealChange={(revealed) => {
                   if (revealed) {

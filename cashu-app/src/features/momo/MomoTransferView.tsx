@@ -67,6 +67,9 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
 
   const [activeTab, setActiveTab] = useState<'send' | 'receive'>(initialDerivedTab);
   const [amount, setAmount] = useState('');
+  const [momoInputMode, setMomoInputMode] = useState<'rwf' | 'sats'>('rwf');
+  const [satsInput, setSatsInput] = useState('');
+  const lastEmittedRwfRef = useRef<string | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [review, setReview] = useState<MomoReview | null>(null);
   const [submittingReview, setSubmittingReview] = useState(false);
@@ -124,6 +127,8 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
     setReview(null);
     setActiveTab(isCashout ? 'send' : 'receive');
     setAmount('');
+    setSatsInput('');
+    setMomoInputMode('rwf');
     setPhoneNumber('');
     setStampDismissed(false);
     setLastCheckedAt(null);
@@ -198,6 +203,69 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   }, [activeTab, currentRate, proxyBalance]);
 
   const amountNum = parseFloat(amount);
+  const rwfToSats = (rwf: number): number => {
+    if (!currentRate || !Number.isFinite(rwf) || rwf <= 0) return 0;
+    return activeTab === 'receive'
+      ? Math.floor(rwf * (1 - SPREAD) * currentRate)
+      : Math.round(rwf * currentRate);
+  };
+  const satsToRwf = (sats: number): number => {
+    if (!currentRate || !Number.isFinite(sats) || sats <= 0) return 0;
+    return activeTab === 'receive'
+      ? Math.ceil(sats / ((1 - SPREAD) * currentRate))
+      : Math.round(sats / currentRate);
+  };
+
+  // Keep satsInput synced when RWF amount is changed externally (e.g. Max button or reset)
+  useEffect(() => {
+    if (momoInputMode !== 'sats') return;
+    if (lastEmittedRwfRef.current === amount) {
+      lastEmittedRwfRef.current = null;
+      return;
+    }
+    const parsedRwf = parseInt(amount, 10) || 0;
+    setSatsInput(parsedRwf > 0 && currentRate ? String(rwfToSats(parsedRwf)) : '');
+  }, [amount, momoInputMode, currentRate, activeTab]);
+
+  const parsedRwf = parseInt(amount, 10) || 0;
+  const computedSats = rwfToSats(parsedRwf);
+  const momoAmountInput = {
+    mode: momoInputMode,
+    primaryDisplay:
+      momoInputMode === 'rwf'
+        ? `${parsedRwf.toLocaleString()} RWF`
+        : `₿${satsInput ? Number(satsInput).toLocaleString() : '0'}`,
+    secondaryDisplay: currentRate
+      ? momoInputMode === 'rwf'
+        ? `~₿${computedSats.toLocaleString()}`
+        : `~${parsedRwf.toLocaleString()} RWF`
+      : null,
+    keypadValue: momoInputMode === 'rwf' ? amount : satsInput,
+    onKeypadChange: (value: string) => {
+      if (momoInputMode === 'rwf') {
+        if (value.length <= 6) setAmount(value);
+        return;
+      }
+      const digits = value.replace(/\D/g, '').slice(0, 8);
+      setSatsInput(digits);
+      const parsedSats = parseInt(digits, 10) || 0;
+      const nextRwf = parsedSats > 0 ? String(satsToRwf(parsedSats)) : '';
+      lastEmittedRwfRef.current = nextRwf;
+      setAmount(nextRwf);
+    },
+    onToggleMode: currentRate
+      ? () => {
+          setMomoInputMode((prev) => {
+            if (prev === 'rwf') {
+              setSatsInput(parsedRwf > 0 ? String(rwfToSats(parsedRwf)) : '');
+              return 'sats';
+            }
+            return 'rwf';
+          });
+        }
+      : undefined,
+  };
+
   let amountError = '';
   let phoneError = '';
 
@@ -420,6 +488,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
           onPhone={setPhoneNumber}
           onMint={setMintUrl}
           onAddressBook={() => setShowAddressBook(true)}
+          amountInput={momoAmountInput}
           valid={Boolean(isFormValid && currentRate && mintUrl)}
           loadingRate={isFetchingRate}
           validation={

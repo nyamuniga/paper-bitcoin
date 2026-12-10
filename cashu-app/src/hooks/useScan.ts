@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { parseBitcoinInput } from '../utils/bitcoinValidation';
 import { validateLnurlPay } from './useLnurlValidation';
 import { isCashuRequest } from '../services/cashuRequests';
+import { parseNoteP2pkPubkey } from '../services/noteP2pk';
 import {
   checkNoteSpendState,
   decodeNoteBin,
@@ -152,6 +153,14 @@ export const useScan = () => {
         return;
       }
       navigate('/send-bitcoin', { state: { mintUrl: resolveActiveMint(), invoice: parsed.addressOrInvoice } });
+      return;
+    }
+
+    const parsedP2pk = !trimmed.includes('@') ? parseNoteP2pkPubkey(trimmed) : null;
+    if (parsedP2pk) {
+      navigate('/send-ecash', {
+        state: { mintUrl: resolveActiveMint(), ecashPubkey: parsedP2pk.compressedHex },
+      });
       return;
     }
 

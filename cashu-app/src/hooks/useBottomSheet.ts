@@ -19,8 +19,28 @@ const POST_SWIPE_CLICK_FALLBACK_DELAY_MS = 50;
 const LATE_CLICK_DEDUP_WINDOW_MS = 250;
 const TAP_SLOP_PX = 20;
 const MAX_TAP_DURATION_MS = 400;
+const PANEL_DRAG_SLOP_PX = 6;
 const INTERACTIVE_DRAG_IGNORE_SELECTOR = 'button, a, input, textarea, select, [role="button"]';
+const FORM_DRAG_IGNORE_SELECTOR = 'input, textarea, select, [contenteditable="true"], [data-no-sheet-drag]';
 const CLICKABLE_TARGET_SELECTOR = 'button, a, label, input, textarea, select, [role="button"], [tabindex]';
+
+function getElementFromEventTarget(rawTarget: EventTarget | null): Element | null {
+  if (rawTarget instanceof Element) return rawTarget;
+  if (rawTarget instanceof Node) return rawTarget.parentElement;
+  return null;
+}
+
+function hasScrolledAncestor(rawTarget: EventTarget | null, boundary: HTMLElement): boolean {
+  let cursor = getElementFromEventTarget(rawTarget);
+  while (cursor && cursor !== boundary.parentElement) {
+    if (cursor instanceof HTMLElement && cursor.scrollHeight > cursor.clientHeight + 1 && cursor.scrollTop > 0) {
+      return true;
+    }
+    if (cursor === boundary) break;
+    cursor = cursor.parentElement;
+  }
+  return false;
+}
 
 let openBottomSheetCount = 0;
 let lockedScrollY = 0;
@@ -525,6 +545,190 @@ export function useBottomSheet({
     [disabled, handleStart, handleMove, handleEnd, resetDragVisuals]
   );
 
+  // Native-style full-sheet pull-down drag: dragging downward anywhere on the panel
+  // (when any scrollable ancestor is at scrollTop === 0) moves and dismisses the sheet.
+  useEffect(() => {
+    const panel = panelRef?.current;
+    if (!panel || disabled) return;
+
+    interface TouchDragState {
+      id: number;
+      startX: number;
+      startY: number;
+      target: EventTarget | null;
+      locked: 'pending' | 'sheet' | 'content';
+    }
+
+    let touchState: TouchDragState | null = null;
+    let mouseCleanup: (() => void) | null = null;
+
+    const onPanelTouchStart = (e: TouchEvent) => {
+      if (disabled || closingRef.current || e.touches.length !== 1) {
+        touchState = null;
+        return;
+      }
+      const el = getElementFromEventTarget(e.target);
+      if (
+        el &&
+        (el.closest('[data-sheet-drag-handle="true"]') || el.closest(FORM_DRAG_IGNORE_SELECTOR))
+      ) {
+        touchState = null;
+        return;
+      }
+      const touch = e.touches[0];
+      touchState = {
+        id: touch.identifier,
+        startX: touch.clientX,
+        startY: touch.clientY,
+        target: e.target,
+        locked: 'pending',
+      };
+    };
+
+    const onPanelTouchMove = (e: TouchEvent) => {
+      if (!touchState || disabled || closingRef.current) return;
+      if (e.touches.length !== 1) {
+        if (touchState.locked === 'sheet') {
+          startYRef.current = null;
+          resetDragVisuals();
+        }
+        touchState = null;
+        return;
+      }
+      const touch = Array.from(e.touches).find((t) => t.identifier === touchState?.id);
+      if (!touch) return;
+
+      if (touchState.locked === 'pending') {
+        const dx = touch.clientX - touchState.startX;
+        const dy = touch.clientY - touchState.startY;
+        if (Math.abs(dx) < PANEL_DRAG_SLOP_PX && Math.abs(dy) < PANEL_DRAG_SLOP_PX) return;
+
+        if (dy > 0 && dy > Math.abs(dx) && !hasScrolledAncestor(touchState.target, panel)) {
+          touchState.locked = 'sheet';
+          handleStart(touch.clientY);
+          if (e.cancelable) e.preventDefault();
+        } else {
+          touchState.locked = 'content';
+        }
+        return;
+      }
+
+      if (touchState.locked === 'sheet') {
+        if (e.cancelable) e.preventDefault();
+        handleMove(touch.clientY);
+      }
+    };
+
+    const onPanelTouchEnd = (e: TouchEvent) => {
+      const active = touchState;
+      if (!active) return;
+      const ended = Array.from(e.changedTouches).some((t) => t.identifier === active.id);
+      if (!ended) return;
+      touchState = null;
+      if (active.locked === 'sheet') {
+        handleEnd(true);
+      }
+    };
+
+    const onPanelTouchCancel = () => {
+      const active = touchState;
+      touchState = null;
+      if (active?.locked === 'sheet') {
+        startYRef.current = null;
+        resetDragVisuals();
+      }
+    };
+
+    const onPanelPointerDown = (e: PointerEvent) => {
+      if (disabled || closingRef.current) return;
+      if (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      const el = getElementFromEventTarget(e.target);
+      if (
+        el &&
+        (el.closest('[data-sheet-drag-handle="true"]') ||
+          el.closest(INTERACTIVE_DRAG_IGNORE_SELECTOR) ||
+          el.closest(FORM_DRAG_IGNORE_SELECTOR))
+      ) {
+        return;
+      }
+      if (hasScrolledAncestor(e.target, panel)) return;
+
+      mouseCleanup?.();
+      const pointerId = e.pointerId;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let locked: 'pending' | 'sheet' | 'content' = 'pending';
+      const prevUserSelect = panel.style.userSelect;
+
+      const onMove = (moveEvent: PointerEvent) => {
+        if (moveEvent.pointerId !== pointerId) return;
+        if (locked === 'pending') {
+          const dx = moveEvent.clientX - startX;
+          const dy = moveEvent.clientY - startY;
+          if (Math.abs(dx) < PANEL_DRAG_SLOP_PX && Math.abs(dy) < PANEL_DRAG_SLOP_PX) return;
+          if (dy > 0 && dy > Math.abs(dx) && !hasScrolledAncestor(e.target, panel)) {
+            locked = 'sheet';
+            panel.style.userSelect = 'none';
+            handleStart(moveEvent.clientY);
+          } else {
+            locked = 'content';
+          }
+          return;
+        }
+        if (locked === 'sheet') {
+          handleMove(moveEvent.clientY);
+        }
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+        if (locked === 'sheet') {
+          panel.style.userSelect = prevUserSelect;
+        }
+        mouseCleanup = null;
+      };
+
+      const onUp = (upEvent: PointerEvent) => {
+        if (upEvent.pointerId !== pointerId) return;
+        const wasSheet = locked === 'sheet';
+        cleanup();
+        if (wasSheet) handleEnd(false);
+      };
+
+      const onCancel = (cancelEvent: PointerEvent) => {
+        if (cancelEvent.pointerId !== pointerId) return;
+        const wasSheet = locked === 'sheet';
+        cleanup();
+        if (wasSheet) {
+          startYRef.current = null;
+          resetDragVisuals();
+        }
+      };
+
+      mouseCleanup = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+    };
+
+    panel.addEventListener('touchstart', onPanelTouchStart, { passive: true });
+    panel.addEventListener('touchmove', onPanelTouchMove, { passive: false });
+    panel.addEventListener('touchend', onPanelTouchEnd, { passive: true });
+    panel.addEventListener('touchcancel', onPanelTouchCancel, { passive: true });
+    panel.addEventListener('pointerdown', onPanelPointerDown);
+
+    return () => {
+      mouseCleanup?.();
+      panel.removeEventListener('touchstart', onPanelTouchStart);
+      panel.removeEventListener('touchmove', onPanelTouchMove);
+      panel.removeEventListener('touchend', onPanelTouchEnd);
+      panel.removeEventListener('touchcancel', onPanelTouchCancel);
+      panel.removeEventListener('pointerdown', onPanelPointerDown);
+    };
+  }, [panelRef, disabled, handleStart, handleMove, handleEnd, resetDragVisuals]);
+
   // Compute transform:
   // Closed / Closing: 100% off-screen bottom
   // Dragging: follows finger in pixels
@@ -569,9 +773,11 @@ export function useBottomSheet({
 
   const dragHandleProps = disabled
     ? {
+        'data-sheet-drag-handle': 'true' as const,
         style: { touchAction: 'auto' as const, userSelect: 'auto' as const },
       }
     : {
+        'data-sheet-drag-handle': 'true' as const,
         onPointerDown,
         style: { touchAction: 'none' as const, userSelect: 'none' as const },
       };

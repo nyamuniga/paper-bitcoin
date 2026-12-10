@@ -287,6 +287,19 @@ test('bottom-sheet shell rendering and reduced motion', { timeout: 45000 }, asyn
     assert(await evaluate('document.getElementById("content").scrollTop') > 0);
     assert.equal((await state()).closes, 0);
     assert.equal(await evaluate('getComputedStyle(document.querySelector("#sheet footer")).paddingBottom'), '34px');
+
+    // Dragging down while content is scrolled down scrolls content instead of dismissing the sheet.
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+    for (const delta of [20, 60, 120]) { await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: p.x, y: p.y + delta }] }); await wait(20); }
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(100);
+    assert.equal((await state()).closes, 0);
+
+    // Dragging down from inside content when already at scrollTop === 0 dismisses the sheet natively.
+    await evaluate('document.getElementById("content").scrollTop=0;true');
+    await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
+    for (const delta of [12, 50, 110]) { await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: p.x, y: p.y + delta }] }); await wait(20); }
+    await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await wait(350);
+    assert.equal((await state()).closes, 1);
   });
   await t.test('reduced motion removes shell transitions while preserving dismissal cleanup', async () => {
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });

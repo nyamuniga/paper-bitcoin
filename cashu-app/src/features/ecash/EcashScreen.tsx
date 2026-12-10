@@ -10,6 +10,7 @@ import { useUrEncoder } from '../../hooks/useUrEncoder';
 import { useUrDecoder } from '../../hooks/useUrDecoder';
 import { AmountDisplay } from '../../components/shared/AmountDisplay';
 import { NumberPad } from '../../components/shared/NumberPad';
+import { useSwappableAmount } from '../../hooks/useSwappableAmount';
 import { MintBalancePicker } from '../../components/shared/MintBalancePicker';
 import { SovereignStampOverlay, StampPaymentStatus } from '../../components/shared/SovereignStampOverlay';
 import { FullScreenLoader } from '../../components/shared/FullScreenLoader';
@@ -20,6 +21,7 @@ import { EcashReceiveInvoice } from '../../components/home/EcashReceiveInvoice';
 import { EcashRequestPayment } from '../../components/home/EcashRequestPayment';
 import { PageHeader } from '../../components/shared/PageHeader';
 import { isCashuRequest } from '../../services/cashuRequests';
+import { parseNoteP2pkPubkey } from '../../services/noteP2pk';
 import { getNearestOfflineSendAmounts, saveEcashForLater } from '../../services/ecashNativeAdapter';
 import { formatOfflineChangeMessage, isOfflineReceiveError } from '../../services/sendEcashError';
 import type { SendEcashErrorCode } from '../../types/sendEcash';
@@ -34,6 +36,7 @@ export interface EcashScreenProps {
   initialTab?: 'send' | 'receive';
   initialToken?: string;
   initialRequest?: string;
+  initialPubkey?: string;
   onClose: () => void;
 }
 
@@ -44,6 +47,7 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
   initialTab = 'send',
   initialToken,
   initialRequest,
+  initialPubkey,
   onClose,
   page = false,
 }) => {
@@ -52,18 +56,36 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
   React.useEffect(() => {
     if (!page) {
       navigate(initialTab === 'send' ? '/send-ecash' : '/receive-ecash', {
-        state: { mintUrl: initialMintUrl, ecashRequest: initialRequest, ecashToken: initialToken },
+        state: {
+          mintUrl: initialMintUrl,
+          ecashRequest: initialRequest,
+          ecashToken: initialToken,
+          ecashPubkey: initialPubkey,
+        },
       });
       onClose();
     }
-  }, [page, initialTab, initialMintUrl, initialRequest, initialToken, navigate, onClose]);
+  }, [page, initialTab, initialMintUrl, initialRequest, initialToken, initialPubkey, navigate, onClose]);
 
   const [activeTab, setActiveTab] = useState<Tab>(initialTab);
   const [mintUrl, setMintUrl] = useState(initialMintUrl);
 
   // Send state
   const [amount, setAmount] = useState('');
-  const [pubkey, setPubkey] = useState('');
+  const [pubkey, setPubkey] = useState(initialPubkey || '');
+  useEffect(() => {
+    if (initialPubkey) {
+      setPubkey(initialPubkey);
+    }
+  }, [initialPubkey]);
+  const swappableSendAmount = useSwappableAmount({
+    satsValue: amount,
+    onSatsChange: (val) => {
+      setAmount(val);
+      setOfflineHint(null);
+      setToken(null);
+    },
+  });
   const [token, setToken] = useState<string | null>(null);
   const [tokenV3, setTokenV3] = useState<string | null>(null);
   const [tokenV4, setTokenV4] = useState<string | null>(null);
@@ -332,22 +354,9 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
       setShowScanner(false);
       return;
     }
-    if (text.startsWith('npub')) {
-      try {
-        const decoded = nip19.decode(text);
-        if (decoded.type === 'npub') {
-          let hex = decoded.data as string;
-          if (hex.length === 64) hex = `02${hex}`;
-          setPubkey(hex);
-          setShowScanner(false);
-          return;
-        }
-      } catch {
-        // Fall through to invalid invoice/request toast.
-      }
-    }
-    if (/^(?:0[23])?[0-9a-fA-F]{64}$/.test(text)) {
-      setPubkey(text.length === 64 ? `02${text}` : text);
+    const parsedP2pk = !text.includes('@') ? parseNoteP2pkPubkey(text) : null;
+    if (parsedP2pk) {
+      setPubkey(parsedP2pk.compressedHex);
       setShowScanner(false);
       return;
     }
@@ -704,7 +713,15 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
         )}
         {page && activeTab === 'send' && !token && !requestBusy && !showScanner && (
           <div className="ecash-page-amount">
-            <AmountDisplay amount={amount} compact />
+            <AmountDisplay
+              amount={amount}
+              compact
+              primaryDisplay={swappableSendAmount.primaryDisplay}
+              secondaryDisplay={swappableSendAmount.secondaryDisplay}
+              inputMode={swappableSendAmount.inputMode}
+              onToggleCurrency={swappableSendAmount.canSwap ? swappableSendAmount.toggleMode : undefined}
+              currencyCode={swappableSendAmount.currencyCode}
+            />
             {isInsufficient && (
               <p role="alert" className="text-error text-xs text-center">
                 Insufficient balance
@@ -721,11 +738,9 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
           <div className="ecash-controls">
             <div className="ecash-number-pad" role="group" aria-label="Amount keypad">
               <NumberPad
-                value={amount}
-                onChange={(val) => {
-                  setAmount(val);
-                  setOfflineHint(null);
-                }}
+                value={swappableSendAmount.keypadValue}
+                onChange={swappableSendAmount.onKeypadChange}
+                allowDecimal={swappableSendAmount.allowDecimal}
                 compact
               />
             </div>
