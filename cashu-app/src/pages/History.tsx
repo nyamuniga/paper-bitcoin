@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import { Transaction } from '../components/history/TransactionCard';
 import { VirtualizedTransactionList } from '../components/history/VirtualizedTransactionList';
@@ -6,6 +6,7 @@ import { HistoryFilterSheet } from '../components/history/HistoryFilterSheet';
 import { TransactionCardSkeleton } from '../components/shared/Skeleton';
 import { PageHeader } from '../components/shared/PageHeader';
 import { useHistory } from '../hooks/useHistory';
+import { useCurrencyStore } from '../store/currencyStore';
 import { TransactionDetailsModal } from '../components/history/TransactionDetailsModal';
 import {
   DEFAULT_HISTORY_FILTERS,
@@ -43,6 +44,15 @@ const TIMEFRAME_LABELS: Record<Exclude<HistoryFilterState['timeframe'], 'all'>, 
 
 export default function History() {
   const navigate = useNavigate();
+  const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
+  const rates = useCurrencyStore((s) => s.rates);
+  const fetchRates = useCurrencyStore((s) => s.fetchRates);
+
+  useEffect(() => {
+    if (preferredCurrency !== 'BTC' && !rates[preferredCurrency]) {
+      void fetchRates();
+    }
+  }, [preferredCurrency, rates, fetchRates]);
 
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [filters, setFilters] = useState<HistoryFilterState>(DEFAULT_HISTORY_FILTERS);

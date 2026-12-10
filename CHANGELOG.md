@@ -4,6 +4,18 @@ All notable changes to the Bitnotes / Physical Ecash project will be documented 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+### Added
+- **Transaction Currency Estimates:** Display compact `~` preferred-currency estimates on all transaction cards and below the hero amount in transaction details, clamping sub-minimum non-zero amounts cleanly (e.g. `<$0.01`, `<1 RWF`).
+- **Swappable Fiat / Sats Amount Entry:** Added an interactive currency estimate pill below the amount across Send/Receive Bitcoin, Send/Receive Ecash, Mobile Money Top Up/Cash Out, and Paper Note issuance with spring motion animation to enter amounts in fiat/RWF or sats interchangeably.
+- **Main Scanner P2PK Pubkey Recognition:** Main Scan page now recognizes `npub1...`, `nostr:npub1...`, and 64/66-character hex pubkeys and routes directly to Send Ecash with the lock pubkey pre-filled.
+
+### Changed
+- **Native Full-Sheet Bottom Sheet Drag:** Bottom sheets can now be dragged down from anywhere on the sheet panel when scrolled to the top, while preserving inner scrolling when scrolled down.
+- **Auto-Fit Amount Typography:** Large amounts in `AmountDisplay` dynamically scale down to stay on a single crisp line without wrapping.
+- **Privacy Balance Masking on Mints Page:** Hiding balance on the Home card now also masks per-mint balances on the Mints page.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

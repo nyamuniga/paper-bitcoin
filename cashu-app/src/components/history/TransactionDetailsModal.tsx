@@ -15,6 +15,8 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { useTransactionStore } from '../../store/transactionStore';
 import { useWalletStore } from '../../store/wallet';
 import { useAddressBookStore } from '../../store/addressBookStore';
+import { useCurrencyStore } from '../../store/currencyStore';
+import { formatCompactFiatEstimate } from '../../services/currencyService';
 import { findMatchingContact, customContactName } from '../../services/contactLookup';
 import { getGlobalNostrPrivateKey } from '../../hooks/useNostr';
 import { invoke } from '@tauri-apps/api/core';
@@ -43,6 +45,9 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
   onDownloadNote
 }) => {
   const navigate = useNavigate();
+  const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
+  const rates = useCurrencyStore((s) => s.rates);
+  const fiatEstimate = formatCompactFiatEstimate(tx.amount, preferredCurrency, rates);
   const isRequest = 'EcashRequest' in tx.tx_type;
   const [invoiceActionsContainer, setInvoiceActionsContainer] = useState<HTMLDivElement | null>(null);
   const [requestStatus, setRequestStatus] = useState<'pending' | 'received' | 'paid'>(tx.tx_type.EcashRequest?.status ?? 'pending');
@@ -303,6 +308,11 @@ export const TransactionDetailsModal: React.FC<TransactionDetailsModalProps> = (
                   {isRequest && status === 'Pending' ? '' : isInflow ? '+' : isIssue ? '' : '-'}₿{tx.amount.toLocaleString()}
                 </span>
               </div>
+              {fiatEstimate && (
+                <span className="mt-1 text-[13px] font-mono font-medium text-on-surface-variant">
+                  {fiatEstimate}
+                </span>
+              )}
 
               {/* Status Label Pill (right below amount) */}
               <div className="mt-2.5">

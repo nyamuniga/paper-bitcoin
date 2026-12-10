@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Loader2, QrCode, Check } from 'lucide-react';
 import { useEcashInvoice } from '../../hooks/useEcashInvoice';
+import { useSwappableAmount } from '../../hooks/useSwappableAmount';
 import { AmountDisplay } from '../shared/AmountDisplay';
 import { NumberPad } from '../shared/NumberPad';
 import { SafeQRCode } from '../shared/SafeQRCode';
@@ -12,6 +13,10 @@ const button = 'min-h-11 px-4 py-2 rounded-xl border border-outline-variant/30 t
 
 export function EcashReceiveInvoice({ mintUrl, onPaid, invoiceId, embedded = false, onStatusChange, actionsContainer }: { mintUrl: string; onPaid: (amount: number) => void; invoiceId?: string; embedded?: boolean; actionsContainer?: HTMLElement | null; onStatusChange?: (status: 'pending' | 'received' | 'paid') => void }) {
   const [amount, setAmount] = useState('');
+  const swappable = useSwappableAmount({
+    satsValue: amount,
+    onSatsChange: setAmount,
+  });
   const [description, setDescription] = useState('');
   const [copied, setCopied] = useState(false);
   const state = useEcashInvoice(mintUrl, onPaid, invoiceId);
@@ -33,8 +38,25 @@ export function EcashReceiveInvoice({ mintUrl, onPaid, invoiceId, embedded = fal
       <label className="flex flex-col gap-1 mt-0.5"><span className="text-[11px] font-label-caps text-on-surface-variant ml-1">Description (optional)</span>
         <input maxLength={160} value={description} onChange={event => setDescription(event.target.value)} className="ecash-field w-full py-2.5 px-3 rounded-xl text-[13px] transition-colors" placeholder="What is the payment for?" />
       </label>
-      <div role="status" aria-live="polite" aria-label="Requested amount in sats"><AmountDisplay amount={amount} compact /></div>
-      <div role="group" aria-label="Invoice amount keypad"><NumberPad value={amount} onChange={setAmount} compact /></div>
+      <div role="status" aria-live="polite" aria-label="Requested amount in sats">
+        <AmountDisplay
+          amount={amount}
+          compact
+          primaryDisplay={swappable.primaryDisplay}
+          secondaryDisplay={swappable.secondaryDisplay}
+          inputMode={swappable.inputMode}
+          onToggleCurrency={swappable.canSwap ? swappable.toggleMode : undefined}
+          currencyCode={swappable.currencyCode}
+        />
+      </div>
+      <div role="group" aria-label="Invoice amount keypad">
+        <NumberPad
+          value={swappable.keypadValue}
+          onChange={swappable.onKeypadChange}
+          allowDecimal={swappable.allowDecimal}
+          compact
+        />
+      </div>
       <button type="submit" disabled={!canCreate} className={`btn-gradient w-full py-3.5 sm:py-4 rounded-2xl text-on-primary font-headline-lg-mobile font-bold text-[16px] sm:text-[18px] shadow-lg transition-all duration-200 flex justify-center items-center ${canCreate ? 'cursor-pointer hover:opacity-90 active:scale-[0.98]' : 'opacity-50 cursor-not-allowed'}`}>Create invoice</button>
     </form> : <>
       {!embedded && <div className="text-center"><p className="text-3xl font-semibold text-on-surface">{state.invoice.amount.toLocaleString()} <span className="text-base text-on-surface-variant">sats</span></p>{state.description && <p className="text-sm text-on-surface-variant mt-1">{state.description}</p>}</div>}

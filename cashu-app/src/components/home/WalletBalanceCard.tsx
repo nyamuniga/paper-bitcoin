@@ -199,6 +199,7 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
     setHideBalance((prev) => {
       const next = !prev;
       localStorage.setItem('hide_balance', String(next));
+      window.dispatchEvent(new Event('hide_balance_changed'));
       return next;
     });
   };

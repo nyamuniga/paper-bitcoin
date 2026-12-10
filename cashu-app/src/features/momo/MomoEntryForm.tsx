@@ -1,7 +1,19 @@
 import { BookUser } from 'lucide-react';
+import { AmountDisplay } from '../../components/shared/AmountDisplay';
 import { MintBalancePicker } from '../../components/shared/MintBalancePicker';
 import { NumberPad } from '../../components/shared/NumberPad';
 import { FormField } from '../../components/shared/FormField';
+
+export interface MomoEntryAmountInput {
+  mode: 'rwf' | 'secondary';
+  primaryDisplay: string;
+  secondaryDisplay: string | null;
+  secondaryCode: string;
+  keypadValue: string;
+  allowDecimal: boolean;
+  onKeypadChange: (value: string) => void;
+  onToggleMode?: () => void;
+}
 
 export interface MomoEntryFormProps {
   cashout: boolean;
@@ -18,10 +30,11 @@ export interface MomoEntryFormProps {
   maxAmount: number;
   rateUnavailable: boolean;
   onRefreshRate: () => void;
+  amountInput?: MomoEntryAmountInput;
 }
 
 export function MomoEntryForm(props: MomoEntryFormProps) {
-  const { cashout } = props;
+  const { cashout, amountInput } = props;
 
   return (
     <>
@@ -65,16 +78,31 @@ export function MomoEntryForm(props: MomoEntryFormProps) {
         </FormField>
       </div>
       <div className="momo-page-amount">
-        <p className="text-label-sm font-label-caps text-on-surface-variant tracking-widest mb-1">
-          AMOUNT
-        </p>
-        <output aria-label="Amount in RWF">
-          {Number(props.amount || 0).toLocaleString()}{' '}
-          <span className="momo-amount-unit">RWF</span>
-        </output>
+        {amountInput ? (
+          <AmountDisplay
+            amount={props.amount}
+            compact
+            primaryDisplay={amountInput.primaryDisplay}
+            secondaryDisplay={amountInput.secondaryDisplay}
+            inputMode={amountInput.mode === 'secondary' ? 'sats' : 'fiat'}
+            onToggleCurrency={amountInput.onToggleMode}
+            currencyCode={amountInput.mode === 'rwf' ? amountInput.secondaryCode : 'RWF'}
+          />
+        ) : (
+          <>
+            <p className="text-label-sm font-label-caps text-on-surface-variant tracking-widest mb-1">
+              AMOUNT
+            </p>
+            <output aria-label="Amount in RWF">
+              {Number(props.amount || 0).toLocaleString()}{' '}
+              <span className="momo-amount-unit">RWF</span>
+            </output>
+          </>
+        )}
         {cashout && props.maxAmount >= 100 && (
           <button
             type="button"
+            className="momo-max-btn"
             onClick={() => props.onAmount(String(props.maxAmount))}
           >
             Max {props.maxAmount.toLocaleString()} RWF
@@ -96,9 +124,14 @@ export function MomoEntryForm(props: MomoEntryFormProps) {
       <div className="momo-page-keypad" role="group" aria-label="Amount keypad">
         <NumberPad
           compact
-          value={props.amount}
+          value={amountInput ? amountInput.keypadValue : props.amount}
+          allowDecimal={amountInput?.allowDecimal ?? false}
           onChange={value => {
-            if (value.length <= 6) props.onAmount(value);
+            if (amountInput) {
+              amountInput.onKeypadChange(value);
+            } else if (value.length <= 6) {
+              props.onAmount(value);
+            }
           }}
         />
       </div>

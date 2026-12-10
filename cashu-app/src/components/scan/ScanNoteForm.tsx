@@ -4,6 +4,7 @@ import { QrCode, Loader2, BookUser } from 'lucide-react';
 import { useUrDecoder } from '../../hooks/useUrDecoder';
 import { readClipboardText } from '../../utils/clipboard';
 import { parseBitcoinInput } from '../../utils/bitcoinValidation';
+import { parseNoteP2pkPubkey } from '../../services/noteP2pk';
 import { useLnurlValidation, validateLnurlPay } from '../../hooks/useLnurlValidation';
 import { LnurlValidationStatus } from '../shared/LnurlValidationStatus';
 import { IconButton } from '../shared/IconButton';
@@ -32,6 +33,12 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
   const isLnurlInput = parsed.type === 'lnurl' || parsed.type === 'lnurl-pay';
   const lnurlValidation = useLnurlValidation(isLnurlInput ? parsed.addressOrInvoice : null);
   const isLnurlBlocked = isLnurlInput && lnurlValidation.status !== 'valid';
+  const trimmedInput = binB64.trim();
+  const isP2pkPubkeyInput =
+    parsed.type === 'invalid' &&
+    Boolean(trimmedInput) &&
+    !trimmedInput.includes('@') &&
+    Boolean(parseNoteP2pkPubkey(trimmedInput));
 
   const setWithLnurlPrefetch = (val: string) => {
     const trimmed = val.trim();
@@ -177,6 +184,12 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
                   ₿{parsed.amountSats.toLocaleString()}
                 </span>
               )}
+            </div>
+          )}
+
+          {isP2pkPubkeyInput && (
+            <div className="flex items-center justify-between text-[12px] font-mono px-3 py-2 rounded-lg bg-surface-container-highest border border-emerald-500/30 text-emerald-400">
+              <span>✓ Locked Ecash Pubkey Detected</span>
             </div>
           )}
 

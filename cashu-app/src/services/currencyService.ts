@@ -203,3 +203,140 @@ export function convertSatsToFiat(
     symbol: meta.symbol,
   };
 }
+
+function getCurrencyMetaForCode(currencyCode: string): CurrencyMeta {
+  return (
+    CURRENCIES[currencyCode] || {
+      code: currencyCode,
+      name: currencyCode,
+      symbol: currencyCode,
+      decimals: 2,
+    }
+  );
+}
+
+function rawSatsToCurrencyValue(
+  sats: number,
+  currencyCode: string,
+  rates: Record<string, number>,
+  spread: number = SPREAD
+): number | null {
+  const btcPrice = currencyCode === 'BTC' ? 1 : rates[currencyCode];
+  if (!btcPrice || btcPrice <= 0) return null;
+  if (!Number.isFinite(sats) || sats <= 0) return 0;
+
+  if (currencyCode === 'RWF') {
+    const rate = SATS_PER_BTC / btcPrice;
+    const value = sats / (rate * (1 - spread));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  const value = (sats / SATS_PER_BTC) * btcPrice;
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/**
+ * Formats a compact fiat/currency estimate for transaction rows and amount displays.
+ * Examples: "~$1.25", "<$0.01", "~1,500 RWF", "<1 RWF", "~€0.92", "<€0.01", "~0.00 CHF".
+ * Returns null if the exchange rate is not available yet.
+ */
+export function formatCompactFiatEstimate(
+  sats: number,
+  currencyCode: string,
+  rates: Record<string, number>,
+  spread: number = SPREAD
+): string | null {
+  const meta = getCurrencyMetaForCode(currencyCode);
+  const value = rawSatsToCurrencyValue(sats, currencyCode, rates, spread);
+  if (value === null) return null;
+
+  const minUnit = Math.pow(10, -meta.decimals);
+
+  if (value > 0 && value < minUnit) {
+    const minStr = meta.decimals === 0 ? '1' : minUnit.toFixed(meta.decimals);
+    return meta.symbol !== meta.code
+      ? `<${meta.symbol}${minStr}`
+      : `<${minStr} ${meta.code}`;
+  }
+
+  const formattedNumber =
+    meta.decimals === 0
+      ? Math.round(value).toLocaleString()
+      : value.toLocaleString(undefined, {
+          minimumFractionDigits: meta.decimals,
+          maximumFractionDigits: meta.decimals,
+        });
+
+  return meta.symbol !== meta.code
+    ? `~${meta.symbol}${formattedNumber}`
+    : `~${formattedNumber} ${meta.code}`;
+}
+
+/**
+ * Converts a user-entered currency amount back into whole satoshis.
+ */
+export function convertFiatToSats(
+  fiatAmount: number,
+  currencyCode: string,
+  rates: Record<string, number>,
+  spread: number = SPREAD
+): number {
+  if (!Number.isFinite(fiatAmount) || fiatAmount <= 0) return 0;
+  const btcPrice = currencyCode === 'BTC' ? 1 : rates[currencyCode];
+  if (!btcPrice || btcPrice <= 0) return 0;
+
+  if (currencyCode === 'RWF') {
+    const rate = SATS_PER_BTC / btcPrice;
+    return Math.round(fiatAmount * rate * (1 - spread));
+  }
+
+  return Math.round((fiatAmount / btcPrice) * SATS_PER_BTC);
+}
+
+/**
+ * Produces an unformatted editable string (no grouping commas) in the selected
+ * currency for a given sats amount, used when toggling from sats input to fiat input.
+ */
+export function formatFiatInputFromSats(
+  sats: number,
+  currencyCode: string,
+  rates: Record<string, number>,
+  spread: number = SPREAD
+): string {
+  if (!Number.isFinite(sats) || sats <= 0) return '';
+  const meta = getCurrencyMetaForCode(currencyCode);
+  const value = rawSatsToCurrencyValue(sats, currencyCode, rates, spread);
+  if (value === null || value <= 0) return '';
+
+  if (meta.decimals === 0) {
+    return String(Math.round(value));
+  }
+
+  const fixed = value.toFixed(meta.decimals);
+  // For BTC (8 decimals), trim trailing zeros so editing feels natural; for fiat keep fixed decimals.
+  if (currencyCode === 'BTC') {
+    return fixed.replace(/\.?0+$/, '') || '0';
+  }
+  return fixed;
+}
+
+/**
+ * Sanitizes keypad input for fiat/currency editing according to allowed decimal places.
+ */
+export function sanitizeFiatInput(raw: string, maxDecimals: number): string {
+  if (!raw) return '';
+  if (maxDecimals <= 0) {
+    return raw.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+  }
+
+  let cleaned = raw.replace(/[^0-9.]/g, '');
+  const dotIndex = cleaned.indexOf('.');
+  if (dotIndex !== -1) {
+    const intPart = cleaned.slice(0, dotIndex).replace(/^0+(?=\d)/, '');
+    const decPart = cleaned.slice(dotIndex + 1).replace(/\./g, '').slice(0, maxDecimals);
+    cleaned = `${intPart || '0'}.${decPart}`;
+  } else {
+    cleaned = cleaned.replace(/^0+(?=\d)/, '');
+  }
+  return cleaned;
+}

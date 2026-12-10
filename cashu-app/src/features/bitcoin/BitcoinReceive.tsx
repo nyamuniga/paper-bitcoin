@@ -1,10 +1,21 @@
 import { Bitcoin, Check, Copy, Loader2, Zap } from 'lucide-react';
 import { SafeQRCode } from '../../components/shared/SafeQRCode';
-import { AmountDisplay } from '../../components/shared/AmountDisplay';
+import { AmountDisplay, type AmountInputMode } from '../../components/shared/AmountDisplay';
 import { MintIcon } from '../../components/shared/MintIcon';
 import { MintName } from '../../components/shared/MintName';
 import { NumberPad } from '../../components/shared/NumberPad';
 import { SlidingSegmentedControl } from '../../components/shared/SlidingSegmentedControl';
+
+export interface BitcoinReceiveAmountInput {
+  primaryDisplay: string;
+  secondaryDisplay: string | null;
+  inputMode: AmountInputMode;
+  currencyCode: string;
+  keypadValue: string;
+  allowDecimal: boolean;
+  onKeypadChange: (value: string) => void;
+  onToggleCurrency?: () => void;
+}
 
 export type BitcoinReceiveMode = 'lightning' | 'onchain';
 
@@ -32,13 +43,14 @@ export interface BitcoinReceiveProps {
   onModeChange: (mode: BitcoinReceiveMode) => void;
   onAmountChange: (amount: string) => void;
   onRequest: () => void;
+  amountInput?: BitcoinReceiveAmountInput;
 }
 
 export function BitcoinReceive({
   success, invoice, address, mode, amount, amountSats, mintUrl,
   depositSats, feeEstimateSats, copied, copiedType, requesting, requestDisabled,
   minOnchainSats, maxOnchainSats, onCopy, onInvoiceBack, onAddressBack,
-  onTrackAddress, onModeChange, onAmountChange, onRequest,
+  onTrackAddress, onModeChange, onAmountChange, onRequest, amountInput,
 }: BitcoinReceiveProps) {
   if (success) return null;
 
@@ -199,12 +211,23 @@ export function BitcoinReceive({
 
       <div className="bitcoin-receive-fields flex flex-col gap-2.5 sm:gap-3">
         <div key={mode} className="bitcoin-receive-inputs flex flex-col gap-2.5 sm:gap-3 animate-fade-in">
-          <div className="bitcoin-amount-display"><AmountDisplay amount={amount} compact /></div>
+          <div className="bitcoin-amount-display">
+            <AmountDisplay
+              amount={amount}
+              compact
+              primaryDisplay={amountInput?.primaryDisplay}
+              secondaryDisplay={amountInput?.secondaryDisplay}
+              inputMode={amountInput?.inputMode}
+              onToggleCurrency={amountInput?.onToggleCurrency}
+              currencyCode={amountInput?.currencyCode}
+            />
+          </div>
 
           <div className="bitcoin-keypad" role="group" aria-label="Receive amount keypad"><NumberPad
-            value={amount}
+            value={amountInput ? amountInput.keypadValue : amount}
             disabled={requesting}
-            onChange={onAmountChange}
+            onChange={amountInput ? amountInput.onKeypadChange : onAmountChange}
+            allowDecimal={amountInput?.allowDecimal ?? false}
             compact
           /></div>
 

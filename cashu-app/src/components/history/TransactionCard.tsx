@@ -1,6 +1,8 @@
 import React from 'react';
 import { Banknote, ArrowDownLeft, ArrowUpRight, Clock, X } from 'lucide-react';
 import type { WalletTransactionSummary } from '../../types/wallet';
+import { useCurrencyStore } from '../../store/currencyStore';
+import { formatCompactFiatEstimate } from '../../services/currencyService';
 
 export interface Transaction extends WalletTransactionSummary {
   tx_type: any;
@@ -37,6 +39,10 @@ const formatTimeAgo = (timestamp: number, nowMs: number) => {
 };
 
 export const TransactionCard = React.memo(({ tx, onClick, onSelect, compact = false, nowMs }: TransactionCardProps) => {
+  const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
+  const rates = useCurrencyStore((s) => s.rates);
+  const fiatEstimate = formatCompactFiatEstimate(tx.amount, preferredCurrency, rates);
+
   const isRequest = 'EcashRequest' in tx.tx_type;
   const isMint = 'Mint' in tx.tx_type;
   const isIssue = 'Issue' in tx.tx_type;
@@ -168,9 +174,9 @@ export const TransactionCard = React.memo(({ tx, onClick, onSelect, compact = fa
           <span className={`font-mono ${compact ? 'text-[13px] sm:text-[14px]' : 'text-body-md'} block font-bold ${getAmountColor()}`}>
             {isRequest && tx.status === 'Pending' ? '' : isInflow ? '+' : isIssue ? '' : '-'}₿{tx.amount.toLocaleString()}
           </span>
-          {tx.fee > 0 && (
+          {fiatEstimate && (
             <span className="text-[10px] font-mono text-on-surface-variant/60 block mt-0.5">
-              fee: ₿{tx.fee}
+              {fiatEstimate}
             </span>
           )}
         </div>

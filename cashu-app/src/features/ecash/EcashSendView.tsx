@@ -2,6 +2,7 @@ import React from 'react';
 import { Check, Copy, Loader2 } from 'lucide-react';
 import { AmountDisplay } from '../../components/shared/AmountDisplay';
 import { NumberPad } from '../../components/shared/NumberPad';
+import { useSwappableAmount } from '../../hooks/useSwappableAmount';
 import { MintIcon } from '../../components/shared/MintIcon';
 import { MintName } from '../../components/shared/MintName';
 import { SafeQRCode } from '../../components/shared/SafeQRCode';
@@ -64,6 +65,11 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
   onScanError,
   onCancelScanner,
 }) => {
+  const swappable = useSwappableAmount({
+    satsValue: amount,
+    onSatsChange: onAmountChange,
+  });
+
   if (showScanner) {
     return (
       <div className="relative rounded-xl overflow-hidden border border-outline-variant/30 aspect-square shrink-0 w-[min(100%,calc(100dvh-220px))] mx-auto">
@@ -92,8 +98,25 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
       <div className="flex flex-col gap-2.5 sm:gap-3">
         {!token && !requestBusy && (
           <>
-            {!page && <AmountDisplay amount={amount} compact />}
-            {!page && <NumberPad value={amount} onChange={onAmountChange} compact />}
+            {!page && (
+              <AmountDisplay
+                amount={amount}
+                compact
+                primaryDisplay={swappable.primaryDisplay}
+                secondaryDisplay={swappable.secondaryDisplay}
+                inputMode={swappable.inputMode}
+                onToggleCurrency={swappable.canSwap ? swappable.toggleMode : undefined}
+                currencyCode={swappable.currencyCode}
+              />
+            )}
+            {!page && (
+              <NumberPad
+                value={swappable.keypadValue}
+                onChange={swappable.onKeypadChange}
+                allowDecimal={swappable.allowDecimal}
+                compact
+              />
+            )}
             {!page && pubkeyField}
           </>
         )}

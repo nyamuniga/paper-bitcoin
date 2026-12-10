@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 
 import { NumberPad } from '../shared/NumberPad';
 import { AmountDisplay } from '../shared/AmountDisplay';
+import { useSwappableAmount } from '../../hooks/useSwappableAmount';
 import './IssueAmountStep.css';
 
 interface IssueAmountStepProps {
@@ -14,6 +15,10 @@ interface IssueAmountStepProps {
 
 export const IssueAmountStep: React.FC<IssueAmountStepProps> = ({ sats, setSats, onNext }) => {
   const amount = parseInt(sats) || 0;
+  const swappable = useSwappableAmount({
+    satsValue: sats,
+    onSatsChange: setSats,
+  });
 
   return (
     <main className="issue-amount-screen flex-grow w-full max-w-[480px] md:max-w-[600px] mx-auto px-container-padding flex flex-col">
@@ -21,13 +26,24 @@ export const IssueAmountStep: React.FC<IssueAmountStepProps> = ({ sats, setSats,
 
       <div className="issue-amount-content">
         {/* Amount display */}
-        <div className={`issue-amount-display ${sats.length > 6 ? 'has-long-amount' : ''}`}>
-          <AmountDisplay amount={sats} />
+        <div className={`issue-amount-display ${swappable.primaryDisplay.length > 7 ? 'has-long-amount' : ''}`}>
+          <AmountDisplay
+            amount={sats}
+            primaryDisplay={swappable.primaryDisplay}
+            secondaryDisplay={swappable.secondaryDisplay}
+            inputMode={swappable.inputMode}
+            onToggleCurrency={swappable.canSwap ? swappable.toggleMode : undefined}
+            currencyCode={swappable.currencyCode}
+          />
         </div>
 
         {/* Number pad */}
         <div className="issue-amount-keypad" role="group" aria-label="Amount keypad">
-          <NumberPad value={sats} onChange={setSats} />
+          <NumberPad
+            value={swappable.keypadValue}
+            onChange={swappable.onKeypadChange}
+            allowDecimal={swappable.allowDecimal}
+          />
         </div>
       </div>
 

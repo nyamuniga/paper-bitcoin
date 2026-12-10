@@ -1,6 +1,6 @@
 [package]
 name = "bitnotes"
-version = "0.2.0"
+version = "0.2.1"
 description = "Physical cashu system"
 authors = ["BitNotes contributors"]
 edition = "2021"

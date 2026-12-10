@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "bitnotes"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base45",
@@ -1637,7 +1637,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecash-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base45",
@@ -1668,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "ecash-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "hex",
@@ -1684,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "ecash-encoder"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base45",
  "base64 0.22.1",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "ecash-tests"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "ecash-core",
@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "ecash-verifier"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ecash-core",
  "hex",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "ecash-wallet"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "anyhow",

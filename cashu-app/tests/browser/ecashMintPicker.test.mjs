@@ -12,6 +12,7 @@ const menu = ':is(#ecash-mint-options, [aria-label="Available mints"])';
 const boundaries = {
   name: 'isolated-ecash-boundaries',
   setup(build) {
+    build.initialOptions.define = { 'import.meta.env': '{}' };
     build.onResolve({ filter: /\/(store\/wallet|hooks\/useEcash|hooks\/useEcashInvoice|hooks\/useUrEncoder|hooks\/useUrDecoder|EcashRequestPayment|utils\/clipboard)$/ }, () => ({
       path: fileURLToPath(new URL('./ecashMintPicker.boundaries.ts', import.meta.url)),
     }));

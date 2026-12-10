@@ -44,6 +44,7 @@ export const MIGRATED_NATIVE_ADAPTERS = [
   'src/hooks/useMintInfo.ts',
   'src/hooks/useMints.ts',
   'src/hooks/useScan.ts',
+  'src/hooks/useSwappableAmount.ts',
   'src/hooks/useUrDecoder.ts',
   'src/hooks/useUrEncoder.ts',
 ];

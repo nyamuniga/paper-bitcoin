@@ -24,6 +24,7 @@ import { FullScreenLoader } from '../../components/shared/FullScreenLoader';
 import { createPortal } from 'react-dom';
 import { AmountDisplay } from '../../components/shared/AmountDisplay';
 import { NumberPad } from '../../components/shared/NumberPad';
+import { useSwappableAmount } from '../../hooks/useSwappableAmount';
 import { LazyQrScanner as Scanner } from '../../components/shared/LazyQrScanner';
 import { readClipboardText, writeClipboardText } from '../../utils/clipboard';
 import { fetchLnurlPayInvoice } from '../../services/lnurlService';
@@ -88,6 +89,10 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
     payLightning: handlePayLightning, nextInput: handleNextFromInput, nextAmount: handleNextFromAmount,
     confirm: handleConfirmOnchain, cancel: cancelSend,
   } = send;
+  const swappableSendAmount = useSwappableAmount({
+    satsValue: lnurlSendAmount,
+    onSatsChange: setLnurlSendAmount,
+  });
   const lnurlValidation = useLnurlValidation(isLnurlInput ? parsedInput.addressOrInvoice : null);
   const isLnurlBlocked = isLnurlInput && lnurlValidation.status !== 'valid';
   const receive = useBitcoinReceive({
@@ -109,6 +114,10 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
     requestDisabled: isReceiveDisabled, minOnchainSats: minReceiveOnchain, maxOnchainSats: maxReceiveOnchain,
     request: handleRequestInvoice, copy: handleCopy, cancel: cancelReceive,
   } = receive;
+  const swappableReceiveAmount = useSwappableAmount({
+    satsValue: receiveAmount,
+    onSatsChange: receive.changeAmount,
+  });
   const paying = bitcoinPaying || send.paying;
   const requesting = bitcoinRequesting || receive.requesting || send.estimating;
   const payment = activeTab === 'send' ? send.payment : {
@@ -380,7 +389,15 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                       </div>
 
                       <div className="bitcoin-amount-display flex flex-col gap-2 items-center">
-                        <AmountDisplay amount={lnurlSendAmount} compact />
+                        <AmountDisplay
+                          amount={lnurlSendAmount}
+                          compact
+                          primaryDisplay={swappableSendAmount.primaryDisplay}
+                          secondaryDisplay={swappableSendAmount.secondaryDisplay}
+                          inputMode={swappableSendAmount.inputMode}
+                          onToggleCurrency={swappableSendAmount.canSwap ? swappableSendAmount.toggleMode : undefined}
+                          currencyCode={swappableSendAmount.currencyCode}
+                        />
 
                         {/* On-Chain Limits and Real-Time Feedback */}
                         {isOnchain && (
@@ -410,9 +427,10 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                       </div>
 
                       <div className="bitcoin-keypad" role="group" aria-label="Send amount keypad"><NumberPad
-                        value={lnurlSendAmount}
+                        value={swappableSendAmount.keypadValue}
                         disabled={requesting || isFetchingLnurl || paying}
-                        onChange={setLnurlSendAmount}
+                        onChange={swappableSendAmount.onKeypadChange}
+                        allowDecimal={swappableSendAmount.allowDecimal}
                         compact
                       /></div>
 
@@ -467,6 +485,16 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                 onTrackAddress={openMempoolAddress}
                 onModeChange={receive.changeMode}
                 onAmountChange={receive.changeAmount}
+                amountInput={{
+                  primaryDisplay: swappableReceiveAmount.primaryDisplay,
+                  secondaryDisplay: swappableReceiveAmount.secondaryDisplay,
+                  inputMode: swappableReceiveAmount.inputMode,
+                  currencyCode: swappableReceiveAmount.currencyCode,
+                  keypadValue: swappableReceiveAmount.keypadValue,
+                  allowDecimal: swappableReceiveAmount.allowDecimal,
+                  onKeypadChange: swappableReceiveAmount.onKeypadChange,
+                  onToggleCurrency: swappableReceiveAmount.canSwap ? swappableReceiveAmount.toggleMode : undefined,
+                }}
               />
             )}
           </div>
