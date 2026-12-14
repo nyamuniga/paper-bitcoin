@@ -72,11 +72,40 @@ pub async fn wallet_info(state: State<'_, AppState>) -> CommandResult<WalletInfo
     })
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct MnemonicBackupKeyMaterial {
+    pub backup_privkey_hex: String,
+    pub seed_hex: String,
+}
+
 #[tauri::command]
 pub async fn get_seed_hex(state: State<'_, AppState>) -> CommandResult<String> {
     let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
     let w_state = wallet_guard.as_ref().unwrap();
     Ok(w_state.seed_hex.clone())
+}
+
+#[tauri::command]
+pub async fn get_backup_key_hex(state: State<'_, AppState>) -> CommandResult<String> {
+    let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
+    let w_state = wallet_guard.as_ref().unwrap();
+    let deriv = ecash_core::derivation::TokenDerivation::from_hex(&w_state.seed_hex)
+        .map_err(|e| CommandError(format!("Invalid wallet seed: {}", e)))?;
+    Ok(deriv.derive_nostr_backup_privkey_hex())
+}
+
+#[tauri::command]
+pub async fn derive_backup_key_from_mnemonic(
+    mnemonic: String,
+) -> CommandResult<MnemonicBackupKeyMaterial> {
+    let normalized = mnemonic.split_whitespace().collect::<Vec<_>>().join(" ");
+    let seed_hex = ecash_wallet::mnemonic_to_seed_hex(&normalized)?;
+    let deriv = ecash_core::derivation::TokenDerivation::from_hex(&seed_hex)
+        .map_err(|e| CommandError(format!("Invalid wallet seed: {}", e)))?;
+    Ok(MnemonicBackupKeyMaterial {
+        backup_privkey_hex: deriv.derive_nostr_backup_privkey_hex(),
+        seed_hex,
+    })
 }
 
 #[tauri::command]
@@ -170,6 +199,57 @@ pub async fn add_mint(mint_url: String, state: State<'_, AppState>) -> CommandRe
     w_state.save_encrypted(&path, &passphrase)?;
 
     Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BackupMintSyncResult {
+    pub added_mints: Vec<String>,
+    pub restored_sats: u64,
+}
+
+#[tauri::command]
+pub async fn sync_mints_from_backup(
+    mint_urls: Vec<String>,
+    state: State<'_, AppState>,
+) -> CommandResult<BackupMintSyncResult> {
+    let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
+    let w_state = wallet_guard.as_mut().unwrap();
+
+    let mut added_mints = Vec::new();
+    for raw in mint_urls {
+        let normalized = ecash_wallet::state::normalize_mint_url(&raw);
+        if normalized.is_empty() {
+            continue;
+        }
+        if !w_state.mints.contains(&normalized) {
+            w_state.ensure_mint(&normalized);
+            added_mints.push(normalized);
+        }
+    }
+
+    let restored_sats = if !added_mints.is_empty() {
+        ecash_wallet::restore::restore_from_mints(
+            w_state,
+            &path,
+            &passphrase,
+            added_mints.clone(),
+            None,
+        )
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
+
+    if !added_mints.is_empty() {
+        w_state.normalize_proofs_for_persistence();
+        w_state.save_encrypted(&path, &passphrase)?;
+    }
+
+    Ok(BackupMintSyncResult {
+        added_mints,
+        restored_sats,
+    })
 }
 
 #[tauri::command]

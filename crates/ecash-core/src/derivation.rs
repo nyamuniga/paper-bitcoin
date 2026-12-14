@@ -108,6 +108,25 @@ impl TokenDerivation {
         hex::encode(mac.finalize().into_bytes())
     }
 
+    /// Derive a dedicated secp256k1 private key (32 bytes, hex-encoded) for
+    /// signing and NIP-44 self-encrypting wallet metadata backups on Nostr relays.
+    ///
+    /// Domain-separated from Cashu token secrets and from the user's NIP-06
+    /// public identity so backup events are unlinkable to the wallet's public npub.
+    pub fn derive_nostr_backup_privkey_hex(&self) -> String {
+        for counter in 0u32.. {
+            let mut mac =
+                HmacSha256::new_from_slice(&self.seed).expect("HMAC accepts any key size");
+            mac.update(b"bitnotes-nostr-backup-v1-");
+            mac.update(&counter.to_le_bytes());
+            let bytes: [u8; 32] = mac.finalize().into_bytes().into();
+            if k256::SecretKey::from_slice(&bytes).is_ok() {
+                return hex::encode(bytes);
+            }
+        }
+        unreachable!("secp256k1 scalar rejection loop cannot exhaust u32")
+    }
+
     /// Derive a `BlindingSession` at a fixed index using the seed-derived blinding factor.
     pub fn session_at(&self, index: u64) -> crate::dhke::BlindingSession {
         let secret = self.secret_at(index);
@@ -144,8 +163,15 @@ impl TokenDerivation {
         let secret = self.secret_at(index);
         crate::dhke::BlindingSession::new_legacy(&secret)
     }
+}
 
-
+/// Validate that `hex_key` is a 32-byte hex-encoded secp256k1 private key.
+pub fn validate_secp256k1_privkey_hex(hex_key: &str) -> bool {
+    hex::decode(hex_key)
+        .ok()
+        .filter(|b| b.len() == 32)
+        .and_then(|b| k256::SecretKey::from_slice(&b).ok())
+        .is_some()
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -180,5 +206,22 @@ mod tests {
         assert_eq!(d.p2pk_nonce_at(42).len(), 32);
     }
 
+    #[test]
+    fn nostr_backup_key_is_deterministic_valid_and_domain_separated() {
+        let d1 = TokenDerivation::from_seed([9u8; 32]);
+        let d2 = TokenDerivation::from_seed([9u8; 32]);
+        let other = TokenDerivation::from_seed([10u8; 32]);
 
+        let k1 = d1.derive_nostr_backup_privkey_hex();
+        let k2 = d2.derive_nostr_backup_privkey_hex();
+        let k_other = other.derive_nostr_backup_privkey_hex();
+
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k_other);
+        assert_eq!(k1.len(), 64);
+        assert_ne!(k1, d1.secret_at(0));
+        assert!(validate_secp256k1_privkey_hex(&k1));
+        assert!(!validate_secp256k1_privkey_hex(&"00".repeat(32)));
+        assert!(!validate_secp256k1_privkey_hex("not-hex"));
+    }
 }

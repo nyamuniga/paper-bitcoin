@@ -430,6 +430,175 @@ impl MintClient {
         Ok(())
     }
 
+    /// Fetch NUT-04 mint quote details for `GET /v1/mint/quote/bolt11/{quote_id}`.
+    /// Returns `Ok(None)` when the mint responds with 404 or an explicit unknown-quote error.
+    pub async fn fetch_mint_quote_details(&self, quote_id: &str) -> Result<Option<MintQuoteDetails>> {
+        self.ensure_quote_ready()?;
+        let mut url = reqwest::Url::parse(&format!("{}/v1/mint/quote/bolt11", self.url))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("Invalid mint URL"))?
+            .push(quote_id);
+        let response = self.http.get(url).send().await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let delay = retry_delay(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            return Err(self.record_quote_cooldown(delay));
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let value: serde_json::Value = response.json().await?;
+        if status.is_client_error() || check_api_error(&value, "Mint").is_err() {
+            if is_quote_not_found_json(&value) {
+                return Ok(None);
+            }
+            check_api_error(&value, "Mint")?;
+            return Err(anyhow!("Mint returned HTTP {} for mint quote", status));
+        }
+        if !status.is_success() {
+            return Err(anyhow!("Mint returned HTTP {} for mint quote", status));
+        }
+
+        let request = value
+            .get("request")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let amount = value
+            .get("amount")
+            .and_then(|v| v.as_u64())
+            .or_else(|| {
+                request
+                    .as_deref()
+                    .and_then(|inv| crate::invoice::parse_bolt11_sats(inv).ok().flatten())
+            })
+            .unwrap_or(0);
+        let unit = value
+            .get("unit")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("sat")
+            .to_string();
+        let state = value
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| {
+                if value.get("paid").and_then(|v| v.as_bool()) == Some(true) {
+                    "PAID".to_string()
+                } else {
+                    "UNPAID".to_string()
+                }
+            });
+        let expiry = parse_quote_expiry(&value);
+        let pubkey = value
+            .get("pubkey")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+
+        Ok(Some(MintQuoteDetails {
+            quote_id: value
+                .get("quote")
+                .and_then(|v| v.as_str())
+                .unwrap_or(quote_id)
+                .to_string(),
+            state,
+            amount,
+            unit,
+            request,
+            expiry,
+            pubkey,
+        }))
+    }
+
+    /// Fetch NUT-05 melt quote details for `GET /v1/melt/quote/bolt11/{quote_id}`.
+    /// Returns `Ok(None)` when the mint responds with 404 or an explicit unknown-quote error.
+    pub async fn fetch_melt_quote_details(&self, quote_id: &str) -> Result<Option<MeltQuoteDetails>> {
+        self.ensure_quote_ready()?;
+        let mut url = reqwest::Url::parse(&format!("{}/v1/melt/quote/bolt11", self.url))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("Invalid mint URL"))?
+            .push(quote_id);
+        let response = self.http.get(url).send().await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let delay = retry_delay(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()),
+            );
+            return Err(self.record_quote_cooldown(delay));
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let value: serde_json::Value = response.json().await?;
+        if status.is_client_error() || check_api_error(&value, "Mint").is_err() {
+            if is_quote_not_found_json(&value) {
+                return Ok(None);
+            }
+            check_api_error(&value, "Mint")?;
+            return Err(anyhow!("Mint returned HTTP {} for melt quote", status));
+        }
+        if !status.is_success() {
+            return Err(anyhow!("Mint returned HTTP {} for melt quote", status));
+        }
+
+        let amount = value.get("amount").and_then(|v| v.as_u64()).unwrap_or(0);
+        let fee_reserve = value.get("fee_reserve").and_then(|v| v.as_u64()).unwrap_or(0);
+        let unit = value
+            .get("unit")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("sat")
+            .to_string();
+        let payment_preimage = value
+            .get("payment_preimage")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let state = value
+            .get("state")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| {
+                if value.get("paid").and_then(|v| v.as_bool()) == Some(true)
+                    || payment_preimage.is_some()
+                {
+                    "PAID".to_string()
+                } else {
+                    "UNPAID".to_string()
+                }
+            });
+        let expiry = parse_quote_expiry(&value);
+        let has_change = value
+            .get("change")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| !arr.is_empty());
+
+        Ok(Some(MeltQuoteDetails {
+            quote_id: value
+                .get("quote")
+                .and_then(|v| v.as_str())
+                .unwrap_or(quote_id)
+                .to_string(),
+            state,
+            amount,
+            fee_reserve,
+            unit,
+            payment_preimage,
+            expiry,
+            has_change,
+        }))
+    }
+
     pub async fn wait_for_quote_paid(&self, quote_id: &str) -> Result<()> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
         const BACKOFF_MS: [u64; 4] = [250, 500, 750, 1000];
@@ -983,6 +1152,56 @@ pub struct KeysetSummary {
 
 #[derive(Clone)]
 pub struct KeysetInfo { pub id: String, pub keys: HashMap<u64, String> }
+
+#[derive(Debug, Clone)]
+pub struct MintQuoteDetails {
+    pub quote_id: String,
+    pub state: String,
+    pub amount: u64,
+    pub unit: String,
+    pub request: Option<String>,
+    pub expiry: Option<u64>,
+    pub pubkey: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MeltQuoteDetails {
+    pub quote_id: String,
+    pub state: String,
+    pub amount: u64,
+    pub fee_reserve: u64,
+    pub unit: String,
+    pub payment_preimage: Option<String>,
+    pub expiry: Option<u64>,
+    pub has_change: bool,
+}
+
+fn is_quote_not_found_json(value: &serde_json::Value) -> bool {
+    for key in ["detail", "error", "message"] {
+        if let Some(text) = value.get(key).and_then(|v| v.as_str()) {
+            let lower = text.to_lowercase();
+            if lower.contains("not found")
+                || lower.contains("unknown quote")
+                || lower.contains("does not exist")
+                || lower.contains("quote not found")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_quote_expiry(value: &serde_json::Value) -> Option<u64> {
+    value
+        .get("expiry")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .filter(|&e| e > 0)
+        .map(|raw| if raw > 10_000_000_000 { raw / 1000 } else { raw })
+}
 
 /// Look up the NUT-02 `input_fee_ppk` for a single proof keyset ID against `keysets`.
 pub fn proof_input_fee_ppk(proof_id: &str, keysets: &[KeysetSummary]) -> u64 {

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { Contact, ContactType } from '../types/addressBook';
+import { mergeAddressBookContacts } from '../services/nostrBackup';
 
 interface AddressBookState {
   contacts: Contact[];
@@ -16,6 +17,9 @@ interface AddressBookState {
   updateContact: (id: string, updates: Partial<Omit<Contact, 'id' | 'createdAt'>>) => void;
   deleteContact: (id: string) => void;
   toggleFavorite: (id: string) => void;
+  replaceContacts: (contacts: Contact[]) => void;
+  mergeContacts: (contacts: Contact[]) => void;
+  reset: () => void;
   recordSuccessfulUse: (
     type: ContactType,
     value: string,
@@ -91,6 +95,20 @@ export const useAddressBookStore = create<AddressBookState>()(
             c.id === id ? { ...c, isFavorite: !c.isFavorite } : c
           ),
         }));
+      },
+
+      replaceContacts: (contacts) => {
+        set({ contacts: mergeAddressBookContacts([], contacts) });
+      },
+
+      mergeContacts: (contacts) => {
+        set((state) => ({
+          contacts: mergeAddressBookContacts(state.contacts, contacts),
+        }));
+      },
+
+      reset: () => {
+        set({ contacts: [] });
       },
 
       recordSuccessfulUse: (type, rawValue, meta) => {

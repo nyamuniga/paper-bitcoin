@@ -9,6 +9,7 @@ interface MintBalancePickerProps {
   balances: Record<string, number>;
   onSelect: (mint: string) => void;
   disabled?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 const pickerClasses = {
@@ -24,12 +25,16 @@ const pickerClasses = {
   rowBalance: 'text-body-sm font-body-sm font-bold text-on-surface flex-shrink-0',
 };
 
-export function MintBalancePicker({ mintUrl, balances, onSelect, disabled = false }: MintBalancePickerProps) {
+export function MintBalancePicker({ mintUrl, balances, onSelect, disabled = false, onOpenChange }: MintBalancePickerProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
   const [position, setPosition] = useState<CSSProperties>({ visibility:'hidden' });
+  useEffect(() => {
+    onOpenChange?.(open && !closing);
+  }, [open, closing, onOpenChange]);
+  useEffect(() => () => { onOpenChange?.(false); }, [onOpenChange]);
   const close = (immediately = false) => {
     if (!immediately && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       setClosing(true);

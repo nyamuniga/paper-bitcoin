@@ -10,6 +10,7 @@ import { PageTransition } from './components/navigation/PageTransition';
 import { TransactionProcessor } from './hooks/useTransactionProcessor';
 import { AppUpdatePrompt } from './components/shared/AppUpdatePrompt';
 import { useNostr } from './hooks/useNostr';
+import { useNostrBackupSync } from './hooks/useNostrBackupSync';
 import './App.css';
 
 const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
@@ -41,6 +42,7 @@ export default function App() {
   const isInitialized = useWalletStore((s) => s.isInitialized);
 
   useNostr();
+  useNostrBackupSync();
 
   useEffect(() => {
     invoke<boolean>('is_wallet_unlocked').then(async (unlocked) => {

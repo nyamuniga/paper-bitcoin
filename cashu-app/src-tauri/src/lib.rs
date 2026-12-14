@@ -1,3 +1,4 @@
+pub mod biometrics;
 pub mod nwc;
 mod commands;
 mod error;
@@ -55,18 +56,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(biometrics::init_plugin());
 
     builder
         .invoke_handler(tauri::generate_handler![
             commands::wallet::wallet_info,
             commands::wallet::get_seed_hex,
+            commands::wallet::get_backup_key_hex,
+            commands::wallet::derive_backup_key_from_mnemonic,
             commands::wallet::get_custom_nostr_key,
             commands::wallet::set_custom_nostr_key,
             commands::wallet::set_default_nostr_key,
             commands::wallet::get_recovery_words,
             commands::wallet::add_mint,
             commands::wallet::remove_mint,
+            commands::wallet::sync_mints_from_backup,
             commands::wallet::clean_wallet,
             commands::issue::check_mints_nut11,
             commands::issue::issue_note,
@@ -110,12 +115,18 @@ pub fn run() {
             commands::auth::reset_wallet,
             commands::auth::create_wallet,
             commands::auth::restore_wallet,
+            commands::auth::get_biometric_status,
+            commands::auth::enable_biometric_unlock,
+            commands::auth::disable_biometric_unlock,
+            commands::auth::unlock_wallet_biometric,
             commands::history::get_transactions,
             commands::history::get_transaction_detail,
             commands::history::retry_mint,
             commands::history::check_transaction_status,
             commands::history::check_token_spend_status,
             commands::history::check_issue_status,
+            commands::history::inspect_quote,
+            commands::history::restore_tx_from_quote,
             crate::nwc::get_nwc_uri,
             crate::nwc::enable_nwc,
             crate::nwc::disable_nwc,

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { SlidersHorizontal, X } from 'lucide-react';
+import { SlidersHorizontal, X, Search } from 'lucide-react';
 import { Transaction } from '../components/history/TransactionCard';
 import { VirtualizedTransactionList } from '../components/history/VirtualizedTransactionList';
 import { HistoryFilterSheet } from '../components/history/HistoryFilterSheet';
 import { TransactionCardSkeleton } from '../components/shared/Skeleton';
 import { PageHeader } from '../components/shared/PageHeader';
+import { IconButton } from '../components/shared/IconButton';
+import { RestoreQuoteModal } from '../components/settings/RestoreQuoteModal';
 import { useHistory } from '../hooks/useHistory';
 import { useCurrencyStore } from '../store/currencyStore';
 import { TransactionDetailsModal } from '../components/history/TransactionDetailsModal';
@@ -57,6 +59,7 @@ export default function History() {
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [filters, setFilters] = useState<HistoryFilterState>(DEFAULT_HISTORY_FILTERS);
   const [showFilters, setShowFilters] = useState(false);
+  const [showRestoreQuote, setShowRestoreQuote] = useState(false);
 
   const {
     transactions,
@@ -125,23 +128,34 @@ export default function History() {
         }
         hideBack
         rightAction={
-          <button
-            type="button"
-            onClick={() => setShowFilters(true)}
-            aria-label={activeFilterCount > 0 ? `Filter history (${activeFilterCount} active)` : 'Filter history'}
-            className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all active:scale-95 border cursor-pointer ${
-              activeFilterCount > 0
-                ? 'bg-selection-container text-primary border-selection-outline shadow-sm'
-                : 'bg-[#0c1b14] hover:bg-[#12261d] text-[#8b9e94] hover:text-[#f7f4eb] border-[#1e3c2e] shadow-sm'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" />
-            {activeFilterCount > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center leading-none shadow-sm">
-                {activeFilterCount}
-              </span>
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <IconButton
+              type="button"
+              onClick={() => setShowRestoreQuote(true)}
+              aria-label="Restore transaction from Quote ID"
+              title="Restore by Quote ID"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all active:scale-95 border bg-[#0c1b14] hover:bg-[#12261d] text-[#8b9e94] hover:text-[#f7f4eb] border-[#1e3c2e] shadow-sm"
+            >
+              <Search className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+            </IconButton>
+            <button
+              type="button"
+              onClick={() => setShowFilters(true)}
+              aria-label={activeFilterCount > 0 ? `Filter history (${activeFilterCount} active)` : 'Filter history'}
+              className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center transition-all active:scale-95 border cursor-pointer ${
+                activeFilterCount > 0
+                  ? 'bg-selection-container text-primary border-selection-outline shadow-sm'
+                  : 'bg-[#0c1b14] hover:bg-[#12261d] text-[#8b9e94] hover:text-[#f7f4eb] border-[#1e3c2e] shadow-sm'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4 sm:w-5 sm:h-5" />
+              {activeFilterCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-primary text-on-primary text-[10px] font-bold flex items-center justify-center leading-none shadow-sm">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+          </div>
         }
       >
         {activeChips.length > 0 && (
@@ -204,6 +218,11 @@ export default function History() {
           onClose={() => setShowFilters(false)}
         />
       )}
+
+      <RestoreQuoteModal
+        isOpen={showRestoreQuote}
+        onClose={() => setShowRestoreQuote(false)}
+      />
 
       {selectedTx && (
         <TransactionDetailsModal

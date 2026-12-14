@@ -13,6 +13,7 @@ exec rustfmt --edition 2021 --check \
   crates/ecash-wallet/src/receive_input.rs \
   crates/ecash-wallet/src/receive.rs \
   crates/ecash-wallet/src/storage.rs \
+  crates/ecash-wallet/src/quote_recovery.rs \
   crates/ecash-wallet/tests/proof_selection.rs \
   crates/ecash-wallet/tests/outgoing_tokens.rs \
   crates/ecash-wallet/tests/pending_send.rs \
