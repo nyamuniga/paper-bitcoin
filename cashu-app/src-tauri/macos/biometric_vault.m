@@ -54,23 +54,23 @@ void bitnotes_biometric_free_status(BitnotesBiometricStatusC status) {
 }
 
 static int32_t map_biometry_type(LAContext *ctx) {
-    if (@available(macOS 10.13.2, *)) {
-        switch (ctx.biometryType) {
-            case LABiometryTypeTouchID:
-                return 1;
-            case LABiometryTypeFaceID:
-                return 2;
-            default:
-                break;
-        }
+    // Avoid Objective-C `@available(...)` checks here: clang emits calls to
+    // `___isPlatformVersionAtLeast` from libclang_rt.osx.a, which Rust's
+    // `-nodefaultlibs` linker invocation does not link in release builds.
+    if (![ctx respondsToSelector:@selector(biometryType)]) {
+        return 0;
     }
-#ifdef LABiometryTypeOpticID
-    if (@available(macOS 15.0, *)) {
-        if (ctx.biometryType == LABiometryTypeOpticID) {
-            return 3;
-        }
+    NSInteger rawType = (NSInteger)ctx.biometryType;
+    if (rawType == (NSInteger)LABiometryTypeTouchID) {
+        return 1;
     }
-#endif
+    if (rawType == (NSInteger)LABiometryTypeFaceID) {
+        return 2;
+    }
+    // LABiometryTypeOpticID = 4 (macOS 15.0+ / visionOS)
+    if (rawType == 4) {
+        return 3;
+    }
     return 0;
 }
 
