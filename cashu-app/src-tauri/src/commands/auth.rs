@@ -247,6 +247,10 @@ pub async fn auto_login(app: tauri::AppHandle, state: State<'_, AppState>) -> Co
     if !path.exists() {
         return Ok(false);
     }
+    // Biometric unlock supersedes Remember Me so auto-login never bypasses biometrics.
+    if crate::biometrics::is_enabled(&app) {
+        return Ok(false);
+    }
 
     if let Some(passphrase) = get_saved_passphrase(&app) {
         let mut wallet_guard = state.wallet.lock().await;
@@ -273,7 +277,7 @@ pub async fn unlock_wallet(app: tauri::AppHandle, passphrase: String, remember_m
     // Try to load it to verify the passphrase is correct and cache in memory
     match WalletState::load_encrypted(&path, &passphrase) {
         Ok(w_state) => {
-            if remember_me {
+            if remember_me && !crate::biometrics::is_enabled(&app) {
                 save_passphrase(&app, &passphrase);
             }
             state.publish_read_snapshot(Some(&w_state));
@@ -323,6 +327,7 @@ pub async fn verify_passphrase(
 #[tauri::command]
 pub async fn reset_wallet(app: tauri::AppHandle, state: State<'_, AppState>) -> CommandResult<bool> {
     clear_saved_passphrase(&app);
+    crate::biometrics::clear(&app);
     state.nwc_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut q) = state.pending_nwc_requests.lock() {
         q.clear();
@@ -391,15 +396,40 @@ pub async fn restore_wallet(
     passphrase: String,
     remember_me: bool,
     mint_urls: Vec<String>,
+    custom_nostr_key: Option<String>,
     state: State<'_, AppState>,
 ) -> CommandResult<crate::commands::wallet::WalletInfo> {
     let mut wallet_guard = state.wallet.lock().await;
     let path = state.wallet_path.clone();
-    let seed_hex = ecash_wallet::mnemonic_to_seed_hex(&mnemonic)?;
-    let mut w_state = WalletState::new(seed_hex, Some(mnemonic.clone()));
+    let normalized_mnemonic = mnemonic.split_whitespace().collect::<Vec<_>>().join(" ");
+    let seed_hex = ecash_wallet::mnemonic_to_seed_hex(&normalized_mnemonic)?;
+    let mut w_state = WalletState::new(seed_hex, Some(normalized_mnemonic.clone()));
+
+    if let Some(raw_key) = custom_nostr_key
+        .map(|k| k.trim().to_lowercase())
+        .filter(|k| !k.is_empty())
+    {
+        if !ecash_core::derivation::validate_secp256k1_privkey_hex(&raw_key) {
+            return Err(CommandError(
+                "Invalid custom Nostr private key".to_string(),
+            ));
+        }
+        w_state.custom_nostr_key = Some(raw_key);
+    }
+
+    let normalized_mints: Vec<String> = mint_urls
+        .into_iter()
+        .map(|u| ecash_wallet::state::normalize_mint_url(&u))
+        .filter(|u| !u.is_empty())
+        .collect();
+
+    // Ensure every supplied active mint is preserved even if its balance is currently 0.
+    for mint_url in &normalized_mints {
+        w_state.ensure_mint(mint_url);
+    }
 
     // We can do restore logic if we have mint URLs
-    if !mint_urls.is_empty() {
+    if !normalized_mints.is_empty() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let app = app_handle.clone();
         tokio::spawn(async move {
@@ -413,7 +443,7 @@ pub async fn restore_wallet(
             &mut w_state,
             &path,
             &passphrase,
-            mint_urls,
+            normalized_mints,
             Some(tx),
         )
         .await
@@ -425,6 +455,9 @@ pub async fn restore_wallet(
 
     w_state.normalize_proofs_for_persistence();
     w_state.save_encrypted(&path, &passphrase)?;
+
+    // Replacing the wallet invalidates any biometric credential bound to a previous passphrase.
+    crate::biometrics::clear(&app_handle);
 
     if remember_me {
         save_passphrase(&app_handle, &passphrase);
@@ -444,7 +477,100 @@ pub async fn restore_wallet(
     Ok(crate::commands::wallet::WalletInfo {
         is_initialized: true,
         balance_sats: balance,
-        mnemonic: Some(mnemonic),
+        mnemonic: Some(normalized_mnemonic),
         mint_balances,
     })
+}
+
+#[tauri::command]
+pub async fn get_biometric_status(
+    app: tauri::AppHandle,
+) -> CommandResult<crate::biometrics::BiometricStatus> {
+    Ok(crate::biometrics::get_status(&app).await)
+}
+
+#[tauri::command]
+pub async fn enable_biometric_unlock(
+    app: tauri::AppHandle,
+    passphrase: String,
+    state: State<'_, AppState>,
+) -> CommandResult<crate::biometrics::BiometricStatus> {
+    let mut pass = passphrase;
+    let verified = if let Ok(current) = state.get_passphrase() {
+        current == pass
+    } else {
+        let path = state.wallet_path.clone();
+        if !path.exists() {
+            crate::biometrics::zeroize_string(&mut pass);
+            return Err(CommandError("Wallet not found".to_string()));
+        }
+        WalletState::load_encrypted(&path, &pass).is_ok()
+    };
+
+    if !verified {
+        crate::biometrics::zeroize_string(&mut pass);
+        return Err(CommandError("Incorrect passphrase".to_string()));
+    }
+
+    let tier = crate::biometrics::enroll(&app, pass, "Enable biometric unlock for BitNotes")
+        .await
+        .map_err(|e| CommandError(e.to_command_message()))?;
+
+    // Supersede Remember Me when biometric unlock is enabled.
+    clear_saved_passphrase(&app);
+    crate::biometrics::set_enabled_flag(&app, true, Some(&tier));
+    Ok(crate::biometrics::get_status(&app).await)
+}
+
+#[tauri::command]
+pub async fn disable_biometric_unlock(
+    app: tauri::AppHandle,
+) -> CommandResult<crate::biometrics::BiometricStatus> {
+    crate::biometrics::clear(&app);
+    Ok(crate::biometrics::get_status(&app).await)
+}
+
+#[tauri::command]
+pub async fn unlock_wallet_biometric(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CommandResult<bool> {
+    let path = state.wallet_path.clone();
+    if !path.exists() {
+        return Err(CommandError("Wallet not found".to_string()));
+    }
+    if !crate::biometrics::is_enabled(&app) {
+        return Err(CommandError(
+            "BIOMETRIC_UNAVAILABLE: Biometric unlock is not enabled.".to_string(),
+        ));
+    }
+
+    let (mut passphrase, _tier) =
+        match crate::biometrics::unlock(&app, "Unlock your BitNotes wallet").await {
+            Ok(res) => res,
+            Err(err) => {
+                if matches!(err, crate::biometrics::BiometricError::Invalidated(_)) {
+                    crate::biometrics::clear(&app);
+                }
+                return Err(CommandError(err.to_command_message()));
+            }
+        };
+
+    let mut wallet_guard = state.wallet.lock().await;
+    match WalletState::load_encrypted(&path, &passphrase) {
+        Ok(w_state) => {
+            state.publish_read_snapshot(Some(&w_state));
+            *wallet_guard = Some(w_state);
+            let mut pass_lock = state.passphrase.lock().unwrap();
+            *pass_lock = Some(passphrase);
+            Ok(true)
+        }
+        Err(_) => {
+            crate::biometrics::zeroize_string(&mut passphrase);
+            crate::biometrics::clear(&app);
+            Err(CommandError(
+                "BIOMETRIC_INVALIDATED: Saved biometric credential no longer matches your wallet. Please unlock with your passphrase.".to_string(),
+            ))
+        }
+    }
 }

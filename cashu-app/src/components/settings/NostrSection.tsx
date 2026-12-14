@@ -3,6 +3,10 @@ import { Network, Eye, EyeOff, Plus, Trash2, Shield, Copy, Edit2, Check, X, Refr
 import { useNostrStore } from '../../store/nostrStore';
 import { invoke } from '@tauri-apps/api/core';
 import { deriveNostrKeypair } from '../../services/nostrService';
+import {
+  publishCurrentWalletBackup,
+  readLocalBackupMeta,
+} from '../../services/nostrBackupAdapter';
 import { nip19 } from 'nostr-tools';
 import toast from 'react-hot-toast';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -136,6 +140,13 @@ export const NostrSection: React.FC<NostrSectionProps> = ({
       useNostrStore.getState().setLightningAddress('');
 
       await invoke<void>('set_custom_nostr_key', { key: hex });
+      if (readLocalBackupMeta().autoBackupEnabled) {
+        await publishCurrentWalletBackup({
+          force: true,
+          timeoutMs: 3500,
+          customNostrKeyOverride: hex,
+        }).catch(() => undefined);
+      }
       await invoke<void>('lock_wallet');
       toast.success('Custom Nostr key saved! Restarting to apply...');
 
@@ -159,6 +170,13 @@ export const NostrSection: React.FC<NostrSectionProps> = ({
       useNostrStore.getState().setLightningAddress('');
 
       await invoke<void>('set_custom_nostr_key', { key: null });
+      if (readLocalBackupMeta().autoBackupEnabled) {
+        await publishCurrentWalletBackup({
+          force: true,
+          timeoutMs: 3500,
+          customNostrKeyOverride: null,
+        }).catch(() => undefined);
+      }
       await invoke<void>('lock_wallet');
       toast.success('Reverted to wallet key! Restarting...');
       setTimeout(() => {

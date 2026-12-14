@@ -4,6 +4,16 @@ All notable changes to the Bitnotes / Physical Ecash project will be documented 
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-14
+
+### Added
+- **Encrypted Wallet Backup to Nostr & One-Step Seed Recovery:** Automatic (enabled by default, with an opt-out switch in Settings → Wallet Backup) and manual NIP-44 v2 encrypted backups (`kind: 30078`) of active mint URLs, custom Nostr key, relays, preferred mint, and Address Book contacts to Nostr relays using a domain-separated seed-derived backup key. Entering a 24-word recovery phrase automatically discovers the backup and shows a confirmation preview listing discovered mints, contact/relay counts, and the resolved `npub` before restoring.
+- **Restore Transaction by Quote ID:** Added **Restore by Quote ID** (accessible from History and Settings → Wallet Management) with `MintBalancePicker` and automatic mint/melt quote detection to inspect live quote state, claim paid unminted Lightning quotes with crash-safe durability checkpoints, recover already-issued proofs, track unpaid quotes, or reconcile melt quotes with payment preimage display.
+- **Biometric Unlock (macOS & Android):** Added strict hardware-backed biometric unlock using macOS Touch ID (`LocalAuthentication` + Keychain) and Android `BiometricPrompt` + `AndroidKeyStore` `CryptoObject`, with automatic prompt on cold launch, passphrase fallback on cancel, and a toggle in Settings → Wallet Management while keeping Recovery Phrase and `nsec` passphrase-only.
+
+### Changed
+- **Mobile Money Currency Swapping:** Mobile Money RWF amount entry now swaps against the user's selected display currency (or sats when currency is RWF or BTC).
+
 ## [0.2.1] - 2026-12-10
 
 ### Added

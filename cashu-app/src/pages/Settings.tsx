@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getVersion, getName } from '@tauri-apps/api/app';
 import { RecoveryPhraseSection } from '../components/settings/RecoveryPhraseSection';
+import { CloudBackupSection } from '../components/settings/CloudBackupSection';
 import { WalletManagementSection } from '../components/settings/WalletManagementSection';
 import { NostrSection } from '../components/settings/NostrSection';
 import { LockedEcashSection } from '../components/settings/LockedEcashSection';
@@ -71,6 +72,10 @@ export const Settings = () => {
           <RecoveryPhraseSection
             isExpanded={activeSection === 'recovery'}
             onToggle={() => toggleSection('recovery')}
+          />
+          <CloudBackupSection
+            isExpanded={activeSection === 'cloud-backup'}
+            onToggle={() => toggleSection('cloud-backup')}
           />
           <WalletManagementSection
             isExpanded={activeSection === 'wallet'}

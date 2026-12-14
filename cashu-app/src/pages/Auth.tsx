@@ -85,6 +85,9 @@ export const Auth = () => {
     setGeneratedMnemonic,
     triggerError,
     unlockWallet,
+    unlockWithBiometrics,
+    biometricStatus,
+    shouldAutoPromptBiometrics,
     createWallet,
     restoreWallet,
     resetWallet,
@@ -196,6 +199,9 @@ export const Auth = () => {
               onReset={() => setShowConfirmReset(true)}
               onError={triggerError}
               onLogin={unlockWallet}
+              onBiometricLogin={unlockWithBiometrics}
+              biometricStatus={biometricStatus}
+              autoPromptBiometrics={shouldAutoPromptBiometrics}
               isCompact={isCompact}
             />
           )}

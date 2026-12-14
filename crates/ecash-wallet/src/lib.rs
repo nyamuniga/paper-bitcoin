@@ -38,6 +38,7 @@ pub mod p2pk;
 pub mod batch_issue;
 pub mod receive;
 pub mod receive_input;
+pub mod quote_recovery;
 
 pub use state::*;
 pub use invoice::*;

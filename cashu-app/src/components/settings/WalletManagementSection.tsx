@@ -1,11 +1,22 @@
 import { useState, useEffect } from 'react';
-import { Lock, Trash2, AlertTriangle, ChevronDown, Wallet, Terminal } from 'lucide-react';
+import { Lock, Trash2, AlertTriangle, ChevronDown, Wallet, Terminal, Search, Fingerprint } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from '../../store/wallet';
 import { useAuth } from '../../hooks/useAuth';
 import { CleanWalletModal, CleanWalletResult } from './CleanWalletModal';
+import { RestoreQuoteModal } from './RestoreQuoteModal';
+import {
+  disableBiometricUnlock,
+  enableBiometricUnlock,
+  getBiometricStatus,
+} from '../../services/biometricAdapter';
+import {
+  biometricDisplayName,
+  parseBiometricError,
+  type BiometricStatus,
+} from '../../services/biometricAuth';
 
 interface WalletManagementSectionProps {
   isExpanded?: boolean;
@@ -28,9 +39,22 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
 
   // Live Clean Logs & Modal State
   const [showCleanModal, setShowCleanModal] = useState(false);
+  const [showRestoreQuoteModal, setShowRestoreQuoteModal] = useState(false);
   const [cleanLogs, setCleanLogs] = useState<string[]>([]);
   const [cleanResult, setCleanResult] = useState<CleanWalletResult | null>(null);
   const [cleanError, setCleanError] = useState<string | null>(null);
+
+  // Biometric Unlock State
+  const [biometricStatus, setBiometricStatus] = useState<BiometricStatus | null>(null);
+  const [showBiometricPassphrase, setShowBiometricPassphrase] = useState(false);
+  const [biometricPassphrase, setBiometricPassphrase] = useState('');
+  const [isUpdatingBiometric, setIsUpdatingBiometric] = useState(false);
+
+  useEffect(() => {
+    getBiometricStatus()
+      .then(setBiometricStatus)
+      .catch(() => setBiometricStatus(null));
+  }, []);
 
   useEffect(() => {
     let unlistenFn: (() => void) | null = null;
@@ -52,6 +76,52 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
       toast.success('Wallet locked');
     } else {
       toast.error('Failed to lock wallet');
+    }
+  };
+
+  const bioLabel = biometricDisplayName(biometricStatus?.biometry_type);
+  const biometricHardwareReady = Boolean(biometricStatus?.supported && biometricStatus?.enrolled);
+
+  const handleToggleBiometric = async () => {
+    if (!biometricHardwareReady || isUpdatingBiometric) return;
+
+    if (biometricStatus?.enabled) {
+      setIsUpdatingBiometric(true);
+      try {
+        const next = await disableBiometricUnlock();
+        setBiometricStatus(next);
+        setShowBiometricPassphrase(false);
+        setBiometricPassphrase('');
+        toast.success(`${bioLabel} unlock disabled`);
+      } catch (err: unknown) {
+        toast.error(parseBiometricError(err).message);
+      } finally {
+        setIsUpdatingBiometric(false);
+      }
+      return;
+    }
+
+    setBiometricPassphrase('');
+    setShowBiometricPassphrase((prev) => !prev);
+  };
+
+  const handleEnableBiometricSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!biometricPassphrase || isUpdatingBiometric) return;
+    setIsUpdatingBiometric(true);
+    try {
+      const next = await enableBiometricUnlock(biometricPassphrase);
+      setBiometricStatus(next);
+      setShowBiometricPassphrase(false);
+      setBiometricPassphrase('');
+      toast.success(`${bioLabel} unlock enabled`);
+    } catch (err: unknown) {
+      const parsed = parseBiometricError(err);
+      if (parsed.kind !== 'cancelled') {
+        toast.error(parsed.message);
+      }
+    } finally {
+      setIsUpdatingBiometric(false);
     }
   };
 
@@ -136,7 +206,86 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
 
       <div className={isExpanded ? 'accordion-content-expand' : 'accordion-content-collapse'}>
         <div className={`accordion-inner-content ${isExpanded ? 'accordion-inner-content-open' : 'accordion-inner-content-closed'}`}>
-          <div className="px-6 pb-6 pt-2 border-t border-outline-variant flex flex-col gap-4">
+          <div className="px-4 sm:px-6 pb-4 sm:pb-6 pt-3 border-t border-outline-variant flex flex-col gap-3.5 sm:gap-4">
+
+          {/* Biometric Unlock Toggle */}
+          {biometricStatus && (
+            <div className="p-3.5 sm:p-4 bg-surface-container-highest rounded-xl border border-outline-variant space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 bg-primary/10 text-primary rounded-lg shrink-0">
+                    <Fingerprint className="w-5 h-5" />
+                  </div>
+                  <div className="font-bold text-on-surface text-sm truncate">
+                    {biometricStatus.supported ? `${bioLabel} Unlock` : 'Biometric Unlock'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(biometricStatus.enabled)}
+                  aria-label={`Toggle ${bioLabel} unlock`}
+                  disabled={!biometricHardwareReady || isUpdatingBiometric}
+                  onClick={handleToggleBiometric}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2 ${
+                    biometricStatus.enabled
+                      ? 'bg-primary'
+                      : 'bg-surface-container border border-outline-variant'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                      biometricStatus.enabled
+                        ? 'translate-x-6 bg-on-primary'
+                        : 'translate-x-1 bg-on-surface-variant'
+                    }`}
+                  />
+                </button>
+              </div>
+              <p className="text-xs text-on-surface-variant leading-relaxed">
+                {biometricHardwareReady
+                  ? `Unlock BitNotes automatically on launch using ${bioLabel}. Recovery phrase and nsec remain passphrase-only.`
+                  : biometricStatus.reason || 'Biometric unlock is unavailable on this device.'}
+              </p>
+
+              {showBiometricPassphrase && !biometricStatus.enabled && biometricHardwareReady && (
+                <form
+                  onSubmit={handleEnableBiometricSubmit}
+                  className="pt-2 border-t border-outline-variant/60 flex flex-col sm:flex-row gap-2"
+                >
+                  <input
+                    type="password"
+                    value={biometricPassphrase}
+                    onChange={(e) => setBiometricPassphrase(e.target.value)}
+                    placeholder="Enter wallet passphrase to enable"
+                    autoFocus
+                    disabled={isUpdatingBiometric}
+                    className="flex-1 bg-surface-container border border-outline-variant rounded-xl px-3 py-2 text-sm text-on-surface focus:outline-none focus:border-primary"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={isUpdatingBiometric || !biometricPassphrase}
+                      className="flex-1 sm:flex-none px-4 py-2 bg-primary text-on-primary text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      {isUpdatingBiometric ? 'Verifying...' : `Enable ${bioLabel}`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isUpdatingBiometric}
+                      onClick={() => {
+                        setShowBiometricPassphrase(false);
+                        setBiometricPassphrase('');
+                      }}
+                      className="px-3 py-2 bg-surface-container text-on-surface text-xs font-bold rounded-lg border border-outline-variant cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
 
           <button
             onClick={handleLock}
@@ -184,6 +333,24 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
                 <span>Logs ({cleanLogs.length})</span>
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRestoreQuoteModal(true)}
+            className="flex items-center justify-between p-4 bg-surface-container-highest hover:bg-surface-bright rounded-xl border border-outline-variant transition-colors group cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-primary/10 text-primary rounded-lg">
+                <Search className="w-5 h-5" />
+              </div>
+              <div className="text-left">
+                <div className="font-bold text-on-surface text-sm">Restore by Quote ID</div>
+                <div className="text-xs text-on-surface-variant">
+                  Inspect or claim a Lightning mint/melt quote
+                </div>
+              </div>
+            </div>
           </button>
 
           {!showDeleteConfirm ? (
@@ -243,6 +410,11 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
         result={cleanResult}
         error={cleanError}
         onRunAgain={handleCleanWallet}
+      />
+
+      <RestoreQuoteModal
+        isOpen={showRestoreQuoteModal}
+        onClose={() => setShowRestoreQuoteModal(false)}
       />
     </section>
   );

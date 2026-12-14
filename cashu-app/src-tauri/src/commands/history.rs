@@ -555,6 +555,64 @@ pub async fn check_token_spend_status(
     }
 }
 
+#[tauri::command]
+pub async fn inspect_quote(
+    mint_url: String,
+    quote_id: String,
+    kind: Option<String>,
+    state: State<'_, AppState>,
+) -> CommandResult<ecash_wallet::quote_recovery::QuoteInspection> {
+    let _ = state.get_passphrase()?;
+    let hint = ecash_wallet::quote_recovery::QuoteKindHint::from_optional_str(kind.as_deref())?;
+    let (normalized_mint, clean_quote_id, fetched) =
+        ecash_wallet::quote_recovery::fetch_quote_from_mint(&mint_url, &quote_id, hint).await?;
+
+    let local_tx = {
+        let (wallet_guard, _, _) = state.lock_and_get_wallet().await?;
+        let w_state = wallet_guard.as_ref().unwrap();
+        ecash_wallet::quote_recovery::find_local_tx_by_quote_id(
+            &w_state.transactions,
+            &clean_quote_id,
+        )
+        .cloned()
+    };
+
+    Ok(ecash_wallet::quote_recovery::build_inspection(
+        normalized_mint,
+        &fetched,
+        local_tx.as_ref(),
+    ))
+}
+
+#[tauri::command]
+pub async fn restore_tx_from_quote(
+    mint_url: String,
+    quote_id: String,
+    kind: Option<String>,
+    track_if_unpaid: Option<bool>,
+    state: State<'_, AppState>,
+) -> CommandResult<ecash_wallet::quote_recovery::QuoteRestoreOutcome> {
+    let _ = state.get_passphrase()?;
+    let hint = ecash_wallet::quote_recovery::QuoteKindHint::from_optional_str(kind.as_deref())?;
+    let (normalized_mint, _, fetched) =
+        ecash_wallet::quote_recovery::fetch_quote_from_mint(&mint_url, &quote_id, hint).await?;
+
+    let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
+    let w_state = wallet_guard.as_mut().unwrap();
+
+    let outcome = ecash_wallet::quote_recovery::restore_fetched_quote(
+        w_state,
+        &path,
+        &passphrase,
+        &normalized_mint,
+        fetched,
+        track_if_unpaid.unwrap_or(false),
+    )
+    .await?;
+
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

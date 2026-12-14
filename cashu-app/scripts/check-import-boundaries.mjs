@@ -60,6 +60,8 @@ export const BOUNDARY_GROUPS = [
       'src/services/merchantBatchSweep.ts',
       'src/services/issuerTrust.ts',
       'src/services/nostrAddress.ts',
+      'src/services/nostrBackup.ts',
+      'src/services/biometricAuth.ts',
     ],
   },
   {
