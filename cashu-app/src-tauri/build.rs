@@ -52,11 +52,16 @@ fn compile_macos_biometrics() {
     let obj_path = out_dir.join("biometric_vault.o");
     let lib_path = out_dir.join("libbitnotes_biometric_macos.a");
 
-    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64",
-        Ok("x86_64") => "x86_64",
-        _ => "arm64",
+    let (arch, default_min_os) = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => ("arm64", "11.0"),
+        Ok("x86_64") => ("x86_64", "10.15"),
+        _ => ("arm64", "11.0"),
     };
+    let min_os = std::env::var("MACOSX_DEPLOYMENT_TARGET")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default_min_os.to_string());
+    let min_os_flag = format!("-mmacosx-version-min={}", min_os);
 
     let status = std::process::Command::new("clang")
         .args([
@@ -65,6 +70,7 @@ fn compile_macos_biometrics() {
             "-fPIC",
             "-arch",
             arch,
+            &min_os_flag,
             "-O2",
             "-o",
         ])

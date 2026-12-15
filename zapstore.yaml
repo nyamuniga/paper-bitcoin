@@ -1,0 +1,43 @@
+# Zapstore publisher configuration for BitNotes
+# Docs: https://zapstore.dev/docs/publish
+#
+# First-time setup (links your Android signing keystore to your Nostr key):
+#   zsp
+#
+# Validate config & APK extraction:
+#   zsp check zapstore.yaml
+#
+# Publish latest GitHub Release to Zapstore:
+#   SIGN_WITH=browser zsp publish zapstore.yaml
+
+repository: https://github.com/nyamuniga/paper-bitcoin
+# Match the signed arm64 Android APK attached to GitHub Releases
+# (e.g. bitnotes-android-wallet-v0.2.2.apk).
+# To publish a locally built APK instead, set release_source to the local path.
+match: '^bitnotes-android-wallet-v.*\.apk$'
+name: BitNotes
+summary: Multi-mint Cashu ecash, physical bearer notes, Lightning & on-chain Bitcoin wallet.
+description: |
+    BitNotes is a self-custodial Cashu ecash and Bitcoin wallet built in Rust with support for printable physical bearer notes.
+
+    Features:
+    - Physical Paper Notes: Create and print multi-mint SVG bearer notes with optional NUT-11 P2PK locking, expiry locktime, refund keys, and offline QR verification.
+    - Multi-Mint Cashu Ecash: Send and receive Cashu tokens (cashuA/cashuB) with automatic pocket-change denomination splitting and offline send suggestions.
+    - QR Ecash Invoices: Single-use NUT-18 creqA requests over NIP-17 saved in History with delivery retry support.
+    - Bitcoin (Lightning & On-Chain): Self-custodial Lightning and on-chain sends/receives via Breez SDK (Spark), plus Lightning Addresses via npub.cash.
+    - USD Balance & Mobile Money: Optional conversion between ecash and a dollar-linked balance, plus Mobile Money integration.
+license: MIT
+website: https://bit-notes.com
+tags:
+    - bitcoin
+    - cashu
+    - ecash
+    - lightning
+    - wallet
+    - nostr
+icon: ./cashu-app/src-tauri/icons/icon.png
+images:
+    - ./website/assets/app-screenshot.png
+    - ./website/assets/receive.png
+    - ./website/assets/create.png
+metadata_sources: [github]
