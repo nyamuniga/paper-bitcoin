@@ -905,7 +905,11 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
           const wasSuccess = paymentStatus === 'success';
           setPaymentStatus(null);
           if (wasSuccess) {
-            if (!page || Boolean(initialRequest)) onClose();
+            if (page) {
+              navigate('/', { replace: true });
+            } else {
+              onClose();
+            }
           }
         }}
         onRetry={lastAction}
