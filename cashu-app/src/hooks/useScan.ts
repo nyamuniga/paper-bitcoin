@@ -5,6 +5,7 @@ import { parseBitcoinInput } from '../utils/bitcoinValidation';
 import { validateLnurlPay } from './useLnurlValidation';
 import { isCashuRequest } from '../services/cashuRequests';
 import { parseNoteP2pkPubkey } from '../services/noteP2pk';
+import { classifySendDestination } from '../services/sendDestination';
 import {
   checkNoteSpendState,
   decodeNoteBin,
@@ -115,30 +116,78 @@ export const useScan = () => {
   const handleDecode = async (base64Payload: string) => {
     if (!base64Payload) return;
     const trimmed = base64Payload.trim();
-    const lower = trimmed.toLowerCase();
+    const activeMint = resolveActiveMint();
 
-    if (isCashuRequest(trimmed)) {
-      navigate('/send-ecash', { state: { mintUrl: resolveActiveMint(), ecashRequest: trimmed } });
-      return;
+    // Fast-path: classify any payment / receive QR or pasted payload and navigate straight to destination
+    const classified = classifySendDestination(trimmed);
+    switch (classified.kind) {
+      case 'ecash-request':
+        navigate('/send-ecash', { state: { mintUrl: activeMint, ecashRequest: classified.request } });
+        return;
+      case 'incoming-ecash':
+        navigate('/receive-ecash', { state: { mintUrl: activeMint, ecashToken: classified.token } });
+        return;
+      case 'lightning-invoice':
+        navigate('/send-bitcoin', {
+          state: { mintUrl: activeMint, invoice: classified.invoice, direct: true },
+        });
+        return;
+      case 'onchain':
+        navigate('/send-bitcoin', {
+          state: {
+            mintUrl: activeMint,
+            invoice: classified.address,
+            amountSats: classified.amountSats ?? undefined,
+            direct: true,
+          },
+        });
+        return;
+      case 'lightning-address':
+      case 'lnurl': {
+        const target =
+          classified.kind === 'lightning-address' ? classified.address : classified.lnurl;
+        setLoading(true);
+        const entry = await validateLnurlPay(target);
+        setLoading(false);
+        if (entry.error) {
+          setBinB64(trimmed);
+          return;
+        }
+        navigate('/send-bitcoin', {
+          state: { mintUrl: activeMint, invoice: target, direct: true },
+        });
+        return;
+      }
+      case 'momo-phone':
+        navigate('/cash-out', { state: { mintUrl: activeMint, initialPhone: classified.phone } });
+        return;
+      case 'nostr-pubkey':
+        navigate('/send-ecash', { state: { mintUrl: activeMint, ecashPubkey: classified.pubkey } });
+        return;
+      default:
+        break;
     }
 
-    if (lower.startsWith('cashua') || lower.startsWith('cashub')) {
-      navigate('/receive-ecash', { state: { mintUrl: resolveActiveMint(), ecashToken: trimmed } });
+    if (isCashuRequest(trimmed)) {
+      navigate('/send-ecash', { state: { mintUrl: activeMint, ecashRequest: trimmed } });
       return;
     }
 
     const parsed = parseBitcoinInput(trimmed);
     if (parsed.type === 'lightning') {
-      navigate('/send-bitcoin', { state: { mintUrl: resolveActiveMint(), invoice: parsed.addressOrInvoice } });
+      navigate('/send-bitcoin', {
+        state: { mintUrl: activeMint, invoice: parsed.addressOrInvoice, direct: true },
+      });
       return;
     }
 
     if (parsed.type === 'onchain') {
       navigate('/send-bitcoin', {
         state: {
-          mintUrl: resolveActiveMint(),
+          mintUrl: activeMint,
           invoice: parsed.addressOrInvoice,
           amountSats: parsed.amountSats ?? undefined,
+          direct: true,
         },
       });
       return;
@@ -152,14 +201,16 @@ export const useScan = () => {
         setBinB64(trimmed);
         return;
       }
-      navigate('/send-bitcoin', { state: { mintUrl: resolveActiveMint(), invoice: parsed.addressOrInvoice } });
+      navigate('/send-bitcoin', {
+        state: { mintUrl: activeMint, invoice: parsed.addressOrInvoice, direct: true },
+      });
       return;
     }
 
     const parsedP2pk = !trimmed.includes('@') ? parseNoteP2pkPubkey(trimmed) : null;
     if (parsedP2pk) {
       navigate('/send-ecash', {
-        state: { mintUrl: resolveActiveMint(), ecashPubkey: parsedP2pk.compressedHex },
+        state: { mintUrl: activeMint, ecashPubkey: parsedP2pk.compressedHex },
       });
       return;
     }

@@ -37,6 +37,26 @@ export function createInvoice(amount: number, mint: string, description: string,
   return { id, amount, mint, qr };
 }
 
+/** Create a reusable amountless NUT-18 Cashu payment request (`creqA…`) for any-amount receives. */
+export function createOpenCashuRequest(mint: string, pubkey: string, relays: string[]): string {
+  if (new URL(mint).protocol !== 'https:') throw new Error('Select an HTTPS mint for this request.');
+  if (!relays.length || relays.some(relay => new URL(relay).protocol !== 'wss:')) {
+    throw new Error('No secure delivery relay is available.');
+  }
+  const nprofile = nip19.nprofileEncode({ pubkey, relays });
+  return encodeInvoiceRequest(
+    new PaymentRequest(
+      [{ type: PaymentRequestTransportType.NOSTR, target: nprofile, tags: [['n', '17']] }],
+      undefined,
+      undefined,
+      'sat',
+      [mint],
+      undefined,
+      false,
+    ),
+  );
+}
+
 export function invoicePayloadToken(content: string, invoice: EcashInvoice): string {
   if (content.length > 100000) throw new InvoiceMessageError('Payment message is too large.');
   const payload = JSON.parse(content);
@@ -51,7 +71,7 @@ export function invoicePayloadToken(content: string, invoice: EcashInvoice): str
       throw new InvoiceMessageError('Invalid payment proof.');
     }
     total += amount;
-    return { ...proof, amount };
+    return { ...proof, amount: amount as unknown as Proof['amount'] };
   });
   if (!Number.isSafeInteger(total) || total < invoice.amount) throw new InvoiceMessageError('Payment is below the requested amount.');
   return getEncodedToken({ mint: invoice.mint, unit: 'sat', proofs });
@@ -90,4 +110,122 @@ export function decryptInvoicePayment(event: Event, secret: Uint8Array, invoice:
     if (error instanceof InvoiceMessageError) throw error;
     throw new InvoiceMessageError('The payment message does not contain a readable Cashu invoice payload.');
   }
+}
+
+export interface OpenCashuPayment {
+  token: string;
+  amount: number;
+  mint: string;
+}
+
+/**
+ * Decrypt and validate a NIP-17 Cashu payment payload sent to an open (amountless) Cashu request.
+ * Accepts any positive whole-sat amount from an accepted mint without requiring a fixed invoice ID.
+ */
+export function decryptOpenCashuPayment(
+  event: Event,
+  secret: Uint8Array,
+  acceptedMints: readonly string[],
+  recipientPubkey?: string,
+): OpenCashuPayment {
+  if (typeof event.content !== 'string' || event.content.length > 200000) {
+    throw new InvoiceMessageError('Payment message is too large.');
+  }
+  const expectedPubkey = recipientPubkey ?? getPublicKey(secret);
+  const wrap = JSON.parse(JSON.stringify(event)) as Event;
+  if (
+    wrap.kind !== 1059 ||
+    !verifyEvent(wrap) ||
+    !wrap.tags.some((tag) => tag[0] === 'p' && tag[1] === expectedPubkey)
+  ) {
+    throw new InvoiceMessageError('The encrypted payment signature or recipient is invalid.');
+  }
+  let seal: Event;
+  let message: unknown;
+  try {
+    seal = JSON.parse(decrypt(wrap.content, getConversationKey(secret, wrap.pubkey))) as Event;
+    if (seal.kind !== 13 || !verifyEvent(seal)) {
+      throw new InvoiceMessageError('The payment sender signature is invalid.');
+    }
+    message = JSON.parse(decrypt(seal.content, getConversationKey(secret, seal.pubkey)));
+  } catch (error) {
+    if (error instanceof InvoiceMessageError) throw error;
+    throw new InvoiceMessageError('Could not decrypt incoming NIP-17 payment.');
+  }
+
+  const msg = message as { kind?: unknown; pubkey?: unknown; tags?: unknown; content?: unknown } | null;
+  if (
+    !msg ||
+    typeof msg !== 'object' ||
+    msg.kind !== 14 ||
+    msg.pubkey !== seal.pubkey ||
+    !Array.isArray(msg.tags) ||
+    !msg.tags.every((tag: unknown) => Array.isArray(tag) && tag.every((v) => typeof v === 'string'))
+  ) {
+    throw new InvoiceMessageError('The payment message has an invalid sender or format.');
+  }
+  const recipients = (msg.tags as string[][]).filter((tag) => tag[0] === 'p');
+  if (recipients.length && !recipients.some((tag) => tag[1] === expectedPubkey)) {
+    throw new InvoiceMessageError('The payment message is addressed to another recipient.');
+  }
+  if (typeof msg.content !== 'string' || msg.content.length > 100000) {
+    throw new InvoiceMessageError('The payment message has no readable payload.');
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(msg.content);
+  } catch {
+    throw new InvoiceMessageError('The message is not a JSON Cashu payment payload.');
+  }
+  const body = payload as { unit?: unknown; mint?: unknown; proofs?: unknown } | null;
+  if (!body || typeof body !== 'object' || body.unit !== 'sat' || typeof body.mint !== 'string') {
+    throw new InvoiceMessageError('The payment payload is missing a valid sat mint.');
+  }
+  let parsedMintUrl: URL;
+  try {
+    parsedMintUrl = new URL(body.mint);
+  } catch {
+    throw new InvoiceMessageError('Invalid mint URL in payment payload.');
+  }
+  if (parsedMintUrl.protocol !== 'https:') {
+    throw new InvoiceMessageError('Payment mint must use HTTPS.');
+  }
+  if (
+    acceptedMints.length > 0 &&
+    !acceptedMints.some((m) => normalize(m) === normalize(body.mint as string))
+  ) {
+    throw new InvoiceMessageError('Payment arrived for a mint not accepted by this request.');
+  }
+  if (!Array.isArray(body.proofs) || !body.proofs.length || body.proofs.length > 256) {
+    throw new InvoiceMessageError('Invalid payment proofs.');
+  }
+  let total = 0;
+  const proofs = body.proofs.map((proof: Proof & { amount: unknown }) => {
+    const amount =
+      typeof proof.amount === 'string' && /^[0-9]{1,16}$/.test(proof.amount)
+        ? Number(proof.amount)
+        : proof.amount;
+    if (
+      typeof amount !== 'number' ||
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      typeof proof.secret !== 'string' ||
+      proof.secret.length > 4096 ||
+      !/^[a-f0-9]{16,66}$/i.test(proof.id) ||
+      !/^(02|03)[a-f0-9]{64}$/i.test(proof.C)
+    ) {
+      throw new InvoiceMessageError('Invalid payment proof.');
+    }
+    total += amount;
+    return { ...proof, amount: amount as unknown as Proof['amount'] };
+  });
+  if (!Number.isSafeInteger(total) || total <= 0) {
+    throw new InvoiceMessageError('Payment has no positive sat amount.');
+  }
+  return {
+    token: getEncodedToken({ mint: body.mint, unit: 'sat', proofs }),
+    amount: total,
+    mint: body.mint,
+  };
 }

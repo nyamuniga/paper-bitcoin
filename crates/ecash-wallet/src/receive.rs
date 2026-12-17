@@ -92,34 +92,62 @@ pub async fn receive_ecash_validated(
     }
 
     // Idempotency check: if we already successfully received this exact token, return early
-    for tx in &w_state.transactions {
+    // (and prune any stale Pending/deferred duplicate for the same token so History stays clean).
+    if let Some((success_amount, success_id)) = w_state.transactions.iter().find_map(|tx| {
         if tx.status == TransactionStatus::Success {
             if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
-                if expected_invoice_id.is_some()
-                    && data.invoice_id == expected_invoice_id
-                    && data.token_string != token_string
-                {
-                    return Err(anyhow!(
-                        "This invoice has already been paid by another token"
-                    ));
-                }
                 if data.token_string == token_string {
-                    if let Some(id) = expected_invoice_id.as_deref() {
-                        crate::payment_request::validate_invoice_receipt(
-                            data.invoice_id.as_deref(),
-                            id,
-                        )?;
+                    return Some((tx.amount, tx.id.clone()));
+                }
+            }
+        }
+        None
+    }) {
+        if let Some(tx) = w_state.transactions.iter().find(|t| t.id == success_id) {
+            if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
+                if let Some(id) = expected_invoice_id.as_deref() {
+                    crate::payment_request::validate_invoice_receipt(
+                        data.invoice_id.as_deref(),
+                        id,
+                    )?;
+                }
+                if let Some((mint, amount)) = invoice {
+                    crate::payment_request::validate_invoice_payment(
+                        &tx.mint_url,
+                        tx.amount,
+                        0,
+                        mint,
+                        amount,
+                    )?;
+                }
+            }
+        }
+        let before = w_state.transactions.len();
+        w_state.transactions.retain(|tx| {
+            !(tx.id != success_id
+                && tx.status != TransactionStatus::Success
+                && matches!(
+                    &tx.tx_type,
+                    TransactionType::ReceiveEcash(data) if data.token_string == token_string
+                ))
+        });
+        if w_state.transactions.len() != before {
+            w_state.normalize_proofs_for_persistence();
+            w_state.save_encrypted(path, passphrase)?;
+        }
+        return Ok(success_amount);
+    }
+
+    if let Some(inv_id) = expected_invoice_id.as_deref() {
+        for tx in &w_state.transactions {
+            if tx.status == TransactionStatus::Success {
+                if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
+                    if data.invoice_id.as_deref() == Some(inv_id) && data.token_string != token_string
+                    {
+                        return Err(anyhow!(
+                            "This invoice has already been paid by another token"
+                        ));
                     }
-                    if let Some((mint, amount)) = invoice {
-                        crate::payment_request::validate_invoice_payment(
-                            &tx.mint_url,
-                            tx.amount,
-                            0,
-                            mint,
-                            amount,
-                        )?;
-                    }
-                    return Ok(tx.amount);
                 }
             }
         }
@@ -139,43 +167,74 @@ pub async fn receive_ecash_validated(
     // Pre-filter by normalized mint URL and gross amount so unrelated historical tokens are never decoded.
     if !incoming_secrets.is_empty() {
         let normalized_incoming_mint = crate::state::normalize_mint_url(&decoded.mint_url);
-        for tx in &w_state.transactions {
-            if tx.status == TransactionStatus::Success {
+        let matched_success = w_state.transactions.iter().find_map(|tx| {
+            if tx.status != TransactionStatus::Success {
+                return None;
+            }
+            let TransactionType::ReceiveEcash(ref data) = tx.tx_type else {
+                return None;
+            };
+            if data.token_string == token_string
+                || tx.amount.saturating_add(tx.fee) != decoded.total_amount
+                || (tx.mint_url != decoded.mint_url
+                    && crate::state::normalize_mint_url(&tx.mint_url) != normalized_incoming_mint)
+            {
+                return None;
+            }
+            let prev = decode_receive_token(&data.token_string).ok()?;
+            let prev_secrets: std::collections::BTreeSet<&str> =
+                prev.input_proofs.iter().map(|p| p.secret.as_str()).collect();
+            (prev_secrets == incoming_secrets).then(|| (tx.id.clone(), tx.amount))
+        });
+
+        if let Some((success_id, success_amount)) = matched_success {
+            if let Some(tx) = w_state.transactions.iter().find(|t| t.id == success_id) {
                 if let TransactionType::ReceiveEcash(ref data) = tx.tx_type {
-                    if data.token_string != token_string
-                        && tx.amount.saturating_add(tx.fee) == decoded.total_amount
-                        && (tx.mint_url == decoded.mint_url
-                            || crate::state::normalize_mint_url(&tx.mint_url)
-                                == normalized_incoming_mint)
-                    {
-                        if let Ok(prev) = decode_receive_token(&data.token_string) {
-                            let prev_secrets: std::collections::BTreeSet<&str> = prev
-                                .input_proofs
-                                .iter()
-                                .map(|p| p.secret.as_str())
-                                .collect();
-                            if prev_secrets == incoming_secrets {
-                                if let Some(id) = expected_invoice_id.as_deref() {
-                                    crate::payment_request::validate_invoice_receipt(
-                                        data.invoice_id.as_deref(),
-                                        id,
-                                    )?;
-                                }
-                                if let Some((mint, amount)) = invoice {
-                                    crate::payment_request::validate_invoice_payment(
-                                        &tx.mint_url,
-                                        tx.amount,
-                                        0,
-                                        mint,
-                                        amount,
-                                    )?;
-                                }
-                                return Ok(tx.amount);
-                            }
-                        }
+                    if let Some(id) = expected_invoice_id.as_deref() {
+                        crate::payment_request::validate_invoice_receipt(
+                            data.invoice_id.as_deref(),
+                            id,
+                        )?;
+                    }
+                    if let Some((mint, amount)) = invoice {
+                        crate::payment_request::validate_invoice_payment(
+                            &tx.mint_url,
+                            tx.amount,
+                            0,
+                            mint,
+                            amount,
+                        )?;
                     }
                 }
             }
+            let before = w_state.transactions.len();
+            w_state.transactions.retain(|tx| {
+                if tx.id == success_id || tx.status == TransactionStatus::Success {
+                    return true;
+                }
+                let TransactionType::ReceiveEcash(ref data) = tx.tx_type else {
+                    return true;
+                };
+                if data.token_string == token_string {
+                    return false;
+                }
+                if let Ok(other) = decode_receive_token(&data.token_string) {
+                    let other_secrets: std::collections::BTreeSet<&str> = other
+                        .input_proofs
+                        .iter()
+                        .map(|p| p.secret.as_str())
+                        .collect();
+                    if other_secrets == incoming_secrets {
+                        return false;
+                    }
+                }
+                true
+            });
+            if w_state.transactions.len() != before {
+                w_state.normalize_proofs_for_persistence();
+                w_state.save_encrypted(path, passphrase)?;
+            }
+            return Ok(success_amount);
         }
     }
 
@@ -198,7 +257,7 @@ pub async fn receive_ecash_validated(
     let all_keysets = if invoice.is_some() {
         client.fetch_keysets().await?
     } else {
-        client.fetch_keysets().await.unwrap_or_default()
+        client.fetch_keysets_cached().await.unwrap_or_default()
     };
     let PreparedReceiveInput {
         mint_url,

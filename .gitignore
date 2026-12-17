@@ -32,6 +32,7 @@ qr_code_data_compression.md
 # Secrets and credentials
 .env
 .env.*
+!.env.example
 wallet.json
 *.pem
 *.key

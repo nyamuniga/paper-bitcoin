@@ -438,105 +438,124 @@ pub async fn check_transaction_network(
 
     match &tx.tx_type {
         TransactionType::Melt(melt_data) => {
-            let mut ys = Vec::new();
-            for p in &melt_data.proofs {
-                let y = ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes()));
-                ys.push(y);
-            }
+            // 1. Query the authoritative melt quote first so a PAID invoice is always
+            // recognized immediately even if proof states lag or proofs are empty.
+            let mut quote_state = String::new();
+            let mut quote_not_found = false;
 
-            let states = client.check_state(&ys).await?;
-            let any_pending = ys
-                .iter()
-                .any(|y| states.get(y).map(String::as_str) == Some("PENDING"));
-            let any_spent = ys
-                .iter()
-                .any(|y| states.get(y).map(String::as_str) == Some("SPENT"));
-            let all_unspent = !ys.is_empty()
-                && ys
-                    .iter()
-                    .all(|y| states.get(y).map(String::as_str) == Some("UNSPENT"));
-
-            if any_spent || any_pending {
-                let resp = client
+            if !melt_data.quote_id.is_empty() {
+                if let Ok(resp) = client
                     .http
                     .get(format!("{}/v1/melt/quote/bolt11/{}", client.url, melt_data.quote_id))
                     .send()
                     .await
-                    .context("Failed to query melt quote status")?;
-                let http_status = resp.status();
-                if http_status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || http_status.is_server_error()
                 {
-                    return Ok(TransactionDiff::NoChange);
-                }
-                if !http_status.is_success() {
-                    return Err(anyhow!("Mint returned HTTP {} for melt quote", http_status));
-                }
-                let qv = resp
-                    .json::<serde_json::Value>()
-                    .await
-                    .context("Failed to parse melt quote status")?;
-                let state_str = qv["state"].as_str().unwrap_or("").to_uppercase();
-                let has_preimage = qv["payment_preimage"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty());
-                let actually_paid = state_str == "PAID"
-                    || qv["paid"].as_bool() == Some(true)
-                    || has_preimage;
+                    let http_status = resp.status();
+                    if http_status == reqwest::StatusCode::NOT_FOUND {
+                        quote_not_found = true;
+                    } else if http_status.is_success() {
+                        if let Ok(qv) = resp.json::<serde_json::Value>().await {
+                            let state_str = qv["state"].as_str().unwrap_or("").to_uppercase();
+                            let has_preimage = qv["payment_preimage"]
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty());
+                            let actually_paid = state_str == "PAID"
+                                || qv["paid"].as_bool() == Some(true)
+                                || has_preimage;
 
-                if actually_paid {
-                    if !melt_data.change_outputs.is_empty()
-                        && !melt_data.change_blinding_sessions_hex.is_empty()
-                    {
-                        let direct_change = qv
-                            .get("change")
-                            .and_then(|v| v.as_array())
-                            .filter(|arr| !arr.is_empty());
-                        let recovered = if let Some(sigs) = direct_change {
-                            unblind_quote_signatures(
-                                &client,
-                                &melt_data.change_outputs,
-                                &melt_data.change_blinding_sessions_hex,
-                                sigs,
-                                None,
-                                trusted_keys,
-                            )
-                            .await
-                            .ok()
-                        } else if let Ok((restored_outs, restored_sigs)) =
-                            client.restore_tokens(melt_data.change_outputs.clone()).await
-                        {
-                            if !restored_sigs.is_empty() {
-                                unblind_quote_signatures(
-                                    &client,
-                                    &melt_data.change_outputs,
-                                    &melt_data.change_blinding_sessions_hex,
-                                    &restored_sigs,
-                                    Some(&restored_outs),
-                                    trusted_keys,
-                                )
-                                .await
-                                .ok()
-                            } else {
-                                None
+                            if actually_paid {
+                                if !melt_data.change_outputs.is_empty()
+                                    && !melt_data.change_blinding_sessions_hex.is_empty()
+                                {
+                                    let direct_change = qv
+                                        .get("change")
+                                        .and_then(|v| v.as_array())
+                                        .filter(|arr| !arr.is_empty());
+                                    let recovered = if let Some(sigs) = direct_change {
+                                        unblind_quote_signatures(
+                                            &client,
+                                            &melt_data.change_outputs,
+                                            &melt_data.change_blinding_sessions_hex,
+                                            sigs,
+                                            None,
+                                            trusted_keys,
+                                        )
+                                        .await
+                                        .ok()
+                                    } else if let Ok((restored_outs, restored_sigs)) =
+                                        client.restore_tokens(melt_data.change_outputs.clone()).await
+                                    {
+                                        if !restored_sigs.is_empty() {
+                                            unblind_quote_signatures(
+                                                &client,
+                                                &melt_data.change_outputs,
+                                                &melt_data.change_blinding_sessions_hex,
+                                                &restored_sigs,
+                                                Some(&restored_outs),
+                                                trusted_keys,
+                                            )
+                                            .await
+                                            .ok()
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(change_proofs) = recovered.filter(|p| !p.is_empty()) {
+                                        return Ok(TransactionDiff::MeltSuccessWithChange(change_proofs));
+                                    }
+                                }
+                                return Ok(TransactionDiff::StatusOnly(TransactionStatus::Success));
                             }
-                        } else {
-                            None
-                        };
-                        if let Some(change_proofs) = recovered.filter(|p| !p.is_empty()) {
-                            return Ok(TransactionDiff::MeltSuccessWithChange(change_proofs));
+                            quote_state = state_str;
                         }
                     }
-                    Ok(TransactionDiff::StatusOnly(TransactionStatus::Success))
-                } else if any_pending || state_str == "PENDING" {
-                    Ok(TransactionDiff::NoChange)
-                } else if any_spent && (state_str == "UNPAID" || state_str == "FAILED") {
-                    Ok(TransactionDiff::StatusOnly(TransactionStatus::FailedMintError))
-                } else {
-                    Ok(TransactionDiff::NoChange)
                 }
-            } else if all_unspent {
+            }
+
+            // 2. Quote is not yet confirmed PAID; inspect input proof states at the mint.
+            let ys: Vec<String> = melt_data
+                .proofs
+                .iter()
+                .map(|p| ecash_core::dhke::point_to_hex(&ecash_core::dhke::hash_to_curve(p.secret.as_bytes())))
+                .collect();
+
+            if ys.is_empty() {
+                return Ok(TransactionDiff::NoChange);
+            }
+
+            let states = client.check_state(&ys).await?;
+            let any_pending = ys.iter().any(|y| {
+                states
+                    .get(y)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("PENDING"))
+            });
+            let any_spent = ys.iter().any(|y| {
+                states
+                    .get(y)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("SPENT"))
+            });
+            let all_spent = ys.iter().all(|y| {
+                states
+                    .get(y)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("SPENT"))
+            });
+            let all_unspent = ys.iter().all(|y| {
+                states
+                    .get(y)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("UNSPENT"))
+            });
+
+            if all_unspent && quote_state != "PENDING" {
                 Ok(TransactionDiff::MeltFailed(melt_data.proofs.clone()))
+            } else if any_pending || quote_state == "PENDING" {
+                Ok(TransactionDiff::NoChange)
+            } else if all_spent && quote_not_found {
+                // Mint purged the completed melt quote after settling the invoice.
+                Ok(TransactionDiff::StatusOnly(TransactionStatus::Success))
+            } else if any_spent && (quote_state == "UNPAID" || quote_state == "FAILED") {
+                Ok(TransactionDiff::StatusOnly(TransactionStatus::FailedMintError))
             } else {
                 Ok(TransactionDiff::NoChange)
             }

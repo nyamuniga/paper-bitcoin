@@ -17,9 +17,11 @@ import {
   extractUsernameHandle,
   normalizeLightningAddress,
 } from '../services/nostrAddress';
+import { openOpenCashuInbox } from '../services/invoiceInbox';
+import { DEFAULT_INVOICE_RELAYS } from '../services/savedEcashInvoices';
 import { toast } from 'react-hot-toast';
 
-const CLAIM_INTERVAL_MS = 60_000; // Poll every 60 seconds
+const CLAIM_INTERVAL_MS = 15_000; // Poll every 15 seconds while foregrounded
 
 // ─── Module-level singletons ──────────────────────────────────────────────────
 // These ensure the claim loop, Nostr subscription, and visibility listener
@@ -29,6 +31,108 @@ let globalIsClaiming = false;
 let globalClaimLoopInitialized = false;
 let globalNostrInitStarted = false;
 let globalPrivateKey: string | null = null;
+let globalClaimOnceFn: (() => Promise<boolean>) | null = null;
+let globalOpenCashuInbox: { close: () => void } | null = null;
+let globalOpenCashuRelays: string[] = [...DEFAULT_INVOICE_RELAYS];
+const openCashuRelayListeners = new Set<(relays: string[]) => void>();
+const openCashuReceivedListeners = new Set<(amount: number) => void>();
+const lightningAddressReceivedListeners = new Set<(amount: number) => void>();
+const claimedOpenCashuTokens = new Set<string>();
+const CLAIMED_OPEN_CASHU_STORAGE_KEY = 'bitnotes_claimed_open_cashu_v1';
+
+/** Non-reversible fingerprint so bearer tokens are never persisted in localStorage. */
+function openCashuTokenKey(token: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < token.length; i++) {
+    const c = token.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16)}_${h2.toString(16)}_${token.length}`;
+}
+
+function hydrateClaimedOpenCashuTokens(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(CLAIMED_OPEN_CASHU_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && item) claimedOpenCashuTokens.add(item);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function persistClaimedOpenCashuTokens(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      CLAIMED_OPEN_CASHU_STORAGE_KEY,
+      JSON.stringify(Array.from(claimedOpenCashuTokens)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+hydrateClaimedOpenCashuTokens();
+
+export function triggerLightningAddressClaim(): Promise<boolean> {
+  if (!globalClaimOnceFn) return Promise.resolve(false);
+  return globalClaimOnceFn();
+}
+
+export function subscribeLightningAddressReceived(cb: (amount: number) => void): () => void {
+  lightningAddressReceivedListeners.add(cb);
+  return () => {
+    lightningAddressReceivedListeners.delete(cb);
+  };
+}
+
+export function markOpenCashuTokenClaimed(token: string): void {
+  if (!token) return;
+  const key = openCashuTokenKey(token);
+  if (claimedOpenCashuTokens.has(key)) return;
+  if (claimedOpenCashuTokens.size >= 200) {
+    const oldest = claimedOpenCashuTokens.values().next().value;
+    if (oldest) claimedOpenCashuTokens.delete(oldest);
+  }
+  claimedOpenCashuTokens.add(key);
+  persistClaimedOpenCashuTokens();
+}
+
+export function getOpenCashuRelays(): string[] {
+  return globalOpenCashuRelays;
+}
+
+export function subscribeOpenCashuRelays(cb: (relays: string[]) => void): () => void {
+  openCashuRelayListeners.add(cb);
+  return () => {
+    openCashuRelayListeners.delete(cb);
+  };
+}
+
+export function subscribeOpenCashuReceived(cb: (amount: number) => void): () => void {
+  openCashuReceivedListeners.add(cb);
+  return () => {
+    openCashuReceivedListeners.delete(cb);
+  };
+}
+
+function hexToSecretBytes(hex: string): Uint8Array | null {
+  const clean = hex.trim();
+  if (clean.length !== 64 || !/^[0-9a-fA-F]{64}$/.test(clean)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
 let globalClaimInterval: ReturnType<typeof setInterval> | null = null;
 let globalPool: SimplePool | null = null;
 let globalSub: { close: () => void } | null = null;
@@ -83,15 +187,23 @@ function setupClaimLoop(npub: string, relays: string[]) {
           }
         }
 
-        const toastId = toast.loading(`Claiming ${claimResult.count} token${claimResult.count > 1 ? 's' : ''}...`);
+        const hasActiveReceiveListener = lightningAddressReceivedListeners.size > 0;
+        const toastId = hasActiveReceiveListener
+          ? undefined
+          : toast.loading(`Claiming ${claimResult.count} token${claimResult.count > 1 ? 's' : ''}...`);
         try {
-          // Persist fetched token to encrypted wallet before claiming so a crash mid-claim never loses it.
-          await invoke<void>('save_ecash_for_later', { tokenString: claimResult.token }).catch(() => undefined);
-          await invoke<void>('receive_ecash', {tokenString: claimResult.token, nostrKey: globalPrivateKey });
+          // receive_ecash durably persists the Pending claim before swapping proofs with the mint,
+          // so we avoid a redundant extra wallet lock + encrypted disk save here.
+          const claimedSats = await invoke<number>('receive_ecash', { tokenString: claimResult.token, nostrKey: globalPrivateKey });
           lastClaimedToken = claimResult.token;
           void refreshWallet();
-          toast.success(`⚡ Received ${claimResult.count} token${claimResult.count > 1 ? 's' : ''} via Lightning Address!`, { id: toastId });
           setLastClaimTimestamp(Date.now());
+          if (lightningAddressReceivedListeners.size > 0) {
+            if (toastId) toast.dismiss(toastId);
+            lightningAddressReceivedListeners.forEach((cb) => cb(claimedSats || 0));
+          } else {
+            toast.success(`⚡ Received ${claimResult.count} token${claimResult.count > 1 ? 's' : ''} via Lightning Address!`, { id: toastId });
+          }
           return true;
         } catch (err) {
           console.error('[useNostr] Error claiming token:', err);
@@ -112,11 +224,17 @@ function setupClaimLoop(npub: string, relays: string[]) {
     }
   };
 
+  globalClaimOnceFn = claimOnce;
+
   // Claim immediately
   void claimOnce();
 
-  // Poll periodically as a fallback
-  globalClaimInterval = setInterval(() => { void claimOnce(); }, CLAIM_INTERVAL_MS);
+  // Poll periodically while foregrounded as a fallback
+  globalClaimInterval = setInterval(() => {
+    if (typeof document === 'undefined' || !document.hidden) {
+      void claimOnce();
+    }
+  }, CLAIM_INTERVAL_MS);
 
   // Fetch immediately when app is foregrounded / unlocked
   globalVisibilityHandler = () => {
@@ -159,7 +277,7 @@ function setupClaimLoop(npub: string, relays: string[]) {
           // Ignore historical backlog replayed before EOSE (startup claimOnce already ran).
           if (!eoseSettled && (event.kind === 1059 || (event.created_at ?? 0) < nowSec)) return;
           if (globalPushTimer) return;
-          // Check quickly (300ms) so fast servers settle immediately, with one follow-up if still saving.
+          // Check quickly (100ms) so fast servers settle immediately, with one follow-up if still saving.
           globalPushTimer = setTimeout(() => {
             globalPushTimer = null;
             void claimOnce().then((claimed) => {
@@ -167,20 +285,85 @@ function setupClaimLoop(npub: string, relays: string[]) {
                 globalPushFollowupTimer = setTimeout(() => {
                   globalPushFollowupTimer = null;
                   void claimOnce();
-                }, 1500);
+                }, 1000);
               }
             });
-          }, 300);
+          }, 100);
         },
       }
     );
   } catch (e) {
     console.warn('Failed to subscribe to Nostr relays:', e);
   }
+
+  // Global background listener for open (amountless) Cashu payment requests sent via NIP-17.
+  // Keeps receiving even after the user navigates away from the Receive screen (including same-wallet tests).
+  if (globalPrivateKey && !globalOpenCashuInbox) {
+    const secretBytes = hexToSecretBytes(globalPrivateKey);
+    if (secretBytes) {
+      globalOpenCashuInbox = openOpenCashuInbox(
+        secretBytes,
+        [],
+        DEFAULT_INVOICE_RELAYS,
+        (payment) => {
+          if (claimedOpenCashuTokens.has(openCashuTokenKey(payment.token))) return;
+          const trustedMints = Object.keys(useWalletStore.getState().mintBalances || {});
+          const normalizedMint = payment.mint.replace(/\/+$/, '');
+          const isTrustedMint = trustedMints.some(
+            (m) => m.replace(/\/+$/, '') === normalizedMint,
+          );
+          if (!isTrustedMint) return;
+          markOpenCashuTokenClaimed(payment.token);
+          void (async () => {
+            try {
+              const beforeSuccessIds = new Set(
+                (useWalletStore.getState().transactions || [])
+                  .filter((tx) => tx.status === 'Success')
+                  .map((tx) => tx.id),
+              );
+              const claimed = await invoke<number>('receive_ecash', {
+                tokenString: payment.token,
+                nostrKey: globalPrivateKey || undefined,
+              });
+              await refreshWallet().catch(() => undefined);
+              const hasNewSuccess = (useWalletStore.getState().transactions || []).some(
+                (tx) => tx.status === 'Success' && !beforeSuccessIds.has(tx.id),
+              );
+              if (!hasNewSuccess) return;
+              const sats = claimed || payment.amount;
+              if (openCashuReceivedListeners.size > 0) {
+                openCashuReceivedListeners.forEach((cb) => cb(sats));
+              } else {
+                toast.success(`Received ₿${sats.toLocaleString()} sats!`);
+              }
+            } catch (err: unknown) {
+              const lower = (err instanceof Error ? err.message : String(err)).toLowerCase();
+              if (!lower.includes('already spent') && !lower.includes('already redeemed')) {
+                toast.error('Cashu payment arrived and was saved in History.');
+              }
+            }
+          })();
+        },
+        (readyRelays) => {
+          if (readyRelays.length > 0) {
+            globalOpenCashuRelays = readyRelays;
+            openCashuRelayListeners.forEach((cb) => cb(readyRelays));
+          }
+        },
+      );
+      secretBytes.fill(0);
+    }
+  }
 }
 
 function teardownClaimLoop(relays: string[]) {
   globalClaimLoopInitialized = false;
+  globalClaimOnceFn = null;
+
+  if (globalOpenCashuInbox) {
+    globalOpenCashuInbox.close();
+    globalOpenCashuInbox = null;
+  }
 
   if (globalClaimInterval) {
     clearInterval(globalClaimInterval);

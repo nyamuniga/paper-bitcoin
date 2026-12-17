@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef, useId, useCallback } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowDownLeft, ArrowUpRight, ArrowRightLeft, Coins, Bitcoin, Banknote, Phone, Eye, EyeOff } from 'lucide-react';
-import { ActionMenuModal } from './ActionMenuModal';
+import { ArrowDownLeft, ArrowUpRight, ArrowRightLeft, Eye, EyeOff } from 'lucide-react';
 import { WalletMintDropdown } from './WalletMintDropdown';
 import { useWalletStore } from '../../store/wallet';
 import { useStableBalance } from '../../hooks/useStableBalance';
@@ -45,8 +44,6 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
   const [isDragging, setIsDragging] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const [showReceive, setShowReceive] = useState(false);
-  const [showSend, setShowSend] = useState(false);
   const [showMintDropdown, setShowMintDropdown] = useState(false);
   const [isClosingDropdown, setIsClosingDropdown] = useState(false);
 
@@ -555,107 +552,22 @@ export const WalletBalanceCard: React.FC<WalletBalanceCardProps> = ({ balance, m
       {/* Action buttons */}
       <div className="flex items-center gap-4 sm:gap-4 mt-4">
         <button
-          onClick={() => setShowReceive(true)}
+          type="button"
+          onClick={() => navigate('/receive', { state: { mintUrl: activeMint } })}
           className="flex-1 h-[48px] sm:h-[54px] rounded-2xl bg-[#0c1b14] hover:bg-[#12261d] border border-[#183325] flex items-center justify-center gap-1.5 sm:gap-2 text-[#f7f4eb] font-display-hero text-[13px] sm:text-[15px] font-bold active:scale-95 transition-all duration-200 cursor-pointer tracking-wide"
         >
           <ArrowDownLeft size={16} className="sm:w-[18px] sm:h-[18px] text-[#f2a93b] stroke-[2.5] flex-shrink-0" />
           <span className="font-bold">Receive</span>
         </button>
         <button
-          onClick={() => setShowSend(true)}
+          type="button"
+          onClick={() => navigate('/send', { state: { mintUrl: activeMint } })}
           className="flex-1 h-[48px] sm:h-[54px] rounded-2xl bg-[#0c1b14] hover:bg-[#12261d] border border-[#183325] flex items-center justify-center gap-1.5 sm:gap-2 text-[#f7f4eb] font-display-hero text-[13px] sm:text-[15px] font-bold active:scale-95 transition-all duration-200 cursor-pointer tracking-wide"
         >
           <ArrowUpRight size={16} className="sm:w-[18px] sm:h-[18px] text-[#f2a93b] stroke-[2.5] flex-shrink-0" />
           <span className="font-bold">Send</span>
         </button>
       </div>
-
-      {showReceive && (
-        <ActionMenuModal
-          title="Receive"
-          subtitle="Choose how to receive"
-          onClose={() => setShowReceive(false)}
-          options={[
-            {
-              label: 'Ecash',
-              description: 'Claim an ecash token',
-              icon: <Coins size={20} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                if (!activeMint && mintUrls.length === 0) return;
-                navigate('/receive-ecash', { state: { mintUrl: activeMint } });
-              },
-            },
-            {
-              label: 'Bitcoin',
-              description: 'Lightning or on-chain',
-              icon: <Bitcoin size={25} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                if (!activeMint && mintUrls.length === 0) return;
-                navigate('/receive-bitcoin', { state: { mintUrl: activeMint } });
-              },
-            },
-            {
-              label: 'Mobile Money',
-              description: 'Top up via MoMo',
-              icon: <Phone size={20} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                navigate('/top-up', { state: { mintUrl: activeMint } });
-              },
-            },
-          ]}
-        />
-      )}
-
-      {showSend && (
-        <ActionMenuModal
-          title="Send"
-          subtitle="Choose how to send"
-          onClose={() => setShowSend(false)}
-          options={[
-            {
-              label: 'Paper Note',
-              description: 'Print a physical note',
-              icon: <Banknote size={22} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                navigate('/issue');
-              },
-            },
-            {
-              label: 'Ecash',
-              description: 'Instant & private',
-              icon: <Coins size={20} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                if (!activeMint && mintUrls.length === 0) return;
-                navigate('/send-ecash', { state: { mintUrl: activeMint } });
-              },
-            },
-            {
-              label: 'Bitcoin',
-              description: 'Lightning or on-chain',
-              icon: <Bitcoin size={25} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                if (!activeMint && mintUrls.length === 0) return;
-                navigate('/send-bitcoin', { state: { mintUrl: activeMint } });
-              },
-            },
-            {
-              label: 'Mobile Money',
-              description: 'Withdraw to MoMo',
-              icon: <Phone size={20} />,
-              colorClass: 'bg-primary/20 text-primary',
-              onClick: () => {
-                navigate('/cash-out', { state: { mintUrl: activeMint } });
-              },
-            },
-          ]}
-        />
-      )}
     </section>
   );
 };

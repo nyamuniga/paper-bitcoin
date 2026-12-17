@@ -16,6 +16,8 @@ import { SovereignStampOverlay, StampPaymentStatus } from '../../components/shar
 import { FullScreenLoader } from '../../components/shared/FullScreenLoader';
 import { parseReceivedTokenPreview } from '../../services/receivedTokenPreview';
 import { readClipboardText, writeClipboardText } from '../../utils/clipboard';
+import { shareContent } from '../../utils/share';
+import { NPUB_DOMAIN } from '../../constants.local';
 import { useBottomSheet } from '../../hooks/useBottomSheet';
 import { EcashReceiveInvoice } from '../../components/home/EcashReceiveInvoice';
 import { EcashRequestPayment } from '../../components/home/EcashRequestPayment';
@@ -245,6 +247,40 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     }
   };
 
+  const handleShareToken = async () => {
+    if (!token) return;
+    try {
+      const outcome = await shareContent({
+        title: 'BitNotes Ecash',
+        text: token,
+      });
+      if (outcome === 'copied') {
+        setCopied(true);
+        toast.success('Token copied to share!');
+        setTimeout(() => setCopied(false), 2000);
+      }
+    } catch {
+      toast.error('Failed to share token');
+    }
+  };
+
+  const handleShareLink = async () => {
+    if (!token) return;
+    const cashLink = `https://${NPUB_DOMAIN}/claim#token=${encodeURIComponent(token)}`;
+    try {
+      const outcome = await shareContent({
+        title: 'BitNotes Cash Link',
+        text: `Claim ₿${parsedAmount.toLocaleString()} with BitNotes`,
+        url: cashLink,
+      });
+      if (outcome === 'copied') {
+        toast.success('Cash link copied!');
+      }
+    } catch {
+      toast.error('Failed to share link');
+    }
+  };
+
   const handleReceive = async () => {
     if (!receivePreview || savingToken) return;
     let trimmed = receivePreview.token;
@@ -376,6 +412,14 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
         resetSend();
         setScannedRequest(text);
         setActiveTab('send');
+      } else if (activeTab === 'send') {
+        const parsedPubkey = parseNoteP2pkPubkey(text.trim());
+        if (parsedPubkey) {
+          setPubkey(parsedPubkey.compressedHex);
+          toast.success('Pubkey scanned');
+        } else {
+          handleTokenInput(text);
+        }
       } else {
         handleTokenInput(text);
       }
@@ -383,36 +427,70 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
     }
   };
 
+  const applyPubkeyInput = (raw: string) => {
+    let val = raw.trim();
+    if (val.startsWith('npub')) {
+      try {
+        const decoded = nip19.decode(val);
+        if (decoded.type === 'npub') {
+          let hex = decoded.data as string;
+          if (hex.length === 64) hex = `02${hex}`;
+          val = hex;
+        }
+      } catch {
+        /* Ignore invalid partial npub while typing. */
+      }
+    } else if (val.length === 64) {
+      val = `02${val}`;
+    }
+    setPubkey(val);
+  };
+
   const pubkeyField = (
     <div className="ecash-pubkey-field flex flex-col gap-1">
       <label htmlFor="ecash-lock-pubkey" className="text-[11px] font-label-caps text-on-surface-variant ml-1">
         Lock to Pubkey (Optional)
       </label>
-      <input
-        id="ecash-lock-pubkey"
-        type="text"
-        value={pubkey}
-        onChange={(e) => {
-          let val = e.target.value.trim();
-          if (val.startsWith('npub')) {
-            try {
-              const decoded = nip19.decode(val);
-              if (decoded.type === 'npub') {
-                let hex = decoded.data as string;
-                if (hex.length === 64) hex = `02${hex}`;
-                val = hex;
+      <div className="ecash-field flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-xl transition-colors">
+        <input
+          id="ecash-lock-pubkey"
+          type="text"
+          value={pubkey}
+          onChange={(e) => applyPubkeyInput(e.target.value)}
+          placeholder="npub1... or hex pubkey"
+          className="flex-1 min-w-0 bg-transparent border-0 py-1.5 text-[13px] text-on-surface placeholder:text-on-surface-variant/50 focus:outline-none focus-visible:outline-none"
+        />
+        {pubkey ? (
+          <button
+            type="button"
+            onClick={() => setPubkey('')}
+            aria-label="Clear pubkey"
+            title="Clear"
+            className="w-7 h-7 shrink-0 rounded-lg text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <X size={15} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const text = await readClipboardText();
+                if (!text || !text.trim()) {
+                  toast.error('Clipboard is empty');
+                  return;
+                }
+                applyPubkeyInput(text);
+              } catch {
+                toast.error('Could not read clipboard');
               }
-            } catch {
-              /* Ignore invalid partial npub while typing. */
-            }
-          } else if (val.length === 64) {
-            val = `02${val}`;
-          }
-          setPubkey(val);
-        }}
-        placeholder="npub1... or hex pubkey"
-        className="ecash-field w-full py-2.5 px-3 rounded-xl text-[13px] transition-colors"
-      />
+            }}
+            className="px-2 py-1 shrink-0 text-[12px] font-semibold text-primary hover:opacity-80 bg-transparent border-0 transition-opacity cursor-pointer"
+          >
+            Paste
+          </button>
+        )}
+      </div>
     </div>
   );
 
@@ -445,8 +523,20 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
 
       {page ? (
         <PageHeader
-          title={activeTab === 'receive' ? 'Receive ecash' : 'Send ecash'}
-          subtitle={activeTab === 'receive' ? 'Request ecash or scan a token' : 'Create an ecash token to share'}
+          title={
+            activeTab === 'receive'
+              ? 'Receive ecash'
+              : requestBusy
+                ? 'Pay Cashu Invoice'
+                : 'Send ecash'
+          }
+          subtitle={
+            activeTab === 'receive'
+              ? 'Request ecash or scan a token'
+              : requestBusy
+                ? 'Send ecash to this request'
+                : 'Create an ecash token to share'
+          }
           onBack={onClose}
           sticky={false}
           className="ecash-page-header"
@@ -520,21 +610,6 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
                     }}
                   />
                 </div>
-                {activeTab === 'send' && !token && !requestBusy && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      urDecoder.reset();
-                      setShowScanner(true);
-                    }}
-                    disabled={sending || showScanner}
-                    aria-label="Scan ecash invoice"
-                    title="Scan ecash invoice"
-                    className="w-12 min-h-11 shrink-0 rounded-xl bg-surface-container-highest hover:bg-surface-bright text-primary border border-outline-variant/20 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default"
-                  >
-                    <QrCode size={20} />
-                  </button>
-                )}
                 {activeTab === 'receive' && receivedAmount === null && (
                   <button
                     type="button"
@@ -597,6 +672,15 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
                   setHasCelebratedClaim(false);
                   trackOutgoing(payment.tx_id);
                 }}
+                onSelfClaimed={(netAmount) => {
+                  setHasCelebratedClaim(true);
+                  setPaymentAmount(netAmount);
+                  setPaymentTitle('Ecash Claimed');
+                  setPaymentSubtitle('Payment delivered and settled to your wallet.');
+                  setPaymentBadgeLabel('Claimed');
+                  setPaymentStatus('success');
+                  setScannedRequest(undefined);
+                }}
               />
             )}
             {activeTab === 'send' ? (
@@ -629,6 +713,8 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
                   }}
                   onSend={() => handleSend()}
                   onCopy={handleCopy}
+                  onShareToken={handleShareToken}
+                  onShareLink={handleShareLink}
                   onFormatChange={(val) => {
                     setFormatVersion(val);
                     if (val === 'v3' && tokenV3) setToken(tokenV3);
@@ -816,8 +902,15 @@ export const EcashScreen: React.FC<EcashScreenProps> = ({
         badgeLabel={paymentBadgeLabel}
         errorMessage={paymentErrorMessage}
         onDismiss={() => {
+          const wasSuccess = paymentStatus === 'success';
           setPaymentStatus(null);
-          if (paymentStatus === 'success' && !page) onClose();
+          if (wasSuccess) {
+            if (page) {
+              navigate('/', { replace: true });
+            } else {
+              onClose();
+            }
+          }
         }}
         onRetry={lastAction}
       />

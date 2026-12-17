@@ -62,6 +62,7 @@ export const BOUNDARY_GROUPS = [
       'src/services/nostrAddress.ts',
       'src/services/nostrBackup.ts',
       'src/services/biometricAuth.ts',
+      'src/services/sendDestination.ts',
     ],
   },
   {

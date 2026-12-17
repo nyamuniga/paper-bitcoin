@@ -4,6 +4,23 @@ All notable changes to the Bitnotes / Physical Ecash project will be documented 
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-17
+
+### Added
+- **Unified Send To Page:** New single-entry **Send** flow accepting phone numbers, Lightning addresses, on-chain Bitcoin addresses, BOLT11 invoices, Cashu requests (`creqA...`), and contact names in one input, alongside quick **Send Cash Link**, **Print Paper Note**, Address Book picker, and scrollable recent contacts.
+- **Swipeable Receive From Page:** Unified **Receive** screen with a swipeable QR carousel for Lightning Address, On-Chain Bitcoin, and amountless Cashu Requests (`creqA...`), each with protocol-branded QR logos, inline Lightning username editing, centered Copy/Share/Print actions, an in-place **Create Invoice** bottom sheet, and a **Mobile Money** shortcut.
+- **Amountless Cashu Request Payments & Same-Wallet Support:** Added full flow to receive and pay open (amountless) NUT-18 Cashu requests via Nostr, including same-wallet sends.
+- **Native Share Sheet (Android & Desktop):** Added Share Token, Share Cash Link, and Copy actions on generated ecash tokens using Android's native share sheet (`NativeSharePlugin`).
+- **Website Cash Link Claim:** Recipients opening `bit-notes.com/claim#token=...` can decode and claim ecash links directly in the browser to Lightning, MTN Mobile Money (RWF), or any Cashu wallet, with a private Cash Link social preview card.
+
+### Changed
+- **Faster Lightning Sends & Receives:** Parallelized melt quotes with mint keyset/key fetches, pre-warmed mint caches on Send, pre-fetched BOLT11 melt quotes on the Lightning review screen, tightened Lightning Address claim polling (2.5s while static QR is visible, 15s foreground fallback), and removed redundant pre-claim disk writes.
+- **Streamlined Scan & Review Screens:** Simplified the Scan screen to fit any viewport height and route valid scans directly; unified Lightning and Cashu payment review screens to match the Mobile Money review layout; updated input placeholders with concrete examples.
+
+### Fixed
+- **Deferred Pending Ecash Cleanup:** Re-claiming or checking already-claimed deferred `ReceiveEcash` transactions now updates status cleanly and prunes stale duplicate `Pending` entries.
+- **On-Chain Invoice Settlement Detection:** Fixed an issue where creating an on-chain invoice on a reusable static Bitcoin address could falsely trigger an instant received overlay from prior deposits.
+
 ## [0.2.2] - 2026-12-14
 
 ### Added

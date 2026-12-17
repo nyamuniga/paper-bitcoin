@@ -1151,6 +1151,48 @@ pub async fn redeem_note(
 
 // ─── Pay Invoice ────────────────────────────────────────────────────────────────
 
+/// A BOLT11 melt quote pre-fetched while the user is on the Review screen.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PrefetchedMeltQuote {
+    pub quote_id: String,
+    pub amount: u64,
+    pub fee_reserve: u64,
+}
+
+/// Request a BOLT11 melt quote from a mint while warming its keyset/key caches in parallel.
+/// Requires no wallet lock so it can run safely while the user reviews the invoice.
+pub async fn prefetch_bolt11_melt_quote(mint_url: &str, invoice: &str) -> Result<PrefetchedMeltQuote> {
+    let client = MintClient::new(mint_url);
+    let (quote_res, _) = tokio::join!(
+        async {
+            let resp = client
+                .http
+                .post(format!("{}/v1/melt/quote/bolt11", client.url))
+                .json(&serde_json::json!({ "request": invoice, "unit": "sat" }))
+                .send()
+                .await?;
+            let qv: serde_json::Value = resp.json().await?;
+            if let Some(err) = qv.get("error").or(qv.get("detail")).and_then(|v| v.as_str()) {
+                return Err(anyhow!("{}: {}", client.url, err));
+            }
+            let quote_id = qv["quote"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("{}: Missing melt quote ID", client.url))?
+                .to_string();
+            let amount = qv["amount"].as_u64().unwrap_or(0);
+            let fee_reserve = qv["fee_reserve"].as_u64().unwrap_or(0);
+            Ok(PrefetchedMeltQuote {
+                quote_id,
+                amount,
+                fee_reserve,
+            })
+        },
+        client.fetch_keysets_and_active_keyset(false),
+    );
+    quote_res
+}
+
 pub async fn pay_invoice(state: &mut WalletState, wallet_path: &PathBuf, passphrase: &str, invoice: &str, target_mint: Option<String>) -> Result<(u64, String)> {
     pay_invoice_capped(state, wallet_path, passphrase, invoice, target_mint, None, None).await
 }
@@ -1162,14 +1204,83 @@ pub async fn pay_invoice_capped(state: &mut WalletState, wallet_path: &PathBuf, 
 
 /// Same as `pay_invoice_capped`, additionally storing an optional recipient label (e.g. Lightning Address / LNURL) on the persisted Melt record.
 pub async fn pay_invoice_capped_with_recipient(state: &mut WalletState, wallet_path: &PathBuf, passphrase: &str, invoice: &str, target_mint: Option<String>, max_total: Option<u64>, recovery_id: Option<String>, recipient: Option<String>) -> Result<(u64, String)> {
+    pay_invoice_with_prefetched_quote(state, wallet_path, passphrase, invoice, target_mint, max_total, recovery_id, recipient, None).await
+}
+
+/// Same as `pay_invoice_capped_with_recipient`, optionally reusing a melt quote that was
+/// pre-fetched on the Review screen (and parallelizing melt quote + keyset/key fetches when not).
+pub async fn pay_invoice_with_prefetched_quote(
+    state: &mut WalletState,
+    wallet_path: &PathBuf,
+    passphrase: &str,
+    invoice: &str,
+    target_mint: Option<String>,
+    max_total: Option<u64>,
+    recovery_id: Option<String>,
+    recipient: Option<String>,
+    prefetched_quote: Option<PrefetchedMeltQuote>,
+) -> Result<(u64, String)> {
     let mut selected_mint = None;
     let mut required_amt = 0;
     let mut fee_reserve = 0;
     let mut quote_id = String::new();
     let mut mint_errors = Vec::new();
+    let mut prefetched_meta: Option<(Vec<crate::client::KeysetSummary>, crate::client::KeysetInfo)> = None;
 
-    let mints_to_check: Vec<String> = if let Some(m) = target_mint {
-        vec![m]
+    // Fast-path when target_mint is known (all UI sends): either reuse a pre-fetched quote
+    // or run melt/quote + keysets + keys in parallel instead of 3 sequential HTTP round-trips.
+    if let Some(ref m) = target_mint {
+        let hub_client = MintClient::new(m);
+        if let Some(pq) = prefetched_quote.filter(|q| !q.quote_id.is_empty()) {
+            let balance: u64 = state.proofs.get(m).map(|v| v.iter().map(|p| p.amount).sum()).unwrap_or(0);
+            if balance >= pq.amount + pq.fee_reserve {
+                required_amt = pq.amount;
+                fee_reserve = pq.fee_reserve;
+                quote_id = pq.quote_id;
+                selected_mint = Some(m.clone());
+            } else {
+                mint_errors.push(format!("{}: Insufficient balance (Have {}, Need {})", m, balance, pq.amount + pq.fee_reserve));
+            }
+        } else {
+            let (quote_resp, meta_res) = tokio::join!(
+                hub_client
+                    .http
+                    .post(format!("{}/v1/melt/quote/bolt11", hub_client.url))
+                    .json(&serde_json::json!({ "request": invoice, "unit": "sat" }))
+                    .send(),
+                hub_client.fetch_keysets_and_active_keyset(max_total.is_some()),
+            );
+
+            if let Ok(meta) = meta_res {
+                prefetched_meta = Some(meta);
+            }
+
+            if let Ok(resp) = quote_resp {
+                if let Ok(qv) = resp.json::<serde_json::Value>().await {
+                    if qv.get("error").is_none() && qv.get("detail").is_none() {
+                        required_amt = qv["amount"].as_u64().unwrap_or(0);
+                        fee_reserve = qv["fee_reserve"].as_u64().unwrap_or(0);
+                        if let Some(q) = qv["quote"].as_str() {
+                            quote_id = q.to_string();
+                        }
+
+                        let balance: u64 = state.proofs.get(m).map(|v| v.iter().map(|p| p.amount).sum()).unwrap_or(0);
+                        if balance >= required_amt + fee_reserve {
+                            selected_mint = Some(m.clone());
+                        } else {
+                            mint_errors.push(format!("{}: Insufficient balance (Have {}, Need {})", m, balance, required_amt + fee_reserve));
+                        }
+                    } else {
+                        let err_msg = qv.get("error").or(qv.get("detail")).and_then(|v| v.as_str()).unwrap_or("Unknown error");
+                        mint_errors.push(format!("{}: {}", m, err_msg));
+                    }
+                } else {
+                    mint_errors.push(format!("{}: Invalid JSON response", m));
+                }
+            } else {
+                mint_errors.push(format!("{}: Network error", m));
+            }
+        }
     } else {
         let invoice_sats = crate::invoice::parse_bolt11_sats(invoice)
             .ok()
@@ -1196,50 +1307,48 @@ pub async fn pay_invoice_capped_with_recipient(state: &mut WalletState, wallet_p
             .collect();
         // Probe highest-balance mints first to avoid unnecessary quote RTTs on dust mints.
         funded.sort_by(|a, b| b.1.cmp(&a.1));
-        funded.into_iter().map(|(m, _)| m).collect()
-    };
+        let mints_to_check: Vec<String> = funded.into_iter().map(|(m, _)| m).collect();
 
-    for mint in &mints_to_check {
-        let client = MintClient::new(mint);
-        let resp = client.http.post(format!("{}/v1/melt/quote/bolt11", client.url))
-            .json(&serde_json::json!({ "request": invoice, "unit": "sat" })).send().await;
+        for mint in &mints_to_check {
+            let client = MintClient::new(mint);
+            let resp = client.http.post(format!("{}/v1/melt/quote/bolt11", client.url))
+                .json(&serde_json::json!({ "request": invoice, "unit": "sat" })).send().await;
 
-        if let Ok(resp) = resp {
-            if let Ok(qv) = resp.json::<serde_json::Value>().await {
-                if qv.get("error").is_none() && qv.get("detail").is_none() {
-                    required_amt = qv["amount"].as_u64().unwrap_or(0);
-                    fee_reserve = qv["fee_reserve"].as_u64().unwrap_or(0);
-                    if let Some(q) = qv["quote"].as_str() {
-                        quote_id = q.to_string();
-                    }
+            if let Ok(resp) = resp {
+                if let Ok(qv) = resp.json::<serde_json::Value>().await {
+                    if qv.get("error").is_none() && qv.get("detail").is_none() {
+                        required_amt = qv["amount"].as_u64().unwrap_or(0);
+                        fee_reserve = qv["fee_reserve"].as_u64().unwrap_or(0);
+                        if let Some(q) = qv["quote"].as_str() {
+                            quote_id = q.to_string();
+                        }
 
-                    let balance: u64 = state.proofs.get(mint).map(|v| v.iter().map(|p| p.amount).sum()).unwrap_or(0);
-                    if balance >= required_amt + fee_reserve {
-                        selected_mint = Some(mint.clone());
-                        break;
+                        let balance: u64 = state.proofs.get(mint).map(|v| v.iter().map(|p| p.amount).sum()).unwrap_or(0);
+                        if balance >= required_amt + fee_reserve {
+                            selected_mint = Some(mint.clone());
+                            break;
+                        } else {
+                            mint_errors.push(format!("{}: Insufficient balance (Have {}, Need {})", mint, balance, required_amt + fee_reserve));
+                        }
                     } else {
-                        mint_errors.push(format!("{}: Insufficient balance (Have {}, Need {})", mint, balance, required_amt + fee_reserve));
+                        let err_msg = qv.get("error").or(qv.get("detail")).and_then(|v| v.as_str()).unwrap_or("Unknown error");
+                        mint_errors.push(format!("{}: {}", mint, err_msg));
                     }
                 } else {
-                    let err_msg = qv.get("error").or(qv.get("detail")).and_then(|v| v.as_str()).unwrap_or("Unknown error");
-                    mint_errors.push(format!("{}: {}", mint, err_msg));
+                    mint_errors.push(format!("{}: Invalid JSON response", mint));
                 }
             } else {
-                mint_errors.push(format!("{}: Invalid JSON response", mint));
+                mint_errors.push(format!("{}: Network error", mint));
             }
-        } else {
-            mint_errors.push(format!("{}: Network error", mint));
         }
     }
 
     let hub_mint = selected_mint.ok_or_else(|| anyhow!("Payment failed.\n{}", mint_errors.join("\n")))?;
     let hub_client = MintClient::new(&hub_mint);
-    let all_hub_keysets = if max_total.is_some() {
-        hub_client.fetch_keysets().await?
-    } else {
-        hub_client.fetch_keysets().await.unwrap_or_default()
+    let (all_hub_keysets, hub_keyset) = match prefetched_meta {
+        Some(meta) => meta,
+        None => hub_client.fetch_keysets_and_active_keyset(max_total.is_some()).await?,
     };
-    let hub_keyset = hub_client.resolve_active_keyset(&all_hub_keysets).await?;
 
     // Determine active keyset input fee rate (ppk)
     let hub_fee_ppk = all_hub_keysets.iter()

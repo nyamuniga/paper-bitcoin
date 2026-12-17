@@ -243,6 +243,8 @@ export const useHistory = () => {
       const status = await invoke<string>('check_token_spend_status', { txId });
       if (status === 'Spent') {
         toast.success('Tokens have been successfully claimed!', { id: txId });
+      } else if (status === 'SpentElsewhere') {
+        toast.error('This token was already claimed by another wallet.', { id: txId });
       } else if (status === 'Partially Spent') {
         toast.success('Some tokens were claimed, but some remain unspent.', { id: txId });
       } else {

@@ -25,12 +25,14 @@ const SendBitcoinPage = lazy(() => import('./pages/Bitcoin').then((m) => ({ defa
 const ReceiveBitcoinPage = lazy(() => import('./pages/Bitcoin').then((m) => ({ default: m.ReceiveBitcoinPage })));
 const ReceiveEcashPage = lazy(() => import('./pages/ReceiveEcash').then((m) => ({ default: m.ReceiveEcashPage })));
 const SendEcashPage = lazy(() => import('./pages/SendEcash').then((m) => ({ default: m.SendEcashPage })));
+const SendPage = lazy(() => import('./pages/Send').then((m) => ({ default: m.SendPage })));
+const ReceivePage = lazy(() => import('./pages/Receive').then((m) => ({ default: m.ReceivePage })));
 const TransferFundsPage = lazy(() => import('./pages/TransferFunds').then((m) => ({ default: m.TransferFundsPage })));
 
 
 function AppFrame({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const isFixedViewport = pathname === '/' || pathname === '/scan' || pathname === '/top-up' || pathname === '/cash-out' || pathname === '/send-bitcoin' || pathname === '/receive-bitcoin' || pathname === '/send-ecash' || pathname === '/receive-ecash' || pathname === '/convert';
+  const isFixedViewport = pathname === '/' || pathname === '/send' || pathname === '/receive' || pathname === '/scan' || pathname === '/top-up' || pathname === '/cash-out' || pathname === '/send-bitcoin' || pathname === '/receive-bitcoin' || pathname === '/send-ecash' || pathname === '/receive-ecash' || pathname === '/convert';
   const showBottomNav = BOTTOM_NAV_PATHS.has(pathname);
   return <div className={`app-frame bg-background relative z-10 flex flex-col ${isFixedViewport ? 'h-dvh min-h-0 overflow-hidden' : showBottomNav ? 'min-h-screen pb-24' : 'min-h-screen'}`}>
     {children}
@@ -67,6 +69,8 @@ export default function App() {
           <Suspense fallback={null}>
             <Routes>
               <Route path="/" element={<Home />} />
+              <Route path="/send" element={<SendPage />} />
+              <Route path="/receive" element={<ReceivePage />} />
               <Route path="/top-up" element={<TopUpPage />} />
               <Route path="/cash-out" element={<CashOutPage />} />
               <Route path="/send-bitcoin" element={<SendBitcoinPage />} />

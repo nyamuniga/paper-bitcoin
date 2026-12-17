@@ -224,27 +224,33 @@ export default function History() {
         onClose={() => setShowRestoreQuote(false)}
       />
 
-      {selectedTx && (
-        <TransactionDetailsModal
-          tx={transactions.find(tx => tx.id === selectedTx.id) ?? selectedTx}
-          onClose={() => setSelectedTx(null)}
-          onRecover={() => handleRecoverPendingTransaction(selectedTx.id)}
-          onCheckClaimed={() => handleCheckTokenSpendStatus(selectedTx.id)}
-          onRetryReceiveEcash={
-            'ReceiveEcash' in selectedTx.tx_type
-              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash?.token_string)
-              : undefined
-          }
-          onClaimSavedNote={
-            'Redeem' in selectedTx.tx_type && selectedTx.tx_type.Redeem?.claim_deferred
-              ? () => handleClaimSavedNote(selectedTx.id)
-              : undefined
-          }
-          onRetryMint={handleRetryMint}
-          onCheckIssue={(txId) => handleCheckIssue(txId, navigate)}
-          onDownloadNote={handleDownloadNote}
-        />
-      )}
+      {(() => {
+        const activeSelectedTx = selectedTx
+          ? transactions.find((tx) => tx.id === selectedTx.id) ?? null
+          : null;
+        if (!activeSelectedTx) return null;
+        return (
+          <TransactionDetailsModal
+            tx={activeSelectedTx}
+            onClose={() => setSelectedTx(null)}
+            onRecover={() => handleRecoverPendingTransaction(activeSelectedTx.id)}
+            onCheckClaimed={() => handleCheckTokenSpendStatus(activeSelectedTx.id)}
+            onRetryReceiveEcash={
+              'ReceiveEcash' in activeSelectedTx.tx_type
+                ? () => handleRetryReceiveEcash(activeSelectedTx.id, activeSelectedTx.tx_type.ReceiveEcash?.token_string)
+                : undefined
+            }
+            onClaimSavedNote={
+              'Redeem' in activeSelectedTx.tx_type && activeSelectedTx.tx_type.Redeem?.claim_deferred
+                ? () => handleClaimSavedNote(activeSelectedTx.id)
+                : undefined
+            }
+            onRetryMint={handleRetryMint}
+            onCheckIssue={(txId) => handleCheckIssue(txId, navigate)}
+            onDownloadNote={handleDownloadNote}
+          />
+        );
+      })()}
     </main>
   );
 }

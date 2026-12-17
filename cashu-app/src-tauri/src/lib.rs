@@ -1,4 +1,5 @@
 pub mod biometrics;
+pub mod native_share;
 pub mod nwc;
 mod commands;
 mod error;
@@ -57,7 +58,8 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        .plugin(biometrics::init_plugin());
+        .plugin(biometrics::init_plugin())
+        .plugin(native_share::init_plugin());
 
     builder
         .invoke_handler(tauri::generate_handler![
@@ -89,6 +91,8 @@ pub fn run() {
             commands::redeem::reclaim_issued_note,
             commands::redeem::save_note_for_later,
             commands::redeem::claim_saved_note,
+            commands::pay::warm_mint_cache,
+            commands::pay::prefetch_melt_quote,
             commands::pay::pay_invoice,
             commands::momo::momo_operations,
             commands::momo::save_momo_operations,
@@ -161,6 +165,7 @@ pub fn run() {
             commands::spark::spark_prepare_mint_from_spark,
             commands::spark::spark_complete_mint_from_spark,
             commands::spark::spark_abort_unpaid_mint_from_spark,
+            crate::native_share::share_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

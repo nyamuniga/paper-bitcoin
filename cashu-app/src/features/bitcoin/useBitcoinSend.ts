@@ -12,6 +12,7 @@ export interface BitcoinSendOptions {
   limits: OnchainLimits | null;
   initialInvoice?: string;
   initialAmountSats?: number;
+  direct?: boolean;
   readClipboard: () => Promise<string | null>;
   readValidation: (destination: string) => LnurlValidationResult | null;
   resolveLnurl: (destination: string) => Promise<{ params: LnurlPayParams | null; error: string | null } | null>;
@@ -48,9 +49,17 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
   latest.current = options;
   const initial = parseBitcoinInput(options.initialInvoice ?? '');
   const prefill = options.initialAmountSats ?? initial.amountSats;
+  const initialStep: Entry['step'] =
+    initial.type === 'onchain'
+      ? 'amount'
+      : options.direct && (initial.type === 'lnurl-pay' || initial.type === 'lnurl')
+        ? 'amount'
+        : options.direct && initial.type === 'lightning'
+          ? 'confirm'
+          : 'input';
   const [entry, setEntry] = useState<Entry>(() => ({
     destination: initial.type === 'onchain' ? initial.addressOrInvoice : options.initialInvoice ?? '',
-    amount: prefill && prefill > 0 ? String(prefill) : '', step: initial.type === 'onchain' ? 'amount' : 'input',
+    amount: prefill && prefill > 0 ? String(prefill) : '', step: initialStep,
   }));
   const input = useRef(entry);
   const mounted = useRef(false);
@@ -208,7 +217,7 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
   }, [acquire, isCurrent, release]);
 
   const payLightning = useCallback(async () => {
-    if (input.current.step !== 'input') return;
+    if (input.current.step !== 'input' && input.current.step !== 'confirm') return;
     const parsed = parseBitcoinInput(input.current.destination);
     if (parsed.type !== 'lightning' || !parsed.addressOrInvoice
       || (parsed.amountSats !== null && parsed.amountSats > latest.current.availableBalance)) return;
@@ -238,8 +247,33 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
       } catch (error) {
         if (isCurrent(token)) latest.current.onError(describe(error, 'Estimation failed'));
       } finally { release(token); }
-    } else if (params.current?.destination === parsed.addressOrInvoice) {
-      const { minSendable, maxSendable } = params.current.value;
+    } else if (parsed.type === 'lnurl' || parsed.type === 'lnurl-pay') {
+      let resolved = params.current?.destination === parsed.addressOrInvoice ? params.current.value : null;
+      if (!resolved) {
+        const validation = latest.current.readValidation(parsed.addressOrInvoice);
+        if (validation?.status === 'valid' && validation.params) {
+          resolved = { ...validation.params };
+          params.current = { destination: parsed.addressOrInvoice, value: resolved };
+        } else {
+          const token = acquire();
+          if (!token) return;
+          setFetching(true);
+          try {
+            const result = await latest.current.resolveLnurl(parsed.addressOrInvoice);
+            if (!isCurrent(token)) return;
+            if (!result?.params || result.error) {
+              latest.current.onError(result?.error || 'Invalid Lightning address');
+              return;
+            }
+            resolved = { ...result.params };
+            params.current = { destination: parsed.addressOrInvoice, value: resolved };
+          } catch (error) {
+            if (isCurrent(token)) latest.current.onError(describe(error, 'Invalid Lightning address'));
+            return;
+          } finally { release(token); }
+        }
+      }
+      const { minSendable, maxSendable } = resolved;
       const amountMsat = amount * 1000;
       const minSats = Math.ceil(minSendable / 1000);
       const maxSats = Math.floor(maxSendable / 1000);
@@ -251,7 +285,7 @@ export function useBitcoinSend(options: BitcoinSendOptions) {
         latest.current.onError(`Maximum Lightning payment is ${maxSats.toLocaleString()} sats`);
         return;
       }
-      await runPayment({ kind: 'lnurl', destination: parsed.addressOrInvoice, amountSats: amount, params: { ...params.current.value } });
+      await runPayment({ kind: 'lnurl', destination: parsed.addressOrInvoice, amountSats: amount, params: { ...resolved } });
     }
   }, [canStartOperation, acquire, isCurrent, release, runPayment, updateEntry]);
   const confirm = useCallback(async () => {

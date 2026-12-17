@@ -157,31 +157,26 @@ test('action menu shell contract and lifecycle', { timeout: 45000 }, async t => 
   });
 });
 
-for (const menu of ['Send', 'Receive']) test(`wallet card ${menu} routes`, { timeout: 45000 }, async t => {
+for (const [menu, targetPath] of [['Send', '/send'], ['Receive', '/receive']]) test(`wallet card ${menu} routes`, { timeout: 45000 }, async t => {
   const { evaluate, show, until, key } = await setup(t);
-  const routes = menu === 'Send' ? [['Paper Note', '/issue'], ['Ecash', '/send-ecash'], ['Bitcoin', '/send-bitcoin'], ['Mobile Money', '/cash-out']]
-    : [['Ecash', '/receive-ecash'], ['Bitcoin', '/receive-bitcoin'], ['Mobile Money', '/top-up']];
-  for (const [label, path] of routes) await t.test(`${label} forwards the expected route and mint`, async () => {
+  await t.test(`routes directly to ${targetPath} with active mint`, async () => {
     await show('card');
-    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(menu)}).click();true`); await wait(380);
-    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.querySelector('span')?.textContent===${JSON.stringify(label)}).click();true`);
+    await evaluate(`Array.from(document.querySelectorAll("button")).find(b=>b.textContent===${JSON.stringify(menu)}).click();true`);
     await until('!!document.getElementById("destination")');
-    assert.deepEqual(await evaluate('JSON.parse(document.getElementById("destination").textContent)'), { path, state: path === '/issue' ? null : { mintUrl: 'https://fixture.invalid' } });
-    await wait(300); assert.equal(await evaluate('!!document.querySelector("h2") || document.body.classList.contains("has-bottom-sheet-open")'), false);
+    assert.deepEqual(await evaluate('JSON.parse(document.getElementById("destination").textContent)'), { path: targetPath, state: { mintUrl: 'https://fixture.invalid' } });
+    await wait(50); assert.equal(await evaluate('!!document.querySelector("h2") || document.body.classList.contains("has-bottom-sheet-open")'), false);
   });
-  await t.test('native keyboard opens the menu and Escape returns to the actual card trigger', async () => {
+  await t.test(`native keyboard Enter routes directly to ${targetPath} from the card trigger`, async () => {
     await show('card');
-    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(menu)}).focus();true`);
-    await key('Enter'); await wait(380);
-    assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), `Close ${menu} menu`);
-    await key('Escape'); await until('!document.querySelector("h2")');
-    assert.equal(await evaluate('document.activeElement.textContent'), menu);
+    await evaluate(`Array.from(document.querySelectorAll("button")).find(b=>b.textContent===${JSON.stringify(menu)}).focus();true`);
+    await key('Enter');
+    await until('!!document.getElementById("destination")');
+    assert.deepEqual(await evaluate('JSON.parse(document.getElementById("destination").textContent)'), { path: targetPath, state: { mintUrl: 'https://fixture.invalid' } });
   });
-  await t.test('missing mint retains the existing guarded callback and dismissal', async () => {
+  await t.test(`missing mint still enters ${targetPath} with null mintUrl`, async () => {
     await show('card&empty');
-    await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent===${JSON.stringify(menu)}).click();true`); await wait(380);
-    await evaluate('Array.from(document.querySelectorAll("button")).find(b=>b.querySelector("span")?.textContent==="Ecash").click();true');
-    await until('!document.querySelector("h2")');
-    assert.equal(await evaluate('!!document.getElementById("destination")'), false);
+    await evaluate(`Array.from(document.querySelectorAll("button")).find(b=>b.textContent===${JSON.stringify(menu)}).click();true`);
+    await until('!!document.getElementById("destination")');
+    assert.deepEqual(await evaluate('JSON.parse(document.getElementById("destination").textContent)'), { path: targetPath, state: { mintUrl: null } });
   });
 });
