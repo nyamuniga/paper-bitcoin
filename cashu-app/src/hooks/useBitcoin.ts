@@ -78,6 +78,7 @@ export const useBitcoin = (mintUrl?: string) => {
       const message = e instanceof Error ? e.message : String(e);
       if (!opts?.silent) toast.error(`Payment failed: ${message}`);
       opts?.onError?.(message);
+      void refreshWallet().catch(() => {});
       return false;
     } finally {
       setPaying(false);

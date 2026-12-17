@@ -761,29 +761,43 @@ impl MintClient {
             req["outputs"] = serde_json::Value::Array(outs);
         }
 
-        let mv: serde_json::Value = match self.http.post(format!("{}/v1/melt/bolt11", self.url))
-            .timeout(std::time::Duration::from_secs(120))
-            .json(&req).send().await
-        {
+        let post_result = self.http.post(format!("{}/v1/melt/bolt11", self.url))
+            .timeout(std::time::Duration::from_secs(45))
+            .json(&req)
+            .send()
+            .await;
+
+        let parsed_mv: Result<serde_json::Value, String> = match post_result {
             Ok(resp) => {
                 let status = resp.status();
-                if let Ok(v) = resp.json::<serde_json::Value>().await {
-                    v
+                if status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT {
+                    Err(format!("HTTP {}", status))
                 } else {
-                    return Err(anyhow!("Failed to parse JSON response from {} (status {})", self.url, status));
+                    match resp.json::<serde_json::Value>().await {
+                        Ok(v) => Ok(v),
+                        Err(err) => Err(format!("Failed to parse JSON response (status {}): {}", status, err)),
+                    }
                 }
             }
-            Err(e) => {
-                println!("[MintClient] POST /v1/melt/bolt11 error: {:?}. Checking quote {} status directly...", e, qid);
+            Err(e) => Err(format!("{:?}", e)),
+        };
+
+        let mv: serde_json::Value = match parsed_mv {
+            Ok(v) => v,
+            Err(err_desc) => {
+                println!("[MintClient] POST /v1/melt/bolt11 uncertain ({}). Checking quote {} status directly...", err_desc, qid);
                 let mut resolved_val = None;
-                for attempt in 1..=6 {
-                    tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                const RECOVERY_DELAYS_MS: [u64; 6] = [1000, 1500, 2000, 2000, 2000, 2000];
+                for (idx, &delay_ms) in RECOVERY_DELAYS_MS.iter().enumerate() {
+                    let attempt = idx + 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                     if let Ok(resp) = self.http.get(format!("{}/v1/melt/quote/bolt11/{}", self.url, qid)).send().await {
                         if let Ok(qv) = resp.json::<serde_json::Value>().await {
                             let q_state = qv["state"].as_str().unwrap_or("").to_uppercase();
                             let q_paid = qv["paid"].as_bool().unwrap_or(false);
-                            println!("[MintClient] Quote poll attempt {}/6: state='{}', paid={}", attempt, q_state, q_paid);
-                            if q_state == "PAID" || q_paid {
+                            let q_has_preimage = qv.get("payment_preimage").and_then(|p| p.as_str()).is_some_and(|p| !p.is_empty());
+                            println!("[MintClient] Quote poll attempt {}/{}: state='{}', paid={}", attempt, RECOVERY_DELAYS_MS.len(), q_state, q_paid);
+                            if q_state == "PAID" || q_paid || q_has_preimage {
                                 resolved_val = Some(qv);
                                 break;
                             } else if q_state == "UNPAID" || q_state == "FAILED" {
@@ -794,7 +808,7 @@ impl MintClient {
                 }
                 match resolved_val {
                     Some(v) => v,
-                    None => return Err(anyhow!("Melt request to {} failed: {}. Quote {} may still be pending at the mint.", self.url, e, qid)),
+                    None => return Err(anyhow!("Melt request to {} failed: {}. Quote {} may still be pending at the mint.", self.url, err_desc, qid)),
                 }
             }
         };
