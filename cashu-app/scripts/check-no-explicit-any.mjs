@@ -37,6 +37,8 @@ export const MIGRATED_NATIVE_ADAPTERS = [
   'src/services/quoteRecoveryAdapter.ts',
   'src/services/biometricAuth.ts',
   'src/services/biometricAdapter.ts',
+  'src/services/sendDestination.ts',
+  'src/utils/share.ts',
   'src/services/updateService.ts',
   'src/hooks/useNostrBackupSync.ts',
   'src/hooks/useTransactionProcessor.ts',

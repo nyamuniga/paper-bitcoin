@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Copy, Loader2 } from 'lucide-react';
+import { Check, Copy, Link2, Loader2, Share2 } from 'lucide-react';
 import { AmountDisplay } from '../../components/shared/AmountDisplay';
 import { NumberPad } from '../../components/shared/NumberPad';
 import { useSwappableAmount } from '../../hooks/useSwappableAmount';
@@ -33,6 +33,8 @@ export interface EcashSendViewProps {
   onAmountChange: (value: string) => void;
   onSend: () => void;
   onCopy: () => void;
+  onShareToken: () => void;
+  onShareLink: () => void;
   onFormatChange: (version: 'v3' | 'v4') => void;
   onScanText: (raw: string) => void;
   onScanError: (message: string) => void;
@@ -60,6 +62,8 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
   onAmountChange,
   onSend,
   onCopy,
+  onShareToken,
+  onShareLink,
   onFormatChange,
   onScanText,
   onScanError,
@@ -180,19 +184,54 @@ export const EcashSendView: React.FC<EcashSendViewProps> = ({
             <p className="text-xl font-display-lg text-primary shrink-0">₿{parsedAmount.toLocaleString()}</p>
           </div>
 
-          <div className="w-full flex flex-col gap-2">
+          <div className="w-full flex flex-col gap-3">
             <div
               onClick={onCopy}
               className="w-full bg-surface-container-lowest p-3 rounded-lg border border-outline-variant/30 shadow-inner cursor-pointer hover:border-primary/30 transition-colors"
             >
               <p className="text-[11px] font-mono text-on-surface-variant break-all line-clamp-3 select-all">{token}</p>
             </div>
-            <button
-              onClick={onCopy}
-              className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl bg-primary/15 text-primary font-bold text-[15px] hover:bg-primary/25 transition-colors border border-primary/20 cursor-pointer"
-            >
-              {copied ? <><Check size={18} /> Copied!</> : <><Copy size={18} /> Copy Token</>}
-            </button>
+            <div className="grid grid-cols-3 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={onShareToken}
+                aria-label="Share Token"
+                className="flex flex-col items-center gap-1.5 py-1 rounded-xl group cursor-pointer"
+              >
+                <span className="w-12 h-12 rounded-full flex items-center justify-center bg-primary/15 text-primary border border-primary/25 group-hover:bg-primary/25 group-active:scale-95 transition-all">
+                  <Share2 size={20} />
+                </span>
+                <span className="text-[12px] font-semibold text-on-surface-variant group-hover:text-on-surface transition-colors">
+                  Share Token
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onShareLink}
+                aria-label="Share Link"
+                className="flex flex-col items-center gap-1.5 py-1 rounded-xl group cursor-pointer"
+              >
+                <span className="w-12 h-12 rounded-full flex items-center justify-center bg-primary/15 text-primary border border-primary/25 group-hover:bg-primary/25 group-active:scale-95 transition-all">
+                  <Link2 size={20} />
+                </span>
+                <span className="text-[12px] font-semibold text-on-surface-variant group-hover:text-on-surface transition-colors">
+                  Share Link
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onCopy}
+                aria-label={copied ? 'Copied' : 'Copy'}
+                className="flex flex-col items-center gap-1.5 py-1 rounded-xl group cursor-pointer"
+              >
+                <span className="w-12 h-12 rounded-full flex items-center justify-center bg-primary/15 text-primary border border-primary/25 group-hover:bg-primary/25 group-active:scale-95 transition-all">
+                  {copied ? <Check size={20} /> : <Copy size={20} />}
+                </span>
+                <span className="text-[12px] font-semibold text-on-surface-variant group-hover:text-on-surface transition-colors">
+                  {copied ? 'Copied!' : 'Copy'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

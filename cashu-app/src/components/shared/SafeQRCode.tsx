@@ -2,6 +2,7 @@ import React from 'react';
 import QRCode from 'react-qr-code';
 import { AlertCircle, QrCode as QrIcon } from 'lucide-react';
 import { StyledQRCode } from './StyledQRCode';
+import type { StyledQRCodeLogo } from './StyledQRCode';
 
 export type SafeQRCodeVariant = 'default' | 'styled';
 
@@ -11,6 +12,8 @@ interface SafeQRCodeProps {
   className?: string;
   fallbackText?: string;
   variant?: SafeQRCodeVariant;
+  logo?: StyledQRCodeLogo;
+  bgColor?: string;
 }
 
 interface SafeQRCodeState {
@@ -64,6 +67,8 @@ export const SafeQRCode: React.FC<SafeQRCodeProps> = ({
   className,
   fallbackText = "Use the Copy button below to share this token",
   variant = 'default',
+  logo = 'lightning',
+  bgColor,
 }) => {
   // Keep the existing conservative limit in UTF-8 bytes, not JavaScript string length.
   const byteLength = typeof value === 'string' ? new Blob([value]).size : 0;
@@ -96,7 +101,7 @@ export const SafeQRCode: React.FC<SafeQRCodeProps> = ({
       }
     >
       {variant === 'styled' ? (
-        <StyledQRCode value={value} size={size} className={className} />
+        <StyledQRCode value={value} size={size} className={className} logo={logo} bgColor={bgColor} />
       ) : (
         <QRCode value={value} size={size} className={className} />
       )}

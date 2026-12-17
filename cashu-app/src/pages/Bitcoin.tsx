@@ -24,7 +24,7 @@ function BitcoinPage({ direction }: { direction: 'send' | 'receive' }) {
     </div>
   </PaymentPageLayout>;
   return <BitcoinScreen key={direction} mintUrl={mintUrl} initialTab={direction}
-    initialInvoice={state?.invoice} initialAmountSats={state?.amountSats}
+    initialMode={state?.initialMode} initialInvoice={state?.invoice} initialAmountSats={state?.amountSats} direct={Boolean(state?.direct)}
     onClose={() => window.history.state?.idx > 0 ? navigate(-1) : navigate('/')} />;
 }
 

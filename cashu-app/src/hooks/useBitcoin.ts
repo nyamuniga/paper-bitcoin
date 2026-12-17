@@ -9,6 +9,24 @@ import {
   OnchainSendEstimate,
 } from '../services/sparkService';
 
+export interface PrefetchedMeltQuote {
+  quote_id: string;
+  amount: number;
+  fee_reserve: number;
+}
+
+export const warmMintCache = (mintUrl: string): void => {
+  if (!mintUrl) return;
+  void invoke<void>('warm_mint_cache', { mintUrl }).catch(() => {});
+};
+
+export const prefetchMeltQuote = (
+  invoice: string,
+  mintUrl: string,
+): Promise<PrefetchedMeltQuote> => {
+  return invoke<PrefetchedMeltQuote>('prefetch_melt_quote', { invoice, mintUrl });
+};
+
 interface BitcoinErrorOptions {
   silent?: boolean;
   onError?: (message: string) => void;
@@ -30,7 +48,12 @@ export const useBitcoin = (mintUrl?: string) => {
   const payInvoice = async (
     invoice: string,
     overrideMintUrl?: string,
-    opts?: { silent?: boolean; onError?: (message: string) => void; recipient?: string }
+    opts?: {
+      silent?: boolean;
+      onError?: (message: string) => void;
+      recipient?: string;
+      prefetchedQuote?: PrefetchedMeltQuote;
+    }
   ) => {
     if (isPayingRef.current) return false;
     const targetMint = overrideMintUrl || mintUrl;
@@ -38,9 +61,15 @@ export const useBitcoin = (mintUrl?: string) => {
     isPayingRef.current = true;
     setPaying(true);
     try {
-      const payload: { invoice: string; mintUrl?: string; recipient?: string } = { invoice };
+      const payload: {
+        invoice: string;
+        mintUrl?: string;
+        recipient?: string;
+        prefetchedQuote?: PrefetchedMeltQuote;
+      } = { invoice };
       if (targetMint) payload.mintUrl = targetMint;
       if (opts?.recipient) payload.recipient = opts.recipient;
+      if (opts?.prefetchedQuote) payload.prefetchedQuote = opts.prefetchedQuote;
       await invoke<void>('pay_invoice', payload);
       if (!opts?.silent) toast.success('Invoice paid successfully!');
       void refreshWallet().catch(() => {});

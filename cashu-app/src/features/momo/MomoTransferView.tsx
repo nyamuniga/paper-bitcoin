@@ -27,12 +27,14 @@ import { canSaveMomoTransaction } from '../../services/momoRecovery';
 export interface MomoTransferViewProps {
   page?: boolean;
   initialTab?: 'send' | 'receive';
+  initialPhone?: string;
   onClose: () => void;
   mintUrl?: string;
 }
 
 export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   initialTab = 'receive',
+  initialPhone = '',
   onClose,
   mintUrl: initialMintUrl = '',
   page = false,
@@ -72,7 +74,7 @@ export const MomoTransferView: React.FC<MomoTransferViewProps> = ({
   const [momoInputMode, setMomoInputMode] = useState<'rwf' | 'secondary'>('rwf');
   const [secondaryInput, setSecondaryInput] = useState('');
   const lastEmittedRwfRef = useRef<string | null>(null);
-  const [phoneNumber, setPhoneNumber] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState(initialPhone);
 
   const preferredCurrency = useCurrencyStore((s) => s.preferredCurrency);
   const rates = useCurrencyStore((s) => s.rates);

@@ -8,6 +8,7 @@ interface ReceiveTransaction { id: string; status: string; amount?: number; tx_t
 export interface BitcoinReceiveOptions {
   active: boolean;
   mintUrl: string;
+  initialMode?: BitcoinReceiveMode;
   busy: boolean;
   limits: { min_sats: number; max_sats: number } | null;
   transactions: readonly ReceiveTransaction[];
@@ -43,7 +44,7 @@ export function useBitcoinReceive(options: BitcoinReceiveOptions) {
   const outputRef = useRef<ReceiveOutput | null>(null);
   const copySequence = useRef(0);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const input = useRef({ mode: 'lightning' as BitcoinReceiveMode, amount: '' });
+  const input = useRef({ mode: (options.initialMode ?? 'lightning') as BitcoinReceiveMode, amount: '' });
   const [entry, setEntry] = useState(input.current);
   const [output, setOutput] = useState<ReceiveOutput | null>(null);
   const [requesting, setRequesting] = useState(false);

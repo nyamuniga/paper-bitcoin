@@ -1,25 +1,19 @@
-import { useState, useEffect, useId } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, BookmarkCheck, Layers, QrCode, ScanLine } from 'lucide-react';
+import { AlertTriangle, BookmarkCheck, Layers } from 'lucide-react';
 import './Scan.css';
 import { ScanNoteForm } from '../components/scan/ScanNoteForm';
-import { MyQrView } from '../components/scan/MyQrView';
 import { NoteVerificationResult } from '../components/scan/NoteVerificationResult';
 import { RedeemNoteForm } from '../components/scan/RedeemNoteForm';
 import { BatchSweepTray } from '../components/scan/BatchSweepTray';
 import { PageHeader } from '../components/shared/PageHeader';
-import { SlidingSegmentedControl } from '../components/shared/SlidingSegmentedControl';
 import { useScan } from '../hooks/useScan';
 import { describeLockAuthorization } from '../services/noteP2pk';
 import { SovereignStampOverlay, StampPaymentStatus } from '../components/shared/SovereignStampOverlay';
 import { FullScreenLoader } from '../components/shared/FullScreenLoader';
 
-type ScanTab = 'my-qr' | 'scan';
-
 export const Scan = () => {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<ScanTab>('scan');
-  const scanTabsId = useId();
   const {
     binB64,
     setBinB64,
@@ -59,13 +53,6 @@ export const Scan = () => {
   const [stampStatus, setStampStatus] = useState<StampPaymentStatus | null>(null);
   const [stampError, setStampError] = useState<string | null>(null);
 
-  const handleTabChange = (tab: ScanTab) => {
-    setActiveTab(tab);
-    if (tab !== 'scan' && showScanner) {
-      setShowScanner(false);
-    }
-  };
-
   useEffect(() => {
     if (redeemSuccess) {
       setStampStatus('success');
@@ -94,83 +81,51 @@ export const Scan = () => {
       <PageHeader
         className="scan-page-header"
         sticky={false}
-        title={noteInfo || activeTab === 'scan' ? 'Scan' : 'My QR'}
-        subtitle={
-          noteInfo || activeTab === 'scan'
-            ? 'Scan notes, Ecash, Bitcoin, or Lightning'
-            : 'Share your address to receive Lightning payments'
+        title="Scan"
+        subtitle="Scan notes, Ecash, Bitcoin, or Lightning"
+        rightAction={
+          !noteInfo ? (
+            <button
+              type="button"
+              onClick={handleToggleBatchMode}
+              aria-pressed={batchMode}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer shrink-0 ${
+                batchMode
+                  ? 'bg-primary text-on-primary border-primary'
+                  : 'bg-surface-container-high text-on-surface-variant border-outline-variant/30 hover:text-on-surface'
+              }`}
+            >
+              <Layers size={13} />
+              <span>{batchMode ? 'Batch: On' : 'Batch Sweep'}</span>
+            </button>
+          ) : undefined
         }
       />
 
-      {!noteInfo && (
-        <div className="scan-tabs-bar">
-          <SlidingSegmentedControl<ScanTab>
-            tabListId={scanTabsId}
-            ariaLabel="QR mode"
-            className="w-full"
-            options={[
-              { id: 'scan', label: 'Scan', icon: <ScanLine size={15} /> },
-              { id: 'my-qr', label: 'My QR', icon: <QrCode size={15} /> },
-            ]}
-            value={activeTab}
-            onChange={handleTabChange}
-          />
-        </div>
-      )}
-
       <div className={`scan-content ${!noteInfo ? 'scan-entry' : 'scan-results'}`}>
         {!noteInfo ? (
-          activeTab === 'my-qr' ? (
-            <div
-              role="tabpanel"
-              id={`${scanTabsId}-my-qr-panel`}
-              aria-labelledby={`${scanTabsId}-my-qr`}
-              className="flex flex-col flex-1 min-h-0 animate-tab-from-left"
-            >
-              <MyQrView />
-            </div>
-          ) : (
-            <div
-              role="tabpanel"
-              id={`${scanTabsId}-scan-panel`}
-              aria-labelledby={`${scanTabsId}-scan`}
-              className={`flex flex-col flex-1 min-h-0 animate-tab-from-right${batchMode ? ' scan-batch-active' : ''}`}
-            >
-              <div className="mb-3 flex items-center justify-end">
-                <button
-                  type="button"
-                  onClick={handleToggleBatchMode}
-                  aria-pressed={batchMode}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
-                    batchMode
-                      ? 'bg-primary text-on-primary border-primary'
-                      : 'bg-surface-container-high text-on-surface-variant border-outline-variant/30 hover:text-on-surface'
-                  }`}
-                >
-                  <Layers size={13} />
-                  <span>{batchMode ? 'Batch Sweep: On' : 'Batch Sweep'}</span>
-                </button>
-              </div>
-              <ScanNoteForm
-                showScanner={showScanner}
-                setShowScanner={setShowScanner}
-                keepScannerOpen={batchMode}
-                binB64={binB64}
-                setBinB64={setBinB64}
-                onDecode={batchMode ? handleBatchScan : handleDecode}
-                loading={loading}
-                error={error}
+          <div
+            className={`flex flex-col flex-1 min-h-0${batchMode ? ' scan-batch-active' : ''}`}
+          >
+            <ScanNoteForm
+              showScanner={showScanner}
+              setShowScanner={setShowScanner}
+              keepScannerOpen={batchMode}
+              binB64={binB64}
+              setBinB64={setBinB64}
+              onDecode={batchMode ? handleBatchScan : handleDecode}
+              loading={loading}
+              error={error}
+            />
+            {batchMode && (
+              <BatchSweepTray
+                state={batchState}
+                notice={batchNotice}
+                onClear={handleClearBatch}
+                onDone={handleCloseBatchMode}
               />
-              {batchMode && (
-                <BatchSweepTray
-                  state={batchState}
-                  notice={batchNotice}
-                  onClear={handleClearBatch}
-                  onDone={handleCloseBatchMode}
-                />
-              )}
-            </div>
-          )
+            )}
+          </div>
         ) : (
           <div className="w-full bg-surface-container-high rounded-xl p-5 sm:p-6 relative overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] border border-outline-variant/30 flex flex-col space-y-4 sm:space-y-5">
             <div className="noise-overlay"></div>

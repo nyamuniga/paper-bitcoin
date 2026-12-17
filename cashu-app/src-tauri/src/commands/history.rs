@@ -467,6 +467,46 @@ pub async fn check_token_spend_status(
             }
             total_tokens = ys.len();
             spent_tokens = ys.iter().filter(|y| states.get(*y).is_some_and(|status| status == "SPENT")).count();
+
+            if total_tokens > 0 && spent_tokens == total_tokens && tx.status == TransactionStatus::Pending {
+                let target_secrets: std::collections::BTreeSet<&str> =
+                    proofs.iter().map(|p| p.secret.as_str()).collect();
+                let (mut wallet_guard, path, passphrase) = state.lock_and_get_wallet().await?;
+                let w_state = wallet_guard.as_mut().unwrap();
+                let already_claimed_in_wallet = w_state.transactions.iter().any(|other| {
+                    if other.id == tx_id || other.status != TransactionStatus::Success {
+                        return false;
+                    }
+                    let ecash_core::types::TransactionType::ReceiveEcash(ref other_data) = other.tx_type else {
+                        return false;
+                    };
+                    if other_data.token_string == data.token_string {
+                        return true;
+                    }
+                    ecash_wallet::decode_token_string(&other_data.token_string)
+                        .ok()
+                        .is_some_and(|(_, other_proofs, _)| {
+                            let other_secrets: std::collections::BTreeSet<&str> =
+                                other_proofs.iter().map(|p| p.secret.as_str()).collect();
+                            other_secrets == target_secrets
+                        })
+                });
+
+                if already_claimed_in_wallet {
+                    w_state.transactions.retain(|t| t.id != tx_id);
+                    w_state.normalize_proofs_for_persistence();
+                    w_state.save_encrypted(&path, &passphrase)?;
+                    return Ok("Spent".to_string());
+                } else if let Some(stored) = w_state.transactions.iter_mut().find(|t| t.id == tx_id) {
+                    stored.status = TransactionStatus::Failed;
+                    if let ecash_core::types::TransactionType::ReceiveEcash(ref mut stored_data) = stored.tx_type {
+                        stored_data.claim_deferred = false;
+                    }
+                    w_state.normalize_proofs_for_persistence();
+                    w_state.save_encrypted(&path, &passphrase)?;
+                    return Ok("SpentElsewhere".to_string());
+                }
+            }
         }
         ecash_core::types::TransactionType::Send(data) => {
             // Send transactions are digital tokens with 1 mint.

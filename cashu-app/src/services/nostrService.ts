@@ -168,6 +168,9 @@ export const registerWithNpubCash = async (
   }
 };
 
+const CLAIM_FETCH_TIMEOUT_MS = 20_000;
+const CLAIM_CONNECT_TIMEOUT_MS = 8_000;
+
 /**
  * Fetch spendable token from npub.cash (v1 protocol).
  * Sends directly to the backend (Tauri fetch bypasses CORS) so the
@@ -180,6 +183,8 @@ export const fetchV1ClaimToken = async (
   // so we avoid the Cloudflare proxy host-header mismatch entirely.
   const url = `${NPUB_CASH_BACKEND_URL}/api/v1/claim`;
   const authHeader = await generateNip98AuthHeader(url, 'GET', privateKey);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), CLAIM_FETCH_TIMEOUT_MS);
 
   try {
     const response = await fetch(url, {
@@ -187,6 +192,8 @@ export const fetchV1ClaimToken = async (
       headers: {
         'Authorization': authHeader.replace(/[\r\n]/g, '').trim(),
       },
+      signal: controller.signal,
+      connectTimeout: CLAIM_CONNECT_TIMEOUT_MS,
     });
 
     if (!response.ok) {
@@ -197,7 +204,6 @@ export const fetchV1ClaimToken = async (
     const data = await response.json();
 
     if (data.error || !data.data || !data.data.token) {
-
       return null;
     }
 
@@ -206,9 +212,10 @@ export const fetchV1ClaimToken = async (
       count: data.data.count,
       totalPending: data.data.totalPending
     };
-  } catch (e) {
-
+  } catch {
     return null;
+  } finally {
+    clearTimeout(timeoutId);
   }
 };
 

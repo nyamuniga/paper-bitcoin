@@ -26,6 +26,10 @@ export const RecentTransactions: React.FC = () => {
     setSelectedTx(tx);
   };
 
+  const activeSelectedTx = selectedTx
+    ? transactions.find((tx) => tx.id === selectedTx.id) ?? null
+    : null;
+
   return (
     <section className="flex-1 min-h-0 flex flex-col gap-3 md:gap-4 overflow-hidden">
       {/* Header */}
@@ -65,15 +69,15 @@ export const RecentTransactions: React.FC = () => {
         )}
       </div>
 
-      {selectedTx && (
+      {activeSelectedTx && (
         <TransactionDetailsModal
-          tx={transactions.find((tx) => tx.id === selectedTx.id) ?? selectedTx}
+          tx={activeSelectedTx}
           onClose={() => setSelectedTx(null)}
-          onRecover={() => handleRecoverPendingTransaction(selectedTx.id)}
-          onCheckClaimed={() => handleCheckTokenSpendStatus(selectedTx.id)}
+          onRecover={() => handleRecoverPendingTransaction(activeSelectedTx.id)}
+          onCheckClaimed={() => handleCheckTokenSpendStatus(activeSelectedTx.id)}
           onRetryReceiveEcash={
-            'ReceiveEcash' in selectedTx.tx_type
-              ? () => handleRetryReceiveEcash(selectedTx.id, selectedTx.tx_type.ReceiveEcash?.token_string)
+            'ReceiveEcash' in activeSelectedTx.tx_type
+              ? () => handleRetryReceiveEcash(activeSelectedTx.id, activeSelectedTx.tx_type.ReceiveEcash?.token_string)
               : undefined
           }
           onRetryMint={handleRetryMint}

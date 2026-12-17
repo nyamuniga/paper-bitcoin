@@ -1,0 +1,476 @@
+/* ── BitNotes Cash Link Claim Experience ── */
+
+body.cashlink-active {
+    overflow: hidden;
+}
+
+body.cashlink-active > header,
+body.cashlink-active > .mobile-menu-overlay,
+body.cashlink-active > .mobile-menu-drawer {
+    display: none !important;
+}
+
+.cashlink-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background:
+        radial-gradient(circle at 20% 15%, rgba(242, 169, 59, 0.14), transparent 48%),
+        radial-gradient(circle at 80% 85%, rgba(22, 101, 52, 0.16), transparent 52%),
+        var(--bg-canvas, #f7f4eb);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: safe center;
+    padding: 1.5rem 1rem 2.5rem;
+    animation: cashlinkFadeIn 0.28s ease-out;
+}
+
+@keyframes cashlinkFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.cashlink-shell {
+    width: 100%;
+    max-width: 460px;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.cashlink-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0 0.25rem;
+}
+
+.cashlink-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    text-decoration: none;
+    color: var(--text-primary, #08140e);
+    font-weight: 700;
+    font-size: 1.05rem;
+    letter-spacing: -0.02em;
+}
+
+.cashlink-brand img {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    box-shadow: 0 2px 10px rgba(12, 27, 20, 0.15);
+}
+
+.cashlink-dismiss-btn {
+    background: rgba(12, 27, 20, 0.06);
+    border: 1px solid rgba(12, 27, 20, 0.1);
+    color: var(--text-muted, #536b5d);
+    font-family: var(--font-body);
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.45rem 0.85rem;
+    border-radius: 9999px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.cashlink-dismiss-btn:hover {
+    background: rgba(12, 27, 20, 0.11);
+    color: var(--text-primary, #08140e);
+}
+
+.cashlink-card {
+    background: var(--bg-dark-forest, #0c1b14);
+    color: var(--text-cream, #f7f4eb);
+    border-radius: 28px;
+    padding: 1.75rem 1.5rem 1.5rem;
+    border: 1px solid rgba(242, 169, 59, 0.24);
+    box-shadow:
+        0 24px 64px -16px rgba(8, 20, 14, 0.42),
+        inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    position: relative;
+    overflow: hidden;
+}
+
+.cashlink-card::before {
+    content: "";
+    position: absolute;
+    inset: 0 2rem auto;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(242, 169, 59, 0.55), transparent);
+    pointer-events: none;
+}
+
+.cashlink-badge-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.cashlink-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0.3rem 0.75rem;
+    border-radius: 9999px;
+    background: rgba(242, 169, 59, 0.14);
+    color: var(--primary-ochre-light, #f2a93b);
+    border: 1px solid rgba(242, 169, 59, 0.28);
+}
+
+.cashlink-pill--lock {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.35);
+}
+
+.cashlink-pill--success {
+    background: rgba(52, 211, 153, 0.16);
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.35);
+}
+
+.cashlink-hero {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.cashlink-amount {
+    font-family: var(--font-display);
+    font-size: clamp(2.4rem, 10vw, 3.2rem);
+    font-weight: 800;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    color: var(--primary-ochre-light, #f2a93b);
+    font-variant-numeric: tabular-nums;
+}
+
+.cashlink-subamount {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    color: rgba(247, 244, 235, 0.7);
+}
+
+.cashlink-memo {
+    margin-top: 0.35rem;
+    padding: 0.45rem 0.85rem;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.85rem;
+    color: rgba(247, 244, 235, 0.9);
+    max-width: 100%;
+    word-break: break-word;
+}
+
+.cashlink-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.7rem 0.95rem;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.8rem;
+}
+
+.cashlink-meta-label {
+    color: rgba(247, 244, 235, 0.6);
+    flex-shrink: 0;
+}
+
+.cashlink-meta-value {
+    font-family: var(--font-mono);
+    color: var(--text-cream, #f7f4eb);
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cashlink-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.cashlink-btn-primary {
+    width: 100%;
+    min-height: 50px;
+    padding: 0.85rem 1.25rem;
+    border-radius: 16px;
+    border: 0;
+    background: linear-gradient(135deg, #f2a93b, #d9922e);
+    color: #06110c;
+    font-family: var(--font-display);
+    font-size: 0.95rem;
+    font-weight: 700;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    box-shadow: 0 8px 22px -6px rgba(242, 169, 59, 0.45);
+    transition: transform 0.14s ease, opacity 0.15s ease;
+}
+
+.cashlink-btn-primary:hover:not(:disabled) {
+    opacity: 0.94;
+}
+
+.cashlink-btn-primary:active:not(:disabled) {
+    transform: scale(0.985);
+}
+
+.cashlink-btn-primary:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.cashlink-btn-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.6rem;
+}
+
+.cashlink-btn-secondary {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.65rem 0.9rem;
+    border-radius: 14px;
+    border: 1px solid rgba(242, 169, 59, 0.28);
+    background: rgba(242, 169, 59, 0.12);
+    color: var(--primary-ochre-light, #f2a93b);
+    font-family: var(--font-display);
+    font-size: 0.85rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease, transform 0.12s ease;
+}
+
+.cashlink-btn-secondary:hover {
+    background: rgba(242, 169, 59, 0.2);
+}
+
+.cashlink-btn-secondary:active {
+    transform: scale(0.98);
+}
+
+.cashlink-divider {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: rgba(247, 244, 235, 0.48);
+}
+
+.cashlink-divider::before,
+.cashlink-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.cashlink-ln-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.cashlink-momo-est {
+    font-size: 0.78rem;
+    color: rgba(247, 244, 235, 0.78);
+    text-align: center;
+    font-family: var(--font-mono);
+}
+
+.cashlink-momo-est strong {
+    color: var(--primary-ochre-light, #f2a93b);
+}
+
+.cashlink-ln-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.45rem 0.35rem 0.85rem;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    transition: border-color 0.15s ease;
+}
+
+.cashlink-ln-input-wrap:focus-within {
+    border-color: rgba(242, 169, 59, 0.65);
+}
+
+.cashlink-ln-input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    outline: none;
+    color: var(--text-cream, #f7f4eb);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    padding: 0.45rem 0;
+}
+
+.cashlink-ln-input::placeholder {
+    color: rgba(247, 244, 235, 0.42);
+}
+
+.cashlink-ln-submit {
+    flex-shrink: 0;
+    padding: 0.5rem 0.9rem;
+    border-radius: 10px;
+    border: 0;
+    background: rgba(242, 169, 59, 0.2);
+    color: var(--primary-ochre-light, #f2a93b);
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.cashlink-ln-submit:hover:not(:disabled) {
+    background: rgba(242, 169, 59, 0.32);
+}
+
+.cashlink-ln-submit:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.cashlink-status {
+    font-size: 0.8rem;
+    line-height: 1.45;
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(247, 244, 235, 0.85);
+}
+
+.cashlink-status--error {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    color: #fca5a5;
+}
+
+.cashlink-status--success {
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.3);
+    color: #6ee7b7;
+}
+
+.cashlink-token-details {
+    font-size: 0.78rem;
+    color: rgba(247, 244, 235, 0.6);
+}
+
+.cashlink-token-details summary {
+    cursor: pointer;
+    user-select: none;
+    padding: 0.2rem 0;
+}
+
+.cashlink-token-box {
+    margin-top: 0.5rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    line-height: 1.45;
+    color: rgba(247, 244, 235, 0.78);
+    word-break: break-all;
+    max-height: 110px;
+    overflow-y: auto;
+    user-select: all;
+}
+
+.cashlink-download-strip {
+    background: rgba(255, 255, 255, 0.75);
+    border: 1px solid var(--border-subtle, rgba(12, 27, 20, 0.08));
+    border-radius: 20px;
+    padding: 1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    text-align: center;
+}
+
+.cashlink-download-strip p {
+    font-size: 0.8rem;
+    color: var(--text-muted, #536b5d);
+}
+
+.cashlink-download-links {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.cashlink-dl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 9999px;
+    background: var(--bg-dark-forest, #0c1b14);
+    color: var(--text-cream, #f7f4eb);
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: opacity 0.15s ease;
+}
+
+.cashlink-dl-btn:hover {
+    opacity: 0.88;
+}
+
+.cashlink-privacy {
+    text-align: center;
+    font-size: 0.74rem;
+    color: var(--text-dim, #7d9487);
+    line-height: 1.45;
+    padding: 0 0.5rem;
+}

@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MintBalancePicker } from '../../components/shared/MintBalancePicker';
+import { MintName } from '../../components/shared/MintName';
 import { PageHeader } from '../../components/shared/PageHeader';
 import { PaymentPageLayout } from '../../components/shared/PaymentPageLayout';
 import { BitcoinSendReview, BitcoinSendConfirmation } from './BitcoinSendReview';
@@ -16,7 +17,12 @@ import { AddressBookPickerModal } from '../../components/addressBook/AddressBook
 
 import { toast } from 'react-hot-toast';
 import { useWalletStore } from '../../store/wallet';
-import { useBitcoin } from '../../hooks/useBitcoin';
+import {
+  useBitcoin,
+  warmMintCache,
+  prefetchMeltQuote,
+  type PrefetchedMeltQuote,
+} from '../../hooks/useBitcoin';
 import { useHistory } from '../../hooks/useHistory';
 
 import { SovereignStampOverlay } from '../../components/shared/SovereignStampOverlay';
@@ -30,6 +36,7 @@ import { readClipboardText, writeClipboardText } from '../../utils/clipboard';
 import { fetchLnurlPayInvoice } from '../../services/lnurlService';
 import { useLnurlValidation, validateLnurlPay } from '../../hooks/useLnurlValidation';
 import { parseBitcoinInput } from '../../utils/bitcoinValidation';
+import { formatAddressSnippet } from '../../services/sendDestination';
 import { checkHistoryTransactionStatus } from '../../services/walletReconciliationAdapter';
 import { useBottomSheet } from '../../hooks/useBottomSheet';
 import { openMempoolTx, openMempoolAddress } from '../../utils/mempool';
@@ -38,14 +45,16 @@ export interface BitcoinPaymentViewProps {
   page?: boolean;
   mintUrl: string;
   initialTab?: 'send' | 'receive';
+  initialMode?: 'lightning' | 'onchain';
   initialInvoice?: string;
   initialAmountSats?: number;
+  direct?: boolean;
   onClose: () => void;
 }
 
 type Tab = 'send' | 'receive';
 
-export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl: initialMintUrl, initialTab = 'send', initialInvoice = '', initialAmountSats, onClose, page = false }) => {
+export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl: initialMintUrl, initialTab = 'send', initialMode, initialInvoice = '', initialAmountSats, direct = false, onClose, page = false }) => {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<Tab>(initialTab);
   const [mintUrl, setMintUrl] = useState(initialMintUrl);
@@ -53,6 +62,17 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
   const [showAddressBook, setShowAddressBook] = useState(false);
   const [onchainLimits, setOnchainLimits] = useState<OnchainLimits | null>(null);
   const [received, setReceived] = useState<{ amount?: number; visible: boolean } | null>(null);
+  const [prefetchedMelt, setPrefetchedMelt] = useState<{
+    invoice: string;
+    mintUrl: string;
+    quote: PrefetchedMeltQuote | null;
+    loading: boolean;
+  } | null>(null);
+  const prefetchedMeltRef = useRef<{
+    invoice: string;
+    mintUrl: string;
+    quote: PrefetchedMeltQuote;
+  } | null>(null);
   const mintBalances = useWalletStore((s) => s.mintBalances);
   const availableBalance = mintBalances[mintUrl] || 0;
   const { transactions } = useHistory();
@@ -67,7 +87,7 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
 
   const send = useBitcoinSend({
     active: activeTab === 'send', mintUrl, availableBalance,
-    busy: bitcoinPaying || bitcoinRequesting, limits: onchainLimits, initialInvoice, initialAmountSats,
+    busy: bitcoinPaying || bitcoinRequesting, limits: onchainLimits, initialInvoice, initialAmountSats, direct,
     // Read on an action, after the live validation hook below has rendered.
     readClipboard: async () => {
       const text = await readClipboardText();
@@ -76,7 +96,14 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
     },
     readValidation: destination => destination === parsedInput.addressOrInvoice ? lnurlValidation : null,
     resolveLnurl: validateLnurlPay, fetchInvoice: fetchLnurlPayInvoice,
-    payInvoice: (invoice, mint, onError, recipient) => payInvoice(invoice, mint, { silent: true, onError, recipient }),
+    payInvoice: (invoice, mint, onError, recipient) => {
+      const cached = prefetchedMeltRef.current;
+      const prefetchedQuote =
+        cached && cached.invoice === invoice && cached.mintUrl === mint
+          ? cached.quote
+          : undefined;
+      return payInvoice(invoice, mint, { silent: true, onError, recipient, prefetchedQuote });
+    },
     estimate: (destination, amount, mint, onError) => estimateOnChain(destination, amount, mint, { silent: true, onError }),
     execute: (estimate, destination, mint, onError) => executeOnChain(estimate, destination, mint, { silent: true, onError }),
     onError: message => toast.error(message),
@@ -95,8 +122,23 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
   });
   const lnurlValidation = useLnurlValidation(isLnurlInput ? parsedInput.addressOrInvoice : null);
   const isLnurlBlocked = isLnurlInput && lnurlValidation.status !== 'valid';
+
+  // When launched directly into amount entry for a fixed-amount LNURL, prefill the fixed amount once resolved.
+  useEffect(() => {
+    if (
+      direct &&
+      sendStep === 'amount' &&
+      isLnurlInput &&
+      lnurlValidation.status === 'valid' &&
+      lnurlValidation.params &&
+      lnurlValidation.params.minSendable === lnurlValidation.params.maxSendable &&
+      !lnurlSendAmount
+    ) {
+      setLnurlSendAmount(String(Math.floor(lnurlValidation.params.minSendable / 1000)));
+    }
+  }, [direct, sendStep, isLnurlInput, lnurlValidation.status, lnurlValidation.params, lnurlSendAmount, setLnurlSendAmount]);
   const receive = useBitcoinReceive({
-    active: activeTab === 'receive', mintUrl, busy: bitcoinRequesting,
+    active: activeTab === 'receive', mintUrl, initialMode, busy: bitcoinRequesting,
     limits: onchainLimits, transactions,
     receiveLightning: (amount, mint, onError) => receiveLightning(amount, mint, { silent: true, onError }),
     receiveOnChain: (amount, mint, onError) => receiveOnChain(amount, mint, { silent: true, onError }),
@@ -210,25 +252,109 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
   };
 
   const confirmAction = <BitcoinSendConfirmation paying={paying} onConfirm={handleConfirmOnchain} />;
+  const isDirectLightningConfirm = activeTab === 'send' && sendStep === 'confirm' && parsedInput.type === 'lightning';
+
+  // Pre-warm mint keysets/keys while user is in the Send flow
+  useEffect(() => {
+    if (activeTab === 'send' && mintUrl) {
+      warmMintCache(mintUrl);
+    }
+  }, [activeTab, mintUrl]);
+
+  // Pre-fetch BOLT11 melt quote while user reviews a Lightning invoice so Pay skips /v1/melt/quote
+  useEffect(() => {
+    if (!isDirectLightningConfirm || !mintUrl || !parsedInput.addressOrInvoice) {
+      prefetchedMeltRef.current = null;
+      setPrefetchedMelt(null);
+      return;
+    }
+    const invoice = parsedInput.addressOrInvoice;
+    let cancelled = false;
+    prefetchedMeltRef.current = null;
+    setPrefetchedMelt({ invoice, mintUrl, quote: null, loading: true });
+    void prefetchMeltQuote(invoice, mintUrl)
+      .then((quote) => {
+        if (cancelled) return;
+        prefetchedMeltRef.current = { invoice, mintUrl, quote };
+        setPrefetchedMelt({ invoice, mintUrl, quote, loading: false });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        prefetchedMeltRef.current = null;
+        setPrefetchedMelt({ invoice, mintUrl, quote: null, loading: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDirectLightningConfirm, mintUrl, parsedInput.addressOrInvoice]);
+  const lightningConfirmAction = (
+    <button
+      type="button"
+      onClick={handlePayLightning}
+      disabled={paying || isInsufficient}
+      className={`bitcoin-primary bg-gradient-to-r from-primary to-primary hover:from-primary/80 hover:to-primary text-on-primary font-headline-lg-mobile text-[16px] sm:text-[18px] w-full py-4 rounded-2xl shadow-lg transition-all duration-200 flex justify-center items-center cursor-pointer ${
+        paying || isInsufficient ? 'opacity-50 cursor-not-allowed' : 'hover:opacity-90 active:scale-[0.98]'
+      }`}
+    >
+      {paying ? (
+        <Loader2 className="animate-spin w-6 h-6" />
+      ) : isInsufficient ? (
+        'Insufficient Balance'
+      ) : parsedInput.amountSats ? (
+        `Pay ₿${parsedInput.amountSats.toLocaleString()}`
+      ) : (
+        'Pay Lightning Invoice'
+      )}
+    </button>
+  );
 
   const receiveEntry = activeTab === 'receive' && !receiveSuccess && !receiveInvoice && !boardingAddress;
   const amountEntry = activeTab === 'send' && sendStep === 'amount';
   const back = () => {
-    if (activeTab === 'send' && sendStep !== 'input') send.back();
-    else handleClose();
+    if (activeTab === 'send') {
+      if (direct && (sendStep === 'amount' || isDirectLightningConfirm)) {
+        handleClose();
+        return;
+      }
+      if (sendStep !== 'input') {
+        send.back();
+        return;
+      }
+    }
+    handleClose();
   };
   const renderContent = (content: React.ReactNode) => page ? (
     <PaymentPageLayout
       className={`bitcoin-page ${receiveEntry ? "bitcoin-receive-entry" : amountEntry ? "bitcoin-send-amount" : activeTab === 'send' && sendStep === 'input' ? "bitcoin-send-input" : ""}`}
       bodyClassName="bitcoin-page-content"
       bodyLabel="Bitcoin payment"
-      footer={activeTab === 'send' && sendStep === 'confirm' && onchainEstimate
-        ? <div className="bitcoin-actions">{confirmAction}</div>
-        : undefined}
+      footer={
+        activeTab === 'send' && sendStep === 'confirm' && onchainEstimate
+          ? <div className="bitcoin-actions">{confirmAction}</div>
+          : isDirectLightningConfirm
+            ? <div className="bitcoin-actions">{lightningConfirmAction}</div>
+            : undefined
+      }
       header={
         <PageHeader
-          title={activeTab === 'send' ? sendStep === 'confirm' ? 'Review Bitcoin send' : 'Send Bitcoin' : 'Receive Bitcoin'}
-          subtitle={activeTab === 'send' ? sendStep === 'confirm' ? 'Check the destination, amount and fees' : 'Pay a Lightning invoice or Bitcoin address' : 'Create a Lightning invoice or Bitcoin deposit'}
+          title={
+            activeTab === 'send'
+              ? sendStep === 'confirm'
+                ? isDirectLightningConfirm ? 'Review Lightning send' : 'Review Bitcoin send'
+                : 'Send Bitcoin'
+              : 'Receive Bitcoin'
+          }
+          subtitle={
+            activeTab === 'send'
+              ? sendStep === 'confirm'
+                ? isDirectLightningConfirm
+                  ? 'Confirm the invoice details before paying'
+                  : 'Check the destination, amount and fees'
+                : direct && parsedInput.addressOrInvoice
+                  ? `To ${parsedInput.addressOrInvoice}`
+                  : 'Pay a Lightning invoice or Bitcoin address'
+              : 'Create a Lightning invoice or Bitcoin deposit'
+          }
           sticky={false}
           onBack={back}
           backDisabled={paying || requesting || isFetchingLnurl}
@@ -318,8 +444,8 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
 
         {/* Content */}
         <div className="bitcoin-body p-4 sm:p-6 flex flex-col gap-3.5 sm:gap-4 relative z-10 overflow-y-auto overflow-x-hidden flex-1">
-          {page ? ((activeTab === 'send' && sendStep !== 'confirm') || receiveEntry) && <div className="bitcoin-mint-row flex items-stretch gap-2">
-            <div className="flex-1 min-w-0"><MintBalancePicker mintUrl={mintUrl} balances={mintBalances} onSelect={setMintUrl} disabled={paying || requesting || isFetchingLnurl || Boolean(receiveInvoice || boardingAddress) || (activeTab === 'send' && sendStep === 'confirm')} /></div>
+          {page ? ((activeTab === 'send' && (sendStep !== 'confirm' || isDirectLightningConfirm)) || receiveEntry) && <div className="bitcoin-mint-row flex items-stretch gap-2">
+            <div className="flex-1 min-w-0"><MintBalancePicker mintUrl={mintUrl} balances={mintBalances} onSelect={setMintUrl} disabled={paying || requesting || isFetchingLnurl || Boolean(receiveInvoice || boardingAddress) || (activeTab === 'send' && sendStep === 'confirm' && !isDirectLightningConfirm)} /></div>
           </div> : <>
           {/* Mint info */}
           <div className="flex flex-col gap-1.5 sm:gap-2">
@@ -377,7 +503,8 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                   const isBelowMin = isOnchain && typedAmount > 0 && typedAmount < minLimit;
                   const isAboveMax = isOnchain && typedAmount > maxLimit;
                   const isAboveBalance = typedAmount > availableBalance;
-                  const canProceed = typedAmount > 0 && !isBelowMin && !isAboveMax && !isAboveBalance;
+                  const lnurlInvalid = isLnurlInput && lnurlValidation.status === 'invalid';
+                  const canProceed = typedAmount > 0 && !isBelowMin && !isAboveMax && !isAboveBalance && !lnurlInvalid;
 
                   return (
                     <div className="bitcoin-send-amount-form flex flex-col gap-4 animate-fade-in">
@@ -424,6 +551,11 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                         {!isOnchain && isAboveBalance && (
                           <span className="text-[12px] font-label-caps text-error text-center mt-1">Insufficient Balance</span>
                         )}
+                        {lnurlInvalid && (
+                          <span className="text-[12px] font-medium text-error text-center mt-1">
+                            {lnurlValidation.error || 'Invalid Lightning address'}
+                          </span>
+                        )}
                       </div>
 
                       <div className="bitcoin-keypad" role="group" aria-label="Send amount keypad"><NumberPad
@@ -469,6 +601,62 @@ export const BitcoinPaymentView: React.FC<BitcoinPaymentViewProps> = ({ mintUrl:
                     mintFeeSats={onchainEstimate.cashu_fee} totalSats={onchainEstimate.total_cost}
                     onBack={send.back} confirmation={confirmAction}
                   />
+                )}
+
+                {isDirectLightningConfirm && (
+                  <div className="bitcoin-review animate-fade-in">
+                    <div className="bitcoin-review-amount">
+                      <p className="bitcoin-review-label">You pay</p>
+                      <strong className="bitcoin-review-value text-primary">
+                        {parsedInput.amountSats ? `₿${parsedInput.amountSats.toLocaleString()}` : 'Lightning invoice'}
+                      </strong>
+                    </div>
+                    <dl className="bitcoin-review-details">
+                      <div className="bitcoin-review-row">
+                        <dt>To</dt>
+                        <dd className="font-mono text-[13px] truncate min-w-0" title={parsedInput.addressOrInvoice}>
+                          {formatAddressSnippet(parsedInput.addressOrInvoice, 12, 8)}
+                        </dd>
+                      </div>
+                      <div className="bitcoin-review-row">
+                        <dt>From mint</dt>
+                        <dd className="min-w-0">
+                          <MintName mintUrl={mintUrl} className="truncate block" />
+                        </dd>
+                      </div>
+                      <div className="bitcoin-review-row">
+                        <dt>Network fee</dt>
+                        <dd>
+                          {prefetchedMelt?.loading
+                            ? 'Estimating…'
+                            : prefetchedMelt?.quote
+                              ? prefetchedMelt.quote.fee_reserve > 0
+                                ? `Up to ₿${prefetchedMelt.quote.fee_reserve.toLocaleString()}`
+                                : 'No fee'
+                              : 'Estimated at mint'}
+                        </dd>
+                      </div>
+                      <div className="bitcoin-review-row bitcoin-review-total">
+                        <dt>Total to pay</dt>
+                        <dd>
+                          {parsedInput.amountSats
+                            ? prefetchedMelt?.quote && prefetchedMelt.quote.fee_reserve > 0
+                              ? `Up to ₿${(parsedInput.amountSats + prefetchedMelt.quote.fee_reserve).toLocaleString()}`
+                              : `₿${parsedInput.amountSats.toLocaleString()}`
+                            : 'Set by invoice'}
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className="bitcoin-review-note">
+                      Confirming pays this Lightning invoice from your selected mint.
+                    </p>
+                    {isInsufficient && (
+                      <p role="alert" className="text-error text-sm">
+                        Insufficient wallet balance ({availableBalance.toLocaleString()} sats available).
+                      </p>
+                    )}
+                    {!page && lightningConfirmAction}
+                  </div>
                 )}
               </div>
             ) : (

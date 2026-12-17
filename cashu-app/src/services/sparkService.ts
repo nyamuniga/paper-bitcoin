@@ -73,6 +73,7 @@ let sdkConnectPromise: Promise<BreezSdk> | null = null;
 let sdkListenerId: string | null = null;
 let isSweeping = false;
 let lastKnownDepositTxid: string | null = null;
+let cachedStaticBitcoinAddress: { walletId: string; address: string } | null = null;
 
 type SparkEventCallback = (event: SdkEvent) => void;
 const eventSubscribers = new Set<SparkEventCallback>();
@@ -203,6 +204,7 @@ export async function disconnectSparkSdk(): Promise<void> {
   sdkWalletId = null;
   sdkListenerId = null;
   sdkConnectPromise = null;
+  cachedStaticBitcoinAddress = null;
 
   if (instance) {
     try {
@@ -612,6 +614,35 @@ export const executeOnChainSendSpark = async (
     throw caughtErr;
   }
   return resultTxid;
+};
+
+/**
+ * Fetches the wallet's reusable static Bitcoin boarding address from Spark without creating
+ * a pending on-chain transaction record in History.
+ */
+export const getStaticBitcoinAddressSpark = async (): Promise<string> => {
+  const sdk = await getSparkSdk();
+  const currentWalletId = sdkWalletId ?? '';
+  if (
+    cachedStaticBitcoinAddress &&
+    cachedStaticBitcoinAddress.walletId === currentWalletId &&
+    cachedStaticBitcoinAddress.address
+  ) {
+    return cachedStaticBitcoinAddress.address;
+  }
+
+  const receiveRes = await sdk.receivePayment({
+    paymentMethod: {
+      type: 'bitcoinAddress',
+      newAddress: false,
+    },
+  });
+  const address = receiveRes.paymentRequest;
+  if (currentWalletId && address) {
+    cachedStaticBitcoinAddress = { walletId: currentWalletId, address };
+  }
+  claimUnclaimedDeposits(sdk).catch(() => {});
+  return address;
 };
 
 export const getDepositAddressSpark = async (

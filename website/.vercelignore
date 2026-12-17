@@ -1,0 +1,5 @@
+# Never upload or expose local environment files in Vercel static deployments
+.env
+.env.*
+.env.local
+.DS_Store

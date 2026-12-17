@@ -131,3 +131,61 @@ test('qrRequestTransport caches validated transports defensively and invalidates
   parsed.encoded = qr2;
   assert.deepEqual(qrRequestTransport(parsed), { pubkey: pk2, relays: ['wss://r2.example'] });
 });
+
+test('accepts empty-amount Cashu requests, binds user-chosen amounts, and still rejects explicit zero', async () => {
+  const {
+    parseFlexibleCashuRequest,
+    withRequestAmount,
+    selectFlexibleRequestMint,
+    qrRequestTransport,
+  } = await import('../src/services/cashuRequests.ts');
+  const { createOpenCashuRequest, decryptOpenCashuPayment } = await import('../src/services/ecashInvoice.ts');
+  const { generateSecretKey, getPublicKey } = await import('nostr-tools');
+  const { wrapEvent } = await import('nostr-tools/nip17');
+
+  const receiverSecret = generateSecretKey();
+  const receiverPubkey = getPublicKey(receiverSecret);
+  const openQr = createOpenCashuRequest('https://mint.example', receiverPubkey, ['wss://relay.example']);
+
+  // Strict parser still requires an amount, while flexible parser accepts omitted amount
+  assert.throws(() => parseCashuRequest(openQr), /amount/);
+  const flex = parseFlexibleCashuRequest(openQr);
+  assert.equal(flex.amount, null);
+  assert.deepEqual(flex.mints, ['https://mint.example']);
+  assert.deepEqual(qrRequestTransport(flex), { pubkey: receiverPubkey, relays: ['wss://relay.example'] });
+
+  // Explicit zero amount must STILL fail even in flexible parser
+  const explicitZero = new PaymentRequest(undefined, undefined, 0, 'sat').toEncodedCreqA();
+  assert.throws(() => parseFlexibleCashuRequest(explicitZero), /amount/);
+
+  // Selecting mint and binding user-chosen amount preserves transport
+  const selection = selectFlexibleRequestMint(
+    flex,
+    { 'https://other.example': 5000, 'https://mint.example/': 800 },
+    'https://other.example',
+  );
+  assert.equal(selection.mint, 'https://mint.example/');
+  const fixed = withRequestAmount(flex, 250);
+  assert.equal(fixed.amount, 250);
+  assert.deepEqual(qrRequestTransport(fixed), { pubkey: receiverPubkey, relays: ['wss://relay.example'] });
+  assert.throws(() => withRequestAmount(flex, 0), /amount/);
+
+  // End-to-end NIP-17 payment decryption for open amountless request
+  const senderSecret = generateSecretKey();
+  const payload = JSON.stringify({
+    mint: 'https://mint.example',
+    unit: 'sat',
+    proofs: [{ id: '009a1f293253e41e', amount: 250, secret: 's-open-1', C: '02' + 'ab'.repeat(32) }],
+  });
+  const wrap = wrapEvent(senderSecret, { publicKey: receiverPubkey }, payload);
+  const decrypted = decryptOpenCashuPayment(wrap, receiverSecret, ['https://mint.example/'], receiverPubkey);
+  assert.equal(decrypted.amount, 250);
+  assert.equal(decrypted.mint, 'https://mint.example');
+  assert.equal(decrypted.token.startsWith('cashuA') || decrypted.token.startsWith('cashuB'), true);
+
+  // Wrong mint must be rejected
+  assert.throws(
+    () => decryptOpenCashuPayment(wrap, receiverSecret, ['https://different.example'], receiverPubkey),
+    /mint not accepted/i,
+  );
+});

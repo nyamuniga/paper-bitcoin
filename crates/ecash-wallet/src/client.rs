@@ -119,6 +119,42 @@ impl MintClient {
         *cached = Some((std::time::Instant::now() + std::time::Duration::from_secs(60), keysets.clone()));
         Ok(keysets)
     }
+
+    /// Short-lived (60s) cached `/v1/keysets` lookup to avoid a redundant HTTP round-trip
+    /// on back-to-back sends/receives. Always fetches fresh in tests so dynamic mock mints
+    /// never observe stale metadata across test cases.
+    pub async fn fetch_keysets_cached(&self) -> Result<Vec<KeysetSummary>> {
+        #[cfg(test)]
+        {
+            return self.fetch_keysets().await;
+        }
+        #[cfg(not(test))]
+        {
+            let entry = {
+                let mut entries = QUOTE_KEYSETS.get_or_init(Default::default).lock().unwrap();
+                if entries.len() >= 32 && !entries.contains_key(&self.url) {
+                    if let Some(key) = entries.keys().next().cloned() {
+                        entries.remove(&key);
+                    }
+                }
+                entries.entry(self.url.clone()).or_default().clone()
+            };
+            let mut cached = entry.lock().await;
+            if let Some((until, keysets)) = &*cached {
+                if *until > std::time::Instant::now() {
+                    return Ok(keysets.clone());
+                }
+            }
+            let keysets = self.fetch_keysets().await?;
+            if !keysets.is_empty() {
+                *cached = Some((
+                    std::time::Instant::now() + std::time::Duration::from_secs(60),
+                    keysets.clone(),
+                ));
+            }
+            Ok(keysets)
+        }
+    }
     pub fn new(mint_url: &str) -> Self {
         // Unit tests create separate Tokio runtimes. A client pooled on a runtime
         // that has already shut down cannot service another test's local mint.
@@ -155,6 +191,47 @@ impl MintClient {
                 id: keyset_id.to_string(),
                 keys: keys.clone(),
             })
+    }
+
+    /// Returns true if we already have at least one keyset's immutable keys cached for this mint.
+    pub fn has_any_cached_keyset(&self) -> bool {
+        let cache = immutable_keyset_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.iter().any(|((url, _), keys)| url == &self.url && !keys.is_empty())
+    }
+
+    /// Fetch both `/v1/keysets` summaries and active keyset public keys, parallelizing both
+    /// HTTP calls on a cold cache and serving in 0ms when both caches are warm.
+    pub async fn fetch_keysets_and_active_keyset(
+        &self,
+        fresh_keysets: bool,
+    ) -> Result<(Vec<KeysetSummary>, KeysetInfo)> {
+        if self.has_any_cached_keyset() {
+            let all_keysets = if fresh_keysets {
+                self.fetch_keysets().await?
+            } else {
+                self.fetch_keysets_cached().await.unwrap_or_default()
+            };
+            let active = self.resolve_active_keyset(&all_keysets).await?;
+            return Ok((all_keysets, active));
+        }
+
+        let (all_res, active_res) = tokio::join!(
+            async {
+                if fresh_keysets {
+                    self.fetch_keysets().await
+                } else {
+                    self.fetch_keysets_cached().await
+                }
+            },
+            self.fetch_keyset(),
+        );
+        let all_keysets = if fresh_keysets {
+            all_res?
+        } else {
+            all_res.unwrap_or_default()
+        };
+        let active = active_res?;
+        Ok((all_keysets, active))
     }
 
     fn cache_keyset_keys(&self, keyset_id: &str, keys: &HashMap<u64, String>) {

@@ -53,57 +53,61 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
     <div className="scan-note-form">
       <div className={`scan-form-content${showScanner ? ' scan-form-scanning' : ''}`}>
         {showScanner ? (
-          <div className="scan-camera relative rounded-xl overflow-hidden border border-outline-variant/30 aspect-square">
-            <Scanner
-              formats={['qr_code']}
-              onScan={(result) => {
-                if (!result || result.length === 0) return;
-                const text = result[0].rawValue;
-                if (text.toLowerCase().startsWith('ur:')) {
-                  const decoded = urDecoder.receivePart(text);
-                  if (decoded) {
-                    if (!keepScannerOpen) setShowScanner(false);
-                    urDecoder.reset();
-                    onDecode(decoded);
+          <div className="scan-stage">
+            <div className="scan-camera relative rounded-xl overflow-hidden border border-outline-variant/30 aspect-square">
+              <Scanner
+                formats={['qr_code']}
+                onScan={(result) => {
+                  if (!result || result.length === 0) return;
+                  const text = result[0].rawValue;
+                  if (text.toLowerCase().startsWith('ur:')) {
+                    const decoded = urDecoder.receivePart(text);
+                    if (decoded) {
+                      if (!keepScannerOpen) setShowScanner(false);
+                      urDecoder.reset();
+                      onDecode(decoded);
+                    }
+                  } else {
+                    if (text) {
+                      if (!keepScannerOpen) setShowScanner(false);
+                      onDecode(text);
+                    }
                   }
-                } else {
-                  if (text) {
-                    if (!keepScannerOpen) setShowScanner(false);
-                    onDecode(text);
-                  }
-                }
-              }}
-            />
-            {urDecoder.progress > 0 && !urDecoder.isSuccess && (
-              <div className="scan-progress-pill absolute top-4 left-1/2 -translate-x-1/2 bg-surface-container-highest/80 px-4 py-2 rounded-full text-label-caps font-label-caps text-primary backdrop-blur-md whitespace-nowrap">
-                Scanning: {Math.round(urDecoder.progress * 100)}%
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setShowScanner(false);
-                urDecoder.reset();
-              }}
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-surface-container-highest px-4 py-2 rounded-full text-label-caps font-label-caps text-on-surface-variant hover:text-on-surface whitespace-nowrap">Cancel Scanner</button>
+                }}
+              />
+              {urDecoder.progress > 0 && !urDecoder.isSuccess && (
+                <div className="scan-progress-pill absolute top-4 left-1/2 -translate-x-1/2 bg-surface-container-highest/80 px-4 py-2 rounded-full text-label-caps font-label-caps text-primary backdrop-blur-md whitespace-nowrap">
+                  Scanning: {Math.round(urDecoder.progress * 100)}%
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowScanner(false);
+                  urDecoder.reset();
+                }}
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-surface-container-highest px-4 py-2 rounded-full text-label-caps font-label-caps text-on-surface-variant hover:text-on-surface whitespace-nowrap">Cancel Scanner</button>
+            </div>
           </div>
         ) : (
           <>
-          <button
-            type="button"
-            aria-label="Scan QR code"
-            onClick={() => setShowScanner(true)}
-            className="scan-launch rounded-lg border-2 border-dashed border-outline-variant/50 hover:border-primary/50 transition-colors flex flex-col items-center justify-center gap-3 group relative bg-surface-container-lowest/50 text-primary cursor-pointer"
-          >
-            <div className="relative w-16 h-16 flex items-center justify-center">
-              <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-primary rounded-tl-sm"></div>
-              <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-primary rounded-tr-sm"></div>
-              <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-primary rounded-bl-sm"></div>
-              <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-primary rounded-br-sm"></div>
-              <QrCode className="w-10 h-10 text-primary opacity-80 group-hover:opacity-100 transition-opacity" />
-            </div>
-            <span className="text-label-caps font-label-caps text-primary relative z-10">Tap to Scan QR Code</span>
-          </button>
+          <div className="scan-stage">
+            <button
+              type="button"
+              aria-label="Scan QR code"
+              onClick={() => setShowScanner(true)}
+              className="scan-launch rounded-2xl border-2 border-dashed border-outline-variant/50 hover:border-primary/50 transition-colors flex flex-col items-center justify-center gap-3 group relative bg-surface-container-lowest/50 text-primary cursor-pointer"
+            >
+              <div className="relative w-14 h-14 flex items-center justify-center">
+                <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-primary rounded-tl-sm"></div>
+                <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-primary rounded-tr-sm"></div>
+                <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-primary rounded-bl-sm"></div>
+                <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-primary rounded-br-sm"></div>
+                <QrCode className="w-9 h-9 text-primary opacity-80 group-hover:opacity-100 transition-opacity" />
+              </div>
+              <span className="text-label-caps font-label-caps text-primary relative z-10">Tap to Scan QR Code</span>
+            </button>
+          </div>
 
         <div className="scan-paste-fields flex flex-col gap-2">
           <label htmlFor="scan-data" className="text-body-md font-body-md text-on-surface-variant">Or paste:</label>
@@ -113,7 +117,7 @@ export const ScanNoteForm: React.FC<ScanNoteFormProps> = ({
               value={binB64}
               onChange={(e) => setBinB64(e.target.value)}
               className="w-full bg-transparent text-on-surface border-none p-0 min-h-[50px] resize-none focus:outline-none text-body-md font-body-md placeholder:text-on-surface-variant/40"
-              placeholder="Ecash token, address, invoice, or note data..."
+              placeholder="cashuA..., creqA..., lnbc1..., you@bit-notes.com, bc1..."
               spellCheck="false"
             />
 

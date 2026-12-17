@@ -1,4 +1,15 @@
 {
+  "functions": {
+    "api/claim-page.js": {
+      "includeFiles": "index.html"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/claim",
+      "destination": "/api/claim-page"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

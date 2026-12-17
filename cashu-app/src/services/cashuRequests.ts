@@ -14,6 +14,15 @@ export interface CashuPaymentRequest {
   pubkey?: string;
 }
 
+export interface FlexibleCashuPaymentRequest {
+  encoded: string;
+  id?: string;
+  amount: number | null;
+  description?: string;
+  mints?: string[];
+  pubkey?: string;
+}
+
 const MAX_PAYLOAD = 28671;
 
 // The CBOR decoder trusts declared collection/string sizes. Validate its input
@@ -59,10 +68,15 @@ export function extractCashuToken(value: string): string {
 }
 
 type DecodedTransports = ReturnType<typeof decodePaymentRequest>['transport'];
-const cachedRawTransports = new WeakMap<CashuPaymentRequest, { encoded: string; transports: DecodedTransports }>();
-const cachedQrTransports = new WeakMap<CashuPaymentRequest, { encoded: string; pubkey: string; relays: string[] }>();
+type AnyCashuRequest = CashuPaymentRequest | FlexibleCashuPaymentRequest;
+const cachedRawTransports = new WeakMap<AnyCashuRequest, { encoded: string; transports: DecodedTransports }>();
+const cachedQrTransports = new WeakMap<AnyCashuRequest, { encoded: string; pubkey: string; relays: string[] }>();
 
-export function parseCashuRequest(value: string): CashuPaymentRequest {
+/**
+ * Decode a NUT-18 Cashu payment request allowing an omitted/empty amount (`amount: null`).
+ * Explicit zero or negative amounts are still rejected.
+ */
+export function parseFlexibleCashuRequest(value: string): FlexibleCashuPaymentRequest {
   let encoded = value.trim().replace(/^cashu:(\/\/)?/i, '');
   if (encoded.length > MAX_PAYLOAD) throw new Error('Cashu payload is too large.');
   if (/^bitcoin:/i.test(encoded)) {
@@ -88,9 +102,17 @@ export function parseCashuRequest(value: string): CashuPaymentRequest {
     }
   }
   const request = decodePaymentRequest(encoded);
-  const amount = Number(request.amount?.toString());
-  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('The merchant must specify a positive whole-sat amount.');
-  if (request.unit !== 'sat') throw new Error('Only sat payment requests are supported.');
+  let amount: number | null = null;
+  if (request.amount !== undefined && request.amount !== null) {
+    const parsedAmount = Number(request.amount.toString());
+    if (!Number.isSafeInteger(parsedAmount) || parsedAmount <= 0) {
+      throw new Error('The merchant must specify a positive whole-sat amount.');
+    }
+    amount = parsedAmount;
+  }
+  if (request.unit !== undefined && request.unit !== null && request.unit !== 'sat') {
+    throw new Error('Only sat payment requests are supported.');
+  }
   let pubkey: string | undefined;
   if (request.nut10) {
     const lock = request.nut10;
@@ -104,9 +126,43 @@ export function parseCashuRequest(value: string): CashuPaymentRequest {
   if (request.mints && (!request.mints.length || request.mints.some(m => {
     try { return new URL(m).protocol !== 'https:'; } catch { return true; }
   }))) throw new Error('The merchant supplied an invalid mint list.');
-  const parsed: CashuPaymentRequest = { encoded, id: request.id, amount, description: request.description, mints: request.mints, pubkey };
+  const parsed: FlexibleCashuPaymentRequest = {
+    encoded,
+    id: request.id,
+    amount,
+    description: request.description,
+    mints: request.mints,
+    pubkey,
+  };
   cachedRawTransports.set(parsed, { encoded, transports: request.transport });
   return parsed;
+}
+
+export function parseCashuRequest(value: string): CashuPaymentRequest {
+  const parsed = parseFlexibleCashuRequest(value);
+  if (parsed.amount === null) {
+    throw new Error('The merchant must specify a positive whole-sat amount.');
+  }
+  const fixed: CashuPaymentRequest = { ...parsed, amount: parsed.amount };
+  const rawCached = cachedRawTransports.get(parsed);
+  if (rawCached) cachedRawTransports.set(fixed, rawCached);
+  return fixed;
+}
+
+/** Bind a user-chosen positive sat amount to an amountless Cashu payment request. */
+export function withRequestAmount(
+  request: FlexibleCashuPaymentRequest,
+  amount: number,
+): CashuPaymentRequest {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error('Enter a positive whole-sat amount.');
+  }
+  const fixed: CashuPaymentRequest = { ...request, amount };
+  const rawCached = cachedRawTransports.get(request);
+  if (rawCached) cachedRawTransports.set(fixed, rawCached);
+  const qrCached = cachedQrTransports.get(request);
+  if (qrCached) cachedQrTransports.set(fixed, qrCached);
+  return fixed;
 }
 
 export function isCashuRequest(value: string): boolean {
@@ -123,7 +179,7 @@ export function paymentRequestKey(request: CashuPaymentRequest): string {
     request.mints?.map(m => m.replace(/\/+$/, '')).sort() ?? null, request.pubkey ?? null]) : request.encoded;
 }
 
-export function qrRequestTransport(request: CashuPaymentRequest): { pubkey: string; relays: string[] } {
+export function qrRequestTransport(request: AnyCashuRequest): { pubkey: string; relays: string[] } {
   const cached = cachedQrTransports.get(request);
   if (cached && cached.encoded === request.encoded) {
     return { pubkey: cached.pubkey, relays: [...cached.relays] };
@@ -159,4 +215,28 @@ export function selectRequestMint(request: CashuPaymentRequest, balances: Record
   const mint = available.find(m => normalize(m) === normalize(preferred)) || available[0];
   if (!mint) throw new Error('Insufficient balance at an accepted mint. Fund an accepted mint and try again.');
   return mint;
+}
+
+/**
+ * Select eligible funded mints for an amountless Cashu request before the user picks an amount.
+ */
+export function selectFlexibleRequestMint(
+  request: FlexibleCashuPaymentRequest,
+  balances: Record<string, number>,
+  preferred: string,
+): { mint: string; acceptedMints: string[] } {
+  const normalize = (url: string) => url.replace(/\/+$/, '');
+  const accepted = Object.keys(balances).filter(
+    mint =>
+      (balances[mint] ?? 0) > 0 &&
+      (!request.mints || request.mints.some(m => normalize(m) === normalize(mint))),
+  );
+  if (!accepted.length) {
+    throw new Error('Insufficient balance at an accepted mint. Fund an accepted mint and try again.');
+  }
+  const preferredMatch = accepted.find(m => normalize(m) === normalize(preferred));
+  const best =
+    preferredMatch ||
+    [...accepted].sort((a, b) => (balances[b] ?? 0) - (balances[a] ?? 0))[0];
+  return { mint: best, acceptedMints: accepted };
 }

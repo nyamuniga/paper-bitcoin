@@ -1,0 +1,286 @@
+.receive-from-page .receive-from-header {
+  flex: none;
+  margin: 0 0 clamp(8px, 1.8dvh, 14px);
+}
+
+.receive-from-page .receive-from-body {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(12px, 2dvh, 18px);
+  padding-bottom: max(20px, env(safe-area-inset-bottom, 0px));
+}
+
+.receive-from-page :is(button, a):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.receive-from-qr-carousel {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  padding: 6px 0 4px;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  --qr-card-size: clamp(216px, 58vw, 240px);
+  --qr-gap: 18px;
+}
+
+.receive-from-qr-track {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--qr-gap);
+  will-change: transform;
+}
+
+.receive-from-qr-slide {
+  position: relative;
+  width: var(--qr-card-size);
+  height: var(--qr-card-size);
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.receive-from-qr-slide--inactive {
+  opacity: 0.45;
+  transform: scale(0.96);
+}
+
+.receive-from-qr-box {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #ffffff;
+  padding: 14px;
+  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  transition: transform 140ms ease;
+}
+
+.receive-from-qr-box:active {
+  transform: scale(0.985);
+}
+
+.receive-from-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.receive-from-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-on-surface-variant) 35%, transparent);
+  cursor: pointer;
+  transition: width 220ms ease, background-color 220ms ease;
+}
+
+.receive-from-dot--active {
+  width: 22px;
+  background: var(--color-primary);
+}
+
+.receive-from-invoice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-primary) 11%, var(--color-surface-container));
+  border: 1px solid color-mix(in srgb, var(--color-primary) 32%, transparent);
+}
+
+.receive-from-invoice-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-on-surface) 8%, transparent);
+  color: var(--color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.receive-from-invoice-clear:hover {
+  background: color-mix(in srgb, var(--color-on-surface) 14%, transparent);
+  color: var(--color-on-surface);
+}
+
+.receive-from-address-pill {
+  position: relative;
+  width: 100%;
+  min-height: 44px;
+  border-radius: 14px;
+  background: transparent;
+  border: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.receive-from-username-input:focus,
+.receive-from-username-input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.receive-from-qr-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding-top: 2px;
+}
+
+.receive-from-icon-pill {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--color-primary) 15%, transparent);
+  color: var(--color-primary);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 26%, transparent);
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+.receive-from-icon-pill:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+
+.receive-from-icon-pill:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.receive-from-icon-pill:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.receive-from-option-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 18px;
+  text-align: left;
+  background: var(--color-surface-container);
+  border: 1px solid color-mix(in srgb, var(--color-outline-variant) 42%, transparent);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms ease;
+}
+
+.receive-from-option-card:hover:not(:disabled) {
+  background: var(--color-surface-container-high);
+  border-color: color-mix(in srgb, var(--color-outline-variant) 75%, transparent);
+}
+
+.receive-from-option-card:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.receive-from-option-card:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.receive-from-option-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  color: var(--color-primary);
+}
+
+.receive-from-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--color-on-surface-variant);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.receive-from-divider::before,
+.receive-from-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--color-outline-variant) 45%, transparent);
+}
+
+.receive-amount-sheet-inner {
+  gap: clamp(8px, 1.5dvh, 14px);
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+}
+
+.receive-sheet-amount {
+  flex: 1 1 72px;
+  min-height: 68px;
+}
+
+.receive-sheet-amount h1 {
+  font-size: clamp(28px, 6dvh, 46px);
+}
+
+.receive-sheet-keypad {
+  flex: 1 1 168px;
+  min-height: 140px;
+  max-height: 220px;
+}
+
+.receive-sheet-keypad > div {
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  gap: 6px;
+  grid-template-rows: repeat(4, minmax(0, 1fr));
+}
+
+.receive-sheet-keypad button {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  touch-action: manipulation;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .receive-from-qr-box,
+  .receive-from-icon-pill,
+  .receive-from-option-card,
+  .receive-from-input-shell,
+  .receive-from-paste-btn,
+  .receive-from-action-btn,
+  .receive-from-momo-go {
+    transition: none;
+  }
+}
