@@ -19,7 +19,6 @@ import {
 } from '../services/nostrAddress';
 import { openOpenCashuInbox } from '../services/invoiceInbox';
 import { DEFAULT_INVOICE_RELAYS } from '../services/savedEcashInvoices';
-import { saveEcashForLater } from '../services/ecashNativeAdapter';
 import { toast } from 'react-hot-toast';
 
 const CLAIM_INTERVAL_MS = 15_000; // Poll every 15 seconds while foregrounded
@@ -39,6 +38,49 @@ const openCashuRelayListeners = new Set<(relays: string[]) => void>();
 const openCashuReceivedListeners = new Set<(amount: number) => void>();
 const lightningAddressReceivedListeners = new Set<(amount: number) => void>();
 const claimedOpenCashuTokens = new Set<string>();
+const CLAIMED_OPEN_CASHU_STORAGE_KEY = 'bitnotes_claimed_open_cashu_v1';
+
+/** Non-reversible fingerprint so bearer tokens are never persisted in localStorage. */
+function openCashuTokenKey(token: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < token.length; i++) {
+    const c = token.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16)}_${h2.toString(16)}_${token.length}`;
+}
+
+function hydrateClaimedOpenCashuTokens(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(CLAIMED_OPEN_CASHU_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (typeof item === 'string' && item) claimedOpenCashuTokens.add(item);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function persistClaimedOpenCashuTokens(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      CLAIMED_OPEN_CASHU_STORAGE_KEY,
+      JSON.stringify(Array.from(claimedOpenCashuTokens)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+hydrateClaimedOpenCashuTokens();
 
 export function triggerLightningAddressClaim(): Promise<boolean> {
   if (!globalClaimOnceFn) return Promise.resolve(false);
@@ -54,11 +96,14 @@ export function subscribeLightningAddressReceived(cb: (amount: number) => void):
 
 export function markOpenCashuTokenClaimed(token: string): void {
   if (!token) return;
+  const key = openCashuTokenKey(token);
+  if (claimedOpenCashuTokens.has(key)) return;
   if (claimedOpenCashuTokens.size >= 200) {
     const oldest = claimedOpenCashuTokens.values().next().value;
     if (oldest) claimedOpenCashuTokens.delete(oldest);
   }
-  claimedOpenCashuTokens.add(token);
+  claimedOpenCashuTokens.add(key);
+  persistClaimedOpenCashuTokens();
 }
 
 export function getOpenCashuRelays(): string[] {
@@ -261,7 +306,7 @@ function setupClaimLoop(npub: string, relays: string[]) {
         [],
         DEFAULT_INVOICE_RELAYS,
         (payment) => {
-          if (claimedOpenCashuTokens.has(payment.token)) return;
+          if (claimedOpenCashuTokens.has(openCashuTokenKey(payment.token))) return;
           const trustedMints = Object.keys(useWalletStore.getState().mintBalances || {});
           const normalizedMint = payment.mint.replace(/\/+$/, '');
           const isTrustedMint = trustedMints.some(
@@ -271,12 +316,20 @@ function setupClaimLoop(npub: string, relays: string[]) {
           markOpenCashuTokenClaimed(payment.token);
           void (async () => {
             try {
-              await saveEcashForLater(payment.token).catch(() => undefined);
+              const beforeSuccessIds = new Set(
+                (useWalletStore.getState().transactions || [])
+                  .filter((tx) => tx.status === 'Success')
+                  .map((tx) => tx.id),
+              );
               const claimed = await invoke<number>('receive_ecash', {
                 tokenString: payment.token,
                 nostrKey: globalPrivateKey || undefined,
               });
               await refreshWallet().catch(() => undefined);
+              const hasNewSuccess = (useWalletStore.getState().transactions || []).some(
+                (tx) => tx.status === 'Success' && !beforeSuccessIds.has(tx.id),
+              );
+              if (!hasNewSuccess) return;
               const sats = claimed || payment.amount;
               if (openCashuReceivedListeners.size > 0) {
                 openCashuReceivedListeners.forEach((cb) => cb(sats));
