@@ -116,14 +116,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (window.ENV) {
         const apkLink = window.ENV.APK_LINK;
         const macLink = window.ENV.MAC_LINK;
+        const zapstoreLink = window.ENV.ZAPSTORE_LINK;
 
         if (apkLink) {
-            const downloadLinks = document.querySelectorAll('#download-link, #cta-download-link');
+            const downloadLinks = document.querySelectorAll('#download-link, #cta-download-link, #modal-apk-link');
             downloadLinks.forEach(el => el.href = apkLink);
         }
         if (macLink) {
-            const macDownloadLinks = document.querySelectorAll('#mac-download-link, #cta-mac-download-link');
+            const macDownloadLinks = document.querySelectorAll('#mac-download-link, #cta-mac-download-link, #modal-mac-link');
             macDownloadLinks.forEach(el => el.href = macLink);
+        }
+        if (zapstoreLink) {
+            const zapstoreLinks = document.querySelectorAll('#modal-zapstore-link');
+            zapstoreLinks.forEach(el => el.href = zapstoreLink);
         }
 
         if (apkLink) {
@@ -134,9 +139,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (versionEl) versionEl.innerText = version;
                 const mobileVersionEl = document.getElementById('mobile-version-text');
                 if (mobileVersionEl) mobileVersionEl.innerText = version;
+                const modalVersionEl = document.getElementById('modal-version-text');
+                if (modalVersionEl) modalVersionEl.innerText = version;
 
                 const allDownloadLinks = document.querySelectorAll(
-                    '#download-link, #cta-download-link, #mac-download-link, #cta-mac-download-link'
+                    '#download-link, #cta-download-link, #mac-download-link, #cta-mac-download-link, #modal-apk-link, #modal-mac-link, #modal-zapstore-link'
                 );
                 allDownloadLinks.forEach(el => {
                     el.dataset.umamiEventVersion = version;
@@ -144,6 +151,54 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         }
     }
+
+    // ── Download Options Modal ──
+    const downloadModal = document.getElementById('download-modal');
+    let lastModalTrigger = null;
+
+    function openDownloadModal(trigger) {
+        if (!downloadModal) return;
+        lastModalTrigger = trigger || document.activeElement;
+        closeMobileMenu();
+        downloadModal.hidden = false;
+        requestAnimationFrame(() => {
+            downloadModal.classList.add('is-open');
+        });
+        document.body.style.overflow = 'hidden';
+        const firstOption = downloadModal.querySelector('.download-option-card');
+        if (firstOption) firstOption.focus();
+    }
+
+    function closeDownloadModal() {
+        if (!downloadModal || downloadModal.hidden) return;
+        downloadModal.classList.remove('is-open');
+        document.body.style.overflow = '';
+        setTimeout(() => {
+            if (!downloadModal.classList.contains('is-open')) {
+                downloadModal.hidden = true;
+            }
+        }, 180);
+        if (lastModalTrigger && typeof lastModalTrigger.focus === 'function') {
+            lastModalTrigger.focus();
+        }
+    }
+
+    document.querySelectorAll('[data-open-download-modal]').forEach(trigger => {
+        trigger.addEventListener('click', (e) => {
+            e.preventDefault();
+            openDownloadModal(trigger);
+        });
+    });
+
+    document.querySelectorAll('[data-close-download-modal]').forEach(el => {
+        el.addEventListener('click', closeDownloadModal);
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && downloadModal && !downloadModal.hidden) {
+            closeDownloadModal();
+        }
+    });
 
     // ── Navigation Interactivity & Active State Toggling ──
     const navItems = document.querySelectorAll('.nav-capsule .nav-item');

@@ -3021,3 +3021,258 @@
  header .nav-capsule::after {
    content: none !important;
  }
+
+
+/* ── Download Options Modal ── */
+button.btn-header-cta,
+button.mobile-cta-btn,
+button.btn-pill-primary,
+button.btn-banner-primary {
+    font-family: inherit;
+    cursor: pointer;
+}
+
+button.btn-header-cta,
+button.mobile-cta-btn {
+    border: none;
+}
+
+.download-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+}
+
+.download-modal[hidden] {
+    display: none;
+}
+
+.download-modal.is-open {
+    opacity: 1;
+}
+
+.download-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(8, 20, 14, 0.58);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.download-modal-card {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 440px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-medium);
+    border-radius: 24px;
+    padding: 1.5rem;
+    box-shadow: 0 24px 64px -12px rgba(8, 20, 14, 0.35);
+    transform: translateY(10px) scale(0.98);
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.download-modal.is-open .download-modal-card {
+    transform: translateY(0) scale(1);
+}
+
+.download-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1.25rem;
+}
+
+.download-modal-title-group {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    min-width: 0;
+}
+
+.download-modal-logo {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid var(--border-gold);
+    background: var(--bg-surface);
+}
+
+.download-modal-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.download-modal-header h3 {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.25;
+}
+
+.download-modal-subtitle {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin-top: 0.15rem;
+}
+
+.download-modal-close {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.download-modal-close:hover {
+    background: var(--bg-canvas-subtle);
+    color: var(--text-primary);
+}
+
+.download-modal-options {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+}
+
+.download-option-card {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.95rem 1rem;
+    border-radius: 16px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    text-decoration: none;
+    color: var(--text-primary);
+    transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.download-option-card:hover {
+    transform: translateY(-1px);
+    border-color: var(--border-gold);
+    box-shadow: 0 8px 20px -8px rgba(8, 20, 14, 0.14);
+}
+
+.download-option-card:focus-visible {
+    outline: 2px solid var(--primary-ochre);
+    outline-offset: 2px;
+}
+
+.download-option-card.is-featured {
+    border-color: var(--border-gold);
+    background: linear-gradient(135deg, #ffffff 0%, #fbf6ea 100%);
+}
+
+.download-option-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.download-option-icon.is-zapstore {
+    background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
+    color: #ffffff;
+}
+
+.download-option-icon.is-android {
+    background: rgba(61, 220, 132, 0.14);
+    color: #16a34a;
+}
+
+.download-option-icon.is-mac {
+    background: rgba(12, 27, 20, 0.08);
+    color: #111827;
+}
+
+.download-option-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+}
+
+.download-option-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.download-option-title {
+    font-weight: 600;
+    font-size: 0.96rem;
+    color: var(--text-primary);
+}
+
+.download-option-badge {
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    background: var(--primary-ochre-dim);
+    color: #9e6412;
+}
+
+.download-option-desc {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+}
+
+.download-option-arrow {
+    color: var(--text-dim);
+    flex-shrink: 0;
+    transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.download-option-card:hover .download-option-arrow {
+    color: var(--primary-ochre);
+    transform: translateX(2px);
+}
+
+.download-modal-footer {
+    margin-top: 1.1rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--border-subtle);
+    text-align: center;
+}
+
+.download-modal-footer a {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    text-decoration: none;
+    transition: color 0.15s ease;
+}
+
+.download-modal-footer a:hover {
+    color: var(--text-primary);
+    text-decoration: underline;
+}
