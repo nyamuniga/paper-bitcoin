@@ -4,6 +4,18 @@ All notable changes to the Bitnotes / Physical Ecash project will be documented 
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-18
+
+### Added
+- **Android Deep-Link Support (`cashu:`, `lightning:`, `bitcoin:`):** Registered BitNotes as a handler for Cashu, Lightning, and Bitcoin links on Android so tapping **Open in Cashu Wallet** (or any `cashu:`, `lightning:`, or `bitcoin:` link) shows BitNotes in the app chooser and routes directly to the matching receive or payment screen after unlock.
+- **Website Cash Link Spent Detection:** Opening a Cash Link at `bit-notes.com/claim#token=...` now checks proof spend state directly against the mint (NUT-07) and immediately marks already-claimed links instead of letting users waste time trying to redeem them.
+- **Unified Website Download Modal:** Consolidated website download buttons into a single **Download BitNotes App** button opening a modal with Zapstore, Android APK, and macOS Desktop options.
+
+### Fixed
+- **Lightning Send Timeout & Status Reconciliation:** Lowered melt request timeout from 120s to 45s, added melt-quote recovery on HTTP 5xx/timeout responses, queried the authoritative melt quote first during status checks, and refreshed wallet state after failed/pending sends.
+- **Duplicate Startup Ecash Toast:** Persisted non-reversible fingerprints of claimed open Cashu payments and guarded notifications against idempotent Nostr replays on app launch.
+- **Done Button Navigation on Cashu Requests:** Clicking **Done** on the success overlay after paying an ecash request now navigates cleanly back to the Home screen.
+
 ## [0.2.3] - 2026-12-17
 
 ### Added

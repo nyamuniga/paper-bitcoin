@@ -1,7 +1,8 @@
-import { Suspense, lazy, useEffect, type ReactNode } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { Suspense, lazy, useEffect, useRef, type ReactNode } from 'react';
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { useWalletStore } from './store/wallet';
+import { classifySendDestination } from './services/sendDestination';
 import { Auth } from './pages/Auth';
 import { Home } from './pages/Home';
 import History from './pages/History';
@@ -29,6 +30,78 @@ const SendPage = lazy(() => import('./pages/Send').then((m) => ({ default: m.Sen
 const ReceivePage = lazy(() => import('./pages/Receive').then((m) => ({ default: m.ReceivePage })));
 const TransferFundsPage = lazy(() => import('./pages/TransferFunds').then((m) => ({ default: m.TransferFundsPage })));
 
+
+interface DeepLinkWindow extends Window {
+  __BITNOTES_PENDING_DEEP_LINK__?: string | null;
+}
+
+function DeepLinkHandler() {
+  const navigate = useNavigate();
+  const lastHandledRef = useRef<{ uri: string; at: number } | null>(null);
+
+  useEffect(() => {
+    const handleUri = (raw: string | null | undefined) => {
+      const uri = raw?.trim();
+      if (!uri) return;
+      (window as DeepLinkWindow).__BITNOTES_PENDING_DEEP_LINK__ = null;
+      const now = Date.now();
+      if (lastHandledRef.current && lastHandledRef.current.uri === uri && now - lastHandledRef.current.at < 2500) {
+        return;
+      }
+      lastHandledRef.current = { uri, at: now };
+
+      const mintBalances = useWalletStore.getState().mintBalances || {};
+      const mints = Object.keys(mintBalances);
+      const preferred = localStorage.getItem('preferred_mint_url');
+      const mintUrl = (preferred && mints.includes(preferred)) ? preferred : mints[0] || '';
+
+      const target = classifySendDestination(uri);
+      switch (target.kind) {
+        case 'incoming-ecash':
+          navigate('/receive-ecash', { state: { mintUrl, ecashToken: target.token } });
+          return;
+        case 'ecash-request':
+          navigate('/send-ecash', { state: { mintUrl, ecashRequest: target.request } });
+          return;
+        case 'lightning-invoice':
+          navigate('/send-bitcoin', {
+            state: { mintUrl, invoice: target.invoice, amountSats: target.amountSats ?? undefined, direct: true },
+          });
+          return;
+        case 'lightning-address':
+          navigate('/send-bitcoin', { state: { mintUrl, invoice: target.address, direct: true } });
+          return;
+        case 'lnurl':
+          navigate('/send-bitcoin', { state: { mintUrl, invoice: target.lnurl, direct: true } });
+          return;
+        case 'onchain':
+          navigate('/send-bitcoin', {
+            state: {
+              mintUrl,
+              invoice: target.fallbackLightning ?? target.address,
+              amountSats: target.amountSats ?? undefined,
+              direct: true,
+            },
+          });
+          return;
+        default:
+          return;
+      }
+    };
+
+    const pending = (window as DeepLinkWindow).__BITNOTES_PENDING_DEEP_LINK__;
+    if (pending) handleUri(pending);
+
+    const onDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      handleUri(detail);
+    };
+    window.addEventListener('bitnotes:deep-link', onDeepLink);
+    return () => window.removeEventListener('bitnotes:deep-link', onDeepLink);
+  }, [navigate]);
+
+  return null;
+}
 
 function AppFrame({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
@@ -60,6 +133,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <DeepLinkHandler />
       <TransactionProcessor />
       <AppUpdatePrompt />
       <div className="fixed inset-0 texture-overlay z-0 pointer-events-none"></div>

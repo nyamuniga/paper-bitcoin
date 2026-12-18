@@ -21,6 +21,92 @@
         return out;
     }
 
+    // ── NUT-00 hash_to_curve + NUT-07 /v1/checkstate ────────────────────────
+    const SECP256K1_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2Fn;
+    const SECP256K1_SQRT_EXP = (SECP256K1_P + 1n) >> 2n;
+    const H2C_DOMAIN_BYTES = new TextEncoder().encode("Secp256k1_HashToCurve_Cashu_");
+
+    function modPow(base, exp, mod) {
+        let result = 1n;
+        let b = ((base % mod) + mod) % mod;
+        let e = exp;
+        while (e > 0n) {
+            if (e & 1n) result = (result * b) % mod;
+            e >>= 1n;
+            b = (b * b) % mod;
+        }
+        return result;
+    }
+
+    function bytesToBigIntBE(bytes) {
+        let val = 0n;
+        for (let i = 0; i < bytes.length; i++) {
+            val = (val << 8n) | BigInt(bytes[i]);
+        }
+        return val;
+    }
+
+    function isValidSecp256k1X(xBytes) {
+        const x = bytesToBigIntBE(xBytes);
+        if (x >= SECP256K1_P) return false;
+        const rhs = (modPow(x, 3n, SECP256K1_P) + 7n) % SECP256K1_P;
+        const y = modPow(rhs, SECP256K1_SQRT_EXP, SECP256K1_P);
+        return (y * y) % SECP256K1_P === rhs;
+    }
+
+    async function hashToCurveHex(secret) {
+        const secretBytes = new TextEncoder().encode(String(secret));
+        const preInput = new Uint8Array(H2C_DOMAIN_BYTES.length + secretBytes.length);
+        preInput.set(H2C_DOMAIN_BYTES, 0);
+        preInput.set(secretBytes, H2C_DOMAIN_BYTES.length);
+        const preHash = new Uint8Array(await crypto.subtle.digest("SHA-256", preInput));
+
+        const buf = new Uint8Array(36);
+        buf.set(preHash, 0);
+        const view = new DataView(buf.buffer);
+
+        for (let counter = 0; counter < 65536; counter++) {
+            view.setUint32(32, counter, true);
+            const xBytes = new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+            if (isValidSecp256k1X(xBytes)) {
+                return `02${bytesToHex(xBytes)}`;
+            }
+        }
+        throw new Error("hash_to_curve failed");
+    }
+
+    async function checkTokenSpendState(mintUrl, proofs) {
+        if (!mintUrl || !Array.isArray(proofs) || proofs.length === 0) return null;
+        if (!window.crypto?.subtle) return null;
+        const cleanMint = mintUrl.replace(/\/+$/, "");
+        const ys = await Promise.all(proofs.map((p) => hashToCurveHex(p.secret)));
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+            const res = await fetch(`${cleanMint}/v1/checkstate`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "application/json" },
+                body: JSON.stringify({ Ys: ys }),
+                signal: controller.signal,
+            });
+            if (!res.ok) return null;
+            const data = await res.json();
+            const states = Array.isArray(data?.states) ? data.states : [];
+            if (states.length === 0) return null;
+            const normalized = states.map((s) => String(s?.state || "").toUpperCase());
+            const spentCount = normalized.filter((s) => s === "SPENT").length;
+            const pendingCount = normalized.filter((s) => s === "PENDING").length;
+            if (spentCount === proofs.length) return "SPENT";
+            if (pendingCount === proofs.length) return "PENDING";
+            if (spentCount > 0) return "PARTIALLY_SPENT";
+            return "UNSPENT";
+        } catch {
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     // ── Minimal RFC 8949 CBOR decoder (for Cashu V4 `cashuB` tokens) ────────
     const MAX_TOKEN_LEN = 28672;
     const MAX_CBOR_DEPTH = 12;
@@ -675,6 +761,15 @@
             meta.appendChild(metaVal);
             card.appendChild(meta);
 
+            // Spent / Pending banner (hidden unless NUT-07 check reports non-unspent)
+            const spentNotice = el("div", "cashlink-spent-notice");
+            spentNotice.hidden = true;
+            card.appendChild(spentNotice);
+
+            // Claimable container (hidden if all proofs are already SPENT)
+            const claimableBody = el("div", "cashlink-claimable-body");
+            let instantClaimSubmitBtn = null;
+
             // Primary Actions
             const actions = el("div", "cashlink-actions");
 
@@ -710,11 +805,11 @@
             btnRow.appendChild(clearBtn);
 
             actions.appendChild(btnRow);
-            card.appendChild(actions);
+            claimableBody.appendChild(actions);
 
             // Unified Instant Browser Claim (Lightning address, BOLT11 invoice, or MTN MoMo when >= 100 RWF)
             if (!decoded.isP2pkLocked && (decoded.unit === "sat" || decoded.unit === "sats")) {
-                card.appendChild(el("div", "cashlink-divider", "or claim instantly"));
+                claimableBody.appendChild(el("div", "cashlink-divider", "or claim instantly"));
 
                 const claimForm = el("form", "cashlink-ln-form");
                 const momoEstEl = el("div", "cashlink-momo-est");
@@ -732,6 +827,7 @@
 
                 const claimSubmit = el("button", "cashlink-ln-submit", "Claim");
                 claimSubmit.type = "submit";
+                instantClaimSubmitBtn = claimSubmit;
 
                 inputWrap.appendChild(claimInput);
                 inputWrap.appendChild(claimSubmit);
@@ -809,7 +905,7 @@
                     }
                 });
 
-                card.appendChild(claimForm);
+                claimableBody.appendChild(claimForm);
 
                 // Fetch live RWF rate to show fiat equivalent & enable MoMo phone input when >= 100 RWF
                 fetchSatsPerRwf()
@@ -837,14 +933,76 @@
                     "cashlink-status",
                     "This ecash token is P2PK-locked to a specific recipient key. Open it in BitNotes or copy the token to claim with the matching wallet."
                 );
-                card.appendChild(lockNote);
+                claimableBody.appendChild(lockNote);
             }
 
             // Expandable raw token fallback
             const details = el("details", "cashlink-token-details");
             details.appendChild(el("summary", "", "View raw ecash token"));
             details.appendChild(el("div", "cashlink-token-box", decoded.raw));
-            card.appendChild(details);
+            claimableBody.appendChild(details);
+            card.appendChild(claimableBody);
+
+            // Check NUT-07 spend state immediately so already-claimed links don't waste the user's time
+            checkTokenSpendState(decoded.mint, decoded.proofs).then((spendState) => {
+                if (!overlay.isConnected || !spendState || spendState === "UNSPENT") return;
+                if (spendState === "SPENT") {
+                    mainPill.textContent = "Already Claimed";
+                    mainPill.classList.add("cashlink-pill--spent");
+                    hero.classList.add("is-spent");
+                    claimableBody.hidden = true;
+                    spentNotice.hidden = false;
+                    spentNotice.innerHTML = "";
+                    spentNotice.appendChild(
+                        el("strong", "cashlink-spent-title", "This Cash Link has already been claimed")
+                    );
+                    spentNotice.appendChild(
+                        el(
+                            "p",
+                            "cashlink-spent-desc",
+                            "The ecash in this link was already redeemed and can no longer be claimed."
+                        )
+                    );
+                    const homeBtn = el("button", "cashlink-btn-secondary", "Visit BitNotes");
+                    homeBtn.type = "button";
+                    homeBtn.addEventListener("click", () => {
+                        clearTokenFromUrl();
+                        closeOverlay();
+                    });
+                    spentNotice.appendChild(homeBtn);
+                } else if (spendState === "PENDING") {
+                    mainPill.textContent = "Claim In Progress";
+                    mainPill.classList.add("cashlink-pill--spent");
+                    spentNotice.hidden = false;
+                    spentNotice.innerHTML = "";
+                    spentNotice.appendChild(
+                        el("strong", "cashlink-spent-title", "Claim currently in progress")
+                    );
+                    spentNotice.appendChild(
+                        el(
+                            "p",
+                            "cashlink-spent-desc",
+                            "Someone is already redeeming this Cash Link on the mint."
+                        )
+                    );
+                    if (instantClaimSubmitBtn) instantClaimSubmitBtn.disabled = true;
+                } else if (spendState === "PARTIALLY_SPENT") {
+                    mainPill.textContent = "Partially Claimed";
+                    mainPill.classList.add("cashlink-pill--spent");
+                    spentNotice.hidden = false;
+                    spentNotice.innerHTML = "";
+                    spentNotice.appendChild(
+                        el("strong", "cashlink-spent-title", "Part of this link was already claimed")
+                    );
+                    spentNotice.appendChild(
+                        el(
+                            "p",
+                            "cashlink-spent-desc",
+                            "Some proofs in this Cash Link are already spent, so instant claiming may fail."
+                        )
+                    );
+                }
+            });
         }
 
         shell.appendChild(card);
