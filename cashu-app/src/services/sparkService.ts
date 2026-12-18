@@ -612,9 +612,17 @@ export const executeOnChainSendSpark = async (
 
   if (shouldSweepAfter) {
     if (caughtErr) {
-      await sweepSparkToCashu(mintUrl).catch((sweepErr) => {
+      let sweptBack = false;
+      try {
+        sweptBack = await sweepSparkToCashu(mintUrl);
+      } catch (sweepErr) {
         console.warn('Immediate rollback sweep deferred to background processor:', sweepErr);
-      });
+      }
+      const baseMsg = caughtErr instanceof Error ? caughtErr.message : String(caughtErr);
+      const recoveryNote = sweptBack
+        ? ' Your Bitcoin was automatically returned to your wallet.'
+        : ' Your Bitcoin is being returned to your wallet — check History shortly or use Settings → Wallet Management → Recover On-Chain Bridge.';
+      caughtErr = new Error(`${baseMsg}.${recoveryNote}`);
     } else {
       sweepSparkToCashu(mintUrl).catch(() => { });
     }
@@ -883,7 +891,7 @@ async function sweepSparkToCashuLocked(preferredMintUrl?: string): Promise<boole
       }
     }
 
-const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
+const COMPLETE_MINT_RETRY_DELAYS_MS = [500, 1000, 1500, 2000, 2500, 3000, 4000];
 
     async function completeMintFromSparkWithRetry(
       txId: string,

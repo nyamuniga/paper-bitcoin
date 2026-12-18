@@ -4,6 +4,14 @@ All notable changes to the Bitnotes / Physical Ecash project will be documented 
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-18
+
+### Fixed
+- **Bulletproof Failed On-Chain Send Rollback:** Fixed a bug where failed on-chain Bitcoin sends could leave funds stranded in the Spark bridge or bury the rollback sweep under an older receive placeholder's timestamp (causing it to falsely expire). Failed sends now immediately verify the live Spark balance, sweep funds back with an adaptive Lightning fee buffer, keep the rollback visible at the top of History, and show a clear confirmation message.
+
+### Added
+- **Recover On-Chain Bridge (Settings → Wallet Management):** Added a one-tap recovery option to inspect the Spark bridge balance and sweep any stranded sats back into your wallet with clear status feedback.
+
 ## [0.2.4] - 2026-12-18
 
 ### Added

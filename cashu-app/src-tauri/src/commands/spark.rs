@@ -785,7 +785,9 @@ fn attach_prepared_mint_from_spark(
                     TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
                 )
         })
-    } else {
+    } else if prep.txid.is_some() || prep.address.as_deref().is_some_and(|a| !a.is_empty()) {
+        // Only attach to an existing unquoted ReceiveOnchain placeholder for an actual deposit sweep,
+        // never for a failed-send rollback sweep (which has no deposit txid/address).
         transactions.iter().position(|t| {
             t.status == TransactionStatus::Pending
                 && matches!(
@@ -793,13 +795,16 @@ fn attach_prepared_mint_from_spark(
                     TransactionType::ReceiveOnchain(d) if d.quote_id.is_none()
                 )
         })
+    } else {
+        None
     };
 
     if let Some(pos) = target_pos {
-        let tx = &mut transactions[pos];
+        let mut tx = transactions.remove(pos);
         tx.id = prep.quote_id.clone();
         tx.amount = prep.amount_sats;
         tx.mint_url = prep.mint_url;
+        tx.timestamp = prep.timestamp;
         if let Some(f) = prep.fee_sats {
             tx.fee = f;
         }
@@ -816,6 +821,7 @@ fn attach_prepared_mint_from_spark(
                 }
             }
         }
+        transactions.insert(0, tx);
         let keep_id = prep.quote_id.clone();
         // Clean up only stale *unquoted* duplicate Pending ReceiveOnchain placeholders.
         // Never drop another Pending ReceiveOnchain that already has a quote_id.
