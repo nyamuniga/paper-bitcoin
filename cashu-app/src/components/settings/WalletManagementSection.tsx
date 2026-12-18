@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Lock, Trash2, AlertTriangle, ChevronDown, Wallet, Terminal, Search, Fingerprint } from 'lucide-react';
+import { Lock, Trash2, AlertTriangle, ChevronDown, Wallet, Terminal, Search, Fingerprint, RefreshCw } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -7,6 +7,7 @@ import { useWalletStore } from '../../store/wallet';
 import { useAuth } from '../../hooks/useAuth';
 import { CleanWalletModal, CleanWalletResult } from './CleanWalletModal';
 import { RestoreQuoteModal } from './RestoreQuoteModal';
+import { recoverSparkBalance } from '../../services/sparkService';
 import {
   disableBiometricUnlock,
   enableBiometricUnlock,
@@ -33,6 +34,7 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
   const refreshWallet = useWalletStore((s) => s.refreshWallet);
   const { lockWallet, resetWallet } = useAuth();
   const [isCleaning, setIsCleaning] = useState(false);
+  const [isRecoveringSpark, setIsRecoveringSpark] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = isExpandedProp !== undefined ? isExpandedProp : internalExpanded;
   const toggleExpanded = onToggle || (() => setInternalExpanded((prev) => !prev));
@@ -68,6 +70,43 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
       if (unlistenFn) unlistenFn();
     };
   }, []);
+
+  const handleRecoverSparkBridge = async () => {
+    if (isRecoveringSpark) return;
+    setIsRecoveringSpark(true);
+    const toastId = toast.loading('Checking on-chain bridge balance...');
+    try {
+      const preferredMint = localStorage.getItem('preferred_mint_url') || undefined;
+      const result = await recoverSparkBalance(preferredMint);
+      if (result.error) {
+        toast.error(`Bridge recovery failed: ${result.error}`, { id: toastId, duration: 6000 });
+      } else if (result.swept) {
+        await refreshWallet();
+        toast.success(`Recovered ₿${result.balanceSats.toLocaleString()} back to your wallet!`, {
+          id: toastId,
+          duration: 5000,
+        });
+      } else if (result.balanceSats >= 100) {
+        toast.error(
+          `Found ₿${result.balanceSats.toLocaleString()} in bridge, but sweep could not complete yet. Try again shortly.`,
+          { id: toastId, duration: 6000 }
+        );
+      } else {
+        toast.success(
+          result.balanceSats > 0
+            ? `Bridge balance is ₿${result.balanceSats} (below 100 sat minimum sweep).`
+            : 'No stranded funds found in on-chain bridge.',
+          { id: toastId }
+        );
+      }
+    } catch (err: unknown) {
+      toast.error(`Bridge check failed: ${err instanceof Error ? err.message : String(err)}`, {
+        id: toastId,
+      });
+    } finally {
+      setIsRecoveringSpark(false);
+    }
+  };
 
   const handleLock = async () => {
     const success = await lockWallet();
@@ -348,6 +387,27 @@ export const WalletManagementSection: React.FC<WalletManagementSectionProps> = (
                 <div className="font-bold text-on-surface text-sm">Restore by Quote ID</div>
                 <div className="text-xs text-on-surface-variant">
                   Inspect or claim a Lightning mint/melt quote
+                </div>
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={isRecoveringSpark}
+            onClick={handleRecoverSparkBridge}
+            className="flex items-center justify-between p-4 bg-surface-container-highest hover:bg-surface-bright rounded-xl border border-outline-variant transition-colors group cursor-pointer disabled:opacity-60"
+          >
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-primary/10 text-primary rounded-lg">
+                <RefreshCw className={`w-5 h-5 ${isRecoveringSpark ? 'animate-spin' : ''}`} />
+              </div>
+              <div className="text-left">
+                <div className="font-bold text-on-surface text-sm">
+                  {isRecoveringSpark ? 'Checking On-Chain Bridge...' : 'Recover On-Chain Bridge'}
+                </div>
+                <div className="text-xs text-on-surface-variant">
+                  Sweep any stranded Bitcoin from a failed on-chain send
                 </div>
               </div>
             </div>
