@@ -563,7 +563,7 @@
     // ── Render Claim Overlay ────────────────────────────────────────────────
     let currentOverlay = null;
 
-    function closeOverlay() {
+    function removeOverlayElement() {
         if (currentOverlay) {
             currentOverlay.remove();
             currentOverlay = null;
@@ -571,8 +571,15 @@
         document.body.classList.remove("cashlink-active");
     }
 
+    function closeOverlay() {
+        removeOverlayElement();
+        if (/^\/claim(?:\.html)?\/?$/i.test(window.location.pathname)) {
+            window.location.href = "/";
+        }
+    }
+
     function renderClaimView(rawToken) {
-        closeOverlay();
+        removeOverlayElement();
 
         let decoded = null;
         let decodeError = null;
