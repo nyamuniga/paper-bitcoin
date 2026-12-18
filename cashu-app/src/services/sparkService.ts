@@ -568,10 +568,20 @@ export const executeOnChainSendSpark = async (
               shouldSweepAfter = true;
               return recoveredTxid;
             }
-            if (!matched || matched.status === 'pending') {
-              // Ambiguous or still pending: keep SendOnchain Pending for reconciliation; do NOT sweep or mark Failed.
-              console.warn('Spark L1 broadcast outcome is pending/uncertain; leaving transaction pending for reconciliation:', err);
+            if (matched && matched.status === 'pending') {
+              // Genuinely pending on Spark: keep SendOnchain Pending for reconciliation; do NOT sweep or mark Failed.
+              console.warn('Spark L1 broadcast is pending; leaving transaction pending for reconciliation:', err);
               throw err;
+            }
+            if (!matched) {
+              // No Spark withdraw record found — verify whether funds actually left Spark before leaving Pending.
+              const syncedInfo = await sdk.getInfo({ ensureSynced: true });
+              const remainingBalance = Number(syncedInfo.balanceSats);
+              if (remainingBalance < amountSats) {
+                console.warn('Spark L1 broadcast outcome is uncertain (balance already debited); leaving transaction pending:', err);
+                throw err;
+              }
+              // Funds are still intact in Spark: broadcast failed before debiting, so fall through to mark Failed & sweep back to Cashu.
             }
           } catch (checkErr) {
             if (checkErr === err) throw err;
@@ -778,7 +788,7 @@ async function sweepSparkToCashuLocked(preferredMintUrl?: string): Promise<boole
     await sdk.syncWallet({}).catch(() => { });
     await claimUnclaimedDeposits(sdk).catch(() => { });
 
-    const info = await sdk.getInfo({ ensureSynced: false });
+    const info = await sdk.getInfo({ ensureSynced: true });
     const balanceSats = Number(info.balanceSats);
 
     // Minimum threshold to sweep into Cashu
@@ -788,45 +798,84 @@ async function sweepSparkToCashuLocked(preferredMintUrl?: string): Promise<boole
 
     const { txid: depositTxid, claimFeeSats } = await findRecentDepositInfo(sdk);
 
-    // Reserve a small routing fee buffer (0.5% or at least 15 sats) so Spark can pay the Cashu mint's BOLT11 invoice
-    const feeBuffer = Math.max(15, Math.ceil(balanceSats * 0.005));
-    const mintAmount = Math.max(1, balanceSats - feeBuffer);
-    const totalReceiveFee = claimFeeSats + (balanceSats - mintAmount);
+    // Reserve a routing fee buffer so Spark can pay the Cashu mint's BOLT11 invoice.
+    // If Spark quotes a higher live Lightning fee, automatically abort the unpaid mint quote
+    // and retry with the exact required fee buffer so stranded funds always sweep back safely.
+    const fallbackBuffers = [
+      Math.max(15, Math.ceil(balanceSats * 0.005)),
+      Math.max(30, Math.ceil(balanceSats * 0.015)),
+      Math.max(75, Math.ceil(balanceSats * 0.03)),
+      Math.max(150, Math.ceil(balanceSats * 0.06)),
+    ];
+    let feeBuffer = fallbackBuffers[0];
+    let mintPrep: PrepareMintFromSparkResponse | null = null;
+    let sendPrep: PrepareSendPaymentResponse | null = null;
 
-    const mintPrep = await invoke<PrepareMintFromSparkResponse>('spark_prepare_mint_from_spark', {
-      amountSats: mintAmount,
-      mintUrl: preferredMintUrl ?? null,
-      txId: null,
-      txid: depositTxid,
-      address: null,
-      feeSats: totalReceiveFee,
-    });
+    for (let attempt = 0; attempt < fallbackBuffers.length; attempt++) {
+      const mintAmount = balanceSats - feeBuffer;
+      if (mintAmount < 1) {
+        return false;
+      }
+      const totalReceiveFee = claimFeeSats + (balanceSats - mintAmount);
 
-    let sendPrep: PrepareSendPaymentResponse;
-    try {
-        sendPrep = await sdk.prepareSendPayment({
-          paymentRequest: { type: 'input', input: mintPrep.invoice },
+      const candidateMintPrep = await invoke<PrepareMintFromSparkResponse>('spark_prepare_mint_from_spark', {
+        amountSats: mintAmount,
+        mintUrl: preferredMintUrl ?? null,
+        txId: null,
+        txid: depositTxid,
+        address: null,
+        feeSats: totalReceiveFee,
+      });
+
+      try {
+        const candidateSendPrep = await sdk.prepareSendPayment({
+          paymentRequest: { type: 'input', input: candidateMintPrep.invoice },
         });
+        const actualFee = extractSendFeeQuoteSats(candidateSendPrep);
+        if (mintAmount + actualFee > balanceSats) {
+          await invoke<void>('spark_abort_unpaid_mint_from_spark', {
+            txId: candidateMintPrep.tx_id,
+          }).catch(() => { });
+          const nextBuffer = Math.max(actualFee + 5, fallbackBuffers[attempt + 1] ?? actualFee + 10);
+          if (nextBuffer <= feeBuffer || attempt === fallbackBuffers.length - 1) {
+            throw new Error(`Insufficient Spark balance (${balanceSats} sats) to cover Lightning sweep fee (${actualFee} sats)`);
+          }
+          feeBuffer = nextBuffer;
+          continue;
+        }
+        mintPrep = candidateMintPrep;
+        sendPrep = candidateSendPrep;
+        break;
       } catch (prepErr) {
         // Payment was never dispatched; safe to detach the unpaid quote.
         await invoke<void>('spark_abort_unpaid_mint_from_spark', {
-          txId: mintPrep.tx_id,
+          txId: candidateMintPrep.tx_id,
         }).catch(() => { });
+        const nextFallback = fallbackBuffers[attempt + 1];
+        if (nextFallback && nextFallback > feeBuffer && balanceSats - nextFallback >= 1) {
+          feeBuffer = nextFallback;
+          continue;
+        }
         throw prepErr;
       }
+    }
 
-        // Do not abort/wipe the quoted transaction if sendPayment throws after dispatch:
-        // the Lightning payment may still settle on the mint, and background reconciliation
-        // will mint it if paid or expire it cleanly if unpaid.
-        await sdk.sendPayment({
-          prepareResponse: sendPrep,
-        });
+    if (!mintPrep || !sendPrep) {
+      return false;
+    }
 
-        const completed = await completeMintFromSparkWithRetry(mintPrep.tx_id, depositTxid);
+    // Do not abort/wipe the quoted transaction if sendPayment throws after dispatch:
+    // the Lightning payment may still settle on the mint, and background reconciliation
+    // will mint it if paid or expire it cleanly if unpaid.
+    await sdk.sendPayment({
+      prepareResponse: sendPrep,
+    });
 
-        if(completed) {
-          lastKnownDepositTxid = null;
-        }
+    const completed = await completeMintFromSparkWithRetry(mintPrep.tx_id, depositTxid);
+
+    if (completed) {
+      lastKnownDepositTxid = null;
+    }
 
     return completed;
       } finally {
@@ -876,6 +925,9 @@ const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
 
       const sdk = await getSparkSdk();
       await sdk.syncWallet({}).catch(() => { });
+      const info = await sdk.getInfo({ ensureSynced: false }).catch(() => null);
+      const sparkBalance = info ? Number(info.balanceSats) : 0;
+      const nowSec = Math.floor(Date.now() / 1000);
       const oldestTs = Math.min(...pendingSends.map((t) => t.timestamp)) - 3600;
       const { payments } = await sdk.listPayments({
         typeFilter: ['send'],
@@ -904,7 +956,10 @@ const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
             failed: false,
           }).catch(() => { });
           changed = true;
-        } else if (matched?.status === 'failed') {
+        } else if (
+          matched?.status === 'failed' ||
+          (!matched && nowSec - tx.timestamp > 90 && sparkBalance >= tx.amount)
+        ) {
           await invoke<void>('spark_finalize_onchain_send', {
             txId: tx.id,
             txid: null,
@@ -918,6 +973,29 @@ const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
       return changed;
     }
 
+    export async function recoverSparkBalance(
+      preferredMintUrl?: string
+    ): Promise<{ balanceSats: number; swept: boolean; error?: string }> {
+      try {
+        const sdk = await getSparkSdk();
+        await sdk.syncWallet({}).catch(() => { });
+        await claimUnclaimedDeposits(sdk).catch(() => { });
+        const info = await sdk.getInfo({ ensureSynced: true });
+        const balanceSats = Number(info.balanceSats);
+        if (balanceSats < 100) {
+          return { balanceSats, swept: false };
+        }
+        const swept = await sweepSparkToCashu(preferredMintUrl);
+        return { balanceSats, swept };
+      } catch (err: unknown) {
+        return {
+          balanceSats: 0,
+          swept: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
     export async function syncAndSweepSpark(defaultMintUrl?: string): Promise<boolean> {
       if (isSweeping) return false;
       if (await sparkIsSending()) return false;
@@ -926,7 +1004,8 @@ const COMPLETE_MINT_RETRY_DELAYS_MS = [0, 500, 1000, 2000, 3000];
         const reconciled = await reconcilePendingOnchainSends().catch(() => false);
         const swept = await sweepSparkToCashu(defaultMintUrl);
         return reconciled || swept;
-      } catch {
+      } catch (err) {
+        console.warn('Spark sync/sweep failed:', err);
         return false;
       }
     }
